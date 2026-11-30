@@ -13,10 +13,10 @@
  *     and every alarm, as a pair the edit-time alarm can watch.
  */
 
-import { DERIVED, DERIVED_EXCLUSION_KEYS, EXCLUSION_KEYS, type ExclusionKey, type Finding, type Group, type MirrorReading, type Restatement, type SetRef, type Verdict } from "./model.ts";
+import { DERIVED, DERIVED_EXCLUSION_KEYS, EXCLUSION_KEYS, type EffectMotif, type ExclusionKey, type Finding, type Group, type MigrationArrow, type MirrorReading, type Restatement, type SetRef, type Verdict } from "./model.ts";
 
 /** The question's usage line, in query's usage and in its own errors. */
-export const MIRRORS_USAGE = "  query mirrors [--all] [--limit <n>] [--rev <rev>] [--no-history] [--json | --proposals | --restatements] [--base <rev>] [--witness]   lists kept by hand that mirror another list, a folder or an import closure (hand lists), read from git objects at a revision; advisory: by default only cross-file groups sharing 3 or more names and scoring 20 or more; --proposals: the pairs proposed for declaration; --restatements: each value written in two or more files that nothing holds equal, ranked, with the one source each would come from; --base <rev>: what the code changed since that revision, apart from what the rules changed; --witness: change each copy a test names and run that test, keeping whether it went red";
+export const MIRRORS_USAGE = "  query mirrors [--all] [--limit <n>] [--rev <rev>] [--no-history] [--json | --proposals | --restatements | --paradigms] [--base <rev>]   lists kept by hand that mirror another list, a folder or an import closure (hand lists), read from git objects at a revision; advisory: by default only cross-file groups sharing 3 or more names and scoring 20 or more; --proposals: the pairs proposed for declaration; --restatements: each value written in two or more files that nothing holds equal, ranked, with the one source each would come from; --paradigms: git-mined migration arrows and repeated side-effect boundary motifs; --base <rev>: what the code changed since that revision, apart from what the rules changed";
 
 /** The threshold policy's numbers: a group shares at least this many names in one finding, and scores at least this much. */
 export const SURFACE_SHARED = 3;
@@ -164,6 +164,7 @@ export function readingText(reading: MirrorReading, options: { all?: boolean; li
     `mirror reading at ${reading.commit.slice(0, 7)} (${reading.rev}): ${reading.sets} sets, ${reading.groups.length} groups, ${surfacedCount} worth a look (cross-file, ${SURFACE_SHARED} or more shared names, score ${SURFACE_SCORE} or more), in ${reading.ms} ms${unread === "" ? "" : `; not read: ${unread} (the reading parses ${PARSED_LANGUAGES})`}`,
     "Advisory: hand lists are never a spec problem and never block. --all lists every group.",
     restatementCountText(reading),
+    paradigmCountText(reading),
   ];
   const alarms = alarmsOf(reading.groups);
   if (alarms.length > 0) {
@@ -190,13 +191,13 @@ export function exclusionCounts(excluded: readonly Restatement[]): { key: Exclus
   }).filter((k) => k.count > 0);
 }
 
-type Counted = Pick<MirrorReading, "restatements" | "held" | "excluded" | "unrefuted" | "declared">;
+type Counted = Pick<MirrorReading, "restatements" | "held" | "excluded" | "testNamed" | "declared">;
 
 export interface RestatementCounts {
   unheld: number;
   held: number;
-  /** Held by a test not yet refuted: counted apart from held until the test has gone red with its copy changed. */
-  unrefuted: number;
+  /** Named by a test reading every copy: counted apart from held and unheld so mentioning a copy never reads as a fix. */
+  testNamed: number;
   excluded: number;
   excludedBy: ReturnType<typeof exclusionCounts>;
   /** Declared different on purpose by a comment at the copy. */
@@ -205,28 +206,29 @@ export interface RestatementCounts {
 
 /**
  * The counts, apart: unheld (the count that only falls), excluded by the
- * config's restatements key (by key, and by entry within it), held, held by
- * a test not yet refuted, and declared different on purpose. A count that
- * falls because the config grew reads as a rise in excluded, never as a fix.
+ * config's restatements key (by key, and by entry within it), held (by import,
+ * type, or declared mirror), named by a test (counted apart from held), and
+ * declared different on purpose. A count that falls because the config grew
+ * reads as a rise in excluded, never as a fix.
  */
 export function restatementCounts(reading: Counted): RestatementCounts {
   const excluded = reading.excluded ?? [];
-  return { unheld: reading.restatements.length, held: reading.held, unrefuted: (reading.unrefuted ?? []).length, excluded: excluded.length, excludedBy: exclusionCounts(excluded), declared: (reading.declared ?? []).length };
+  return { unheld: reading.restatements.length, held: reading.held, testNamed: (reading.testNamed ?? []).length, excluded: excluded.length, excludedBy: exclusionCounts(excluded), declared: (reading.declared ?? []).length };
 }
 
-/** The counts as one phrase: "33 unheld, 6 excluded by config (data: 4, scripts: 2), 9 excluded as derived (generated: 9), 4 held, 2 held by a test not yet refuted, 1 declared different". */
+/** The counts as one phrase: "33 unheld, 6 excluded by config (data: 4, scripts: 2), 9 excluded as derived (generated: 9), 4 held, 2 named by a test, 1 declared different". */
 export function restatementCountsPhrase(reading: Counted): string {
   const c = restatementCounts(reading);
   const config = c.excludedBy.filter((k) => (EXCLUSION_KEYS as readonly string[]).includes(k.key));
   const derived = c.excludedBy.filter((k) => !(EXCLUSION_KEYS as readonly string[]).includes(k.key));
   const sum = (ks: typeof config): number => ks.reduce((n, k) => n + k.count, 0);
   const list = (ks: typeof config): string => (ks.length === 0 ? "" : ` (${ks.map((k) => `${k.key}: ${k.count}`).join(", ")})`);
-  return `${c.unheld} unheld, ${sum(config)} excluded by config${list(config)}, ${sum(derived)} excluded as derived${list(derived)}, ${c.held} held, ${c.unrefuted} held by a test not yet refuted, ${c.declared} declared different`;
+  return `${c.unheld} unheld, ${sum(config)} excluded by config${list(config)}, ${sum(derived)} excluded as derived${list(derived)}, ${c.held} held, ${c.testNamed} named by a test, ${c.declared} declared different`;
 }
 
 /** The count line: every count apart, and what each means. */
 export function restatementCountText(reading: Counted): string {
-  return `Restatements: ${restatementCountsPhrase(reading)} (one value written in two or more files; unheld is the count to lower, by a fix; excluded by config is what the config's restatements key names, and excluded as derived what the reading itself finds generated, a migration, an example app, or another party's (owned); held is what an import, a type, a declared mirror or a test that went red holds; not yet refuted waits on query mirrors --witness; declared different is a comment at the copy). --restatements lists them.`;
+  return `Restatements: ${restatementCountsPhrase(reading)} (one value written in two or more files; unheld is the count to lower, by a fix; excluded by config is what the config's restatements key names, and excluded as derived what the reading itself finds generated, a migration, an example app, or another party's (owned); held is what an import, a type or a declared mirror holds; named by a test is read by a test naming every copy, counted apart from held; declared different is a comment at the copy). --restatements lists them.`;
 }
 
 /** A base and a head read under the same rules, and the base's count under earlier rules when one was kept: what the code changed, apart from what the rules changed. */
@@ -305,7 +307,64 @@ export function restatementsText(reading: MirrorReading, options: { limit?: numb
   const excluded = reading.excluded ?? [];
   const by = restatementCounts(reading).excludedBy.flatMap((k) => k.entries.map((e) => `${k.key} ${e.entry}: ${e.count}`)).join("; ");
   apart(`Excluded by the config's restatements key, counted apart and never in unheld (${by}):`, excluded);
-  apart("Held by a test not yet refuted (query mirrors --witness changes each copy and runs its test):", reading.unrefuted ?? []);
+  apart("Named by a test reading every copy (counted apart from held):", reading.testNamed ?? []);
   apart("Declared different on purpose by a comment at the copy:", reading.declared ?? []);
+  return lines.join("\n");
+}
+
+/* ----------------------------------------------------------- paradigms */
+
+export function paradigmCountText(reading: Pick<MirrorReading, "migrations" | "migrationsNote" | "motifs">): string {
+  const arrows = reading.migrations ?? [];
+  const live = arrows.filter((a) => a.liveSource).length;
+  const motifs = reading.motifs ?? [];
+  const rawSites = motifs.reduce((sum, m) => sum + m.rawFiles, 0);
+  const note = reading.migrationsNote === undefined ? "" : ` [${reading.migrationsNote}]`;
+  return `Paradigms: ${live} live migration arrow${live === 1 ? "" : "s"} (${arrows.length} total)${note}, ${motifs.length} side-effect motif${motifs.length === 1 ? "" : "s"} (${rawSites} raw file site${rawSites === 1 ? "" : "s"}). --paradigms lists them.`;
+}
+
+function migrationLines(a: MigrationArrow, index: number): string[] {
+  const tag = `${a.files}f/${a.commits.length}c${a.sameSymbol ? " same-symbol" : ""}${a.liveSource ? "" : " source-gone"}${a.scope === "" ? "" : ` scope=${a.scope}`}`;
+  return [
+    `${index}. ${a.from}  ==>  ${a.to}  [${tag}]`,
+    `     commits: ${a.commits.slice(0, 4).join(", ")}${a.commits.length > 4 ? ` (+${a.commits.length - 4} more)` : ""} (dir ${(a.directionality * 100).toFixed(0)}%, netDelta ${a.netDelta >= 0 ? `+${a.netDelta}` : a.netDelta})`,
+  ];
+}
+
+function motifLines(m: EffectMotif, index: number): string[] {
+  const lines = [
+    `${index}. ${m.primitives.join(" + ")}  [${m.files} files, ${m.rawFiles} raw, score ${m.score.toFixed(1)}]`,
+  ];
+  if (m.wrappers.length > 0) {
+    lines.push(`     existing wrappers: ${m.wrappers.map((w) => `${w.file}::${w.name} (${w.callers} callers)`).join(", ")}`);
+  }
+  const byFile = new Map<string, string[]>();
+  for (const s of m.sites) byFile.set(s.file, [...(byFile.get(s.file) ?? []), `${s.fn}:${s.line}${s.exported ? "*" : ""}`]);
+  const entries = [...byFile.entries()].map(([f, fns]) => `${f} (${fns.slice(0, 2).join(", ")})`);
+  lines.push(`     sites: ${entries.slice(0, 6).join(", ")}${entries.length > 6 ? ` (+${entries.length - 6} more)` : ""}`);
+  return lines;
+}
+
+/** The answer to query mirrors --paradigms: git-mined migration arrows and repeated side-effect motifs. */
+export function paradigmsText(reading: MirrorReading, options: { limit?: number } = {}): string {
+  const arrows = reading.migrations ?? [];
+  const liveArrows = arrows.filter((a) => a.liveSource);
+  const motifs = reading.motifs ?? [];
+  const shownArrows = options.limit === undefined ? liveArrows : liveArrows.slice(0, options.limit);
+  const shownMotifs = options.limit === undefined ? motifs : motifs.slice(0, options.limit);
+  const lines = [
+    `paradigms at ${reading.commit.slice(0, 7)} (${reading.rev}), rules ${reading.rules}: ${paradigmCountText(reading).replace(/^Paradigms: /, "").replace(/ --paradigms lists them\.$/, "")}`,
+    "Advisory: migration arrows guard PreToolUse against resurrecting migrated imports; side-effect motifs track repeated boundary implementations to consolidate.",
+    ...(reading.migrationsNote === undefined ? [] : [`Note: ${reading.migrationsNote}`]),
+    "",
+    `Live migration arrows (${liveArrows.length}):`,
+  ];
+  if (shownArrows.length === 0) lines.push("  none");
+  else shownArrows.forEach((a, i) => lines.push("", ...migrationLines(a, i + 1)));
+  if (shownArrows.length < liveArrows.length) lines.push("", `and ${liveArrows.length - shownArrows.length} more arrows`);
+  lines.push("", `Bounded side-effect motifs (${motifs.length}):`);
+  if (shownMotifs.length === 0) lines.push("  none");
+  else shownMotifs.forEach((m, i) => lines.push("", ...motifLines(m, i + 1)));
+  if (shownMotifs.length < motifs.length) lines.push("", `and ${motifs.length - shownMotifs.length} more motifs`);
   return lines.join("\n");
 }

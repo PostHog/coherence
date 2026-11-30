@@ -35,9 +35,9 @@
 
 import { basename, posix } from "node:path";
 import { MANIFEST } from "../../plugins/plugin.ts";
-import { parseRegex, predicateOf, regexAtoms, rulesOf, wordsIn, type PredicateSite } from "./predicates.ts";
+import { regexWords, setKey, wordsIn } from "./predicates.ts";
 import { RARITY_MIN, type Rarity } from "./rarity.ts";
-import { BUILD_CONFIG, DERIVED, DOC_FORMS, type Exclusion, type Finding, type HeldCopy, type Restatement, type RestatementKind, type RestatementSite, type SetRef } from "./model.ts";
+import { BUILD_CONFIG, DERIVED, DOC_FORMS, type Exclusion, type Finding, type Restatement, type RestatementKind, type RestatementSite, type SetRef } from "./model.ts";
 
 
 /** One place a literal value is written. */
@@ -49,8 +49,28 @@ export interface ValueSite {
   exported: boolean;
   /** Written as a regular expression's source. */
   regex?: boolean;
+  /** Flags on a regular expression literal, when `regex` is true. */
+  flags?: string;
   /** Bound to a constant at the module's top level: a name another file could import. */
   topLevel?: boolean;
+}
+
+/** A `||`-joined chain of `===` string-literal comparisons on one receiver (e.g. `e === "A" || e === "B"`). */
+export interface EqualsChainSite {
+  file: string;
+  line: number;
+  members: string[];
+  text: string;
+  bound?: string;
+}
+
+/** A module-scope string array or Set that an `===` chain may restate. */
+export interface NamedSetSite {
+  file: string;
+  line: number;
+  name: string;
+  members: string[];
+  exported: boolean;
 }
 
 /** One import of a module, resolved: `to` is the project file it names, undefined for a package or a built-in. */
@@ -111,18 +131,14 @@ export interface RestatementInput {
   exclusions: Exclusions;
   /** What a value says, in bits, under the project's background and the prior. */
   rarity: Rarity;
-  /** Every predicate the parse found. */
-  predicates: readonly PredicateSite[];
   /** Every function that reads text into a named type, with the fields its guard checks. */
   parsers: readonly ParserSite[];
-  /** The project's own string literals: probes for its rules. */
-  literals: readonly string[];
+  /** `||`-joined `===` string-literal chains on one receiver, compared against module-scope named sets. */
+  chains?: readonly EqualsChainSite[];
+  /** Module-scope string arrays and Sets that a `===` chain may restate. */
+  namedSets?: readonly NamedSetSite[];
   /** The comments that declare a copy different on purpose, by file. */
   declarations: ReadonlyMap<string, readonly { line: number; home: string; why: string }[]>;
-  /** Each tracked file's blob at the revision: what a witnessed hold is keyed by. */
-  blobs: ReadonlyMap<string, string>;
-  /** A witnessed hold's verdict by its key: red (the test held the copy), green (it did not), none yet. */
-  witnessed: (key: string) => "red" | "green" | undefined;
   /** The class the reading derives for a file it leaves out of a restatement's sites: generated, a migration, an example app. */
   derived?: (file: string) => Exclusion | undefined;
   /** Every package name the project's package.json files name: the registry's vocabulary. */
@@ -300,8 +316,8 @@ function weigher(input: RestatementInput): Weigher {
   return { input, testsNaming: (file) => byBase.get(basename(file)) ?? [] };
 }
 
-/** How a copy is held: an import, a type, a declared mirror, or a test that names it (which holds it only once it went red when the copy changed). */
-export type Hold = { by: "import" | "type" | "declared" } | { by: "test"; test: string; copy: RestatementSite; home: RestatementSite };
+/** How a copy is held: structurally (an import, a type, or a declared mirror), or named by a test reading every copy (counted apart from held). */
+export type Hold = { by: "import" | "type" | "declared" } | { by: "test"; test: string };
 
 /** Whether a site's file imports the other side's list by name from the other side's file. */
 function importsNamed(w: Weigher, side: SetRef, other: SetRef): boolean {
@@ -331,29 +347,26 @@ export function setHold(w: Weigher, a: SetRef, b: SetRef): Hold | undefined {
   if (importsNamed(w, a, b) || importsNamed(w, b, a)) return { by: "import" };
   if (declaredHeld(w, a, b)) return { by: "declared" };
   // A test that reads both sides: it names both files, and the list it would notice changing.
-  for (const [copy, home] of [[b, a], [a, b]] as const) {
+  for (const copy of [b, a] as const) {
     const name = listName(copy);
     if (name === undefined) continue;
     const re = word(name);
     const test = testNaming(w, [a.file, b.file], (text) => re.test(text));
-    if (test !== undefined) return { by: "test", test, copy: siteOfSet(copy), home: siteOfSet(home) };
+    if (test !== undefined) return { by: "test", test };
   }
   return undefined;
 }
 
-/** The test that holds a value: one naming a site's file and either the constant the value is bound to there or the value itself. */
+/** The test that names every copy of a value: naming each site's file and either the constant it binds or the value itself. */
 function valueHold(w: Weigher, value: string, sites: readonly { file: string; line: number; bound?: string }[]): Hold | undefined {
   // A test that reads every copy: it names each site's file, and the value or the constant it would notice changing.
   const files = sites.map((s) => s.file);
   for (const s of [...sites].reverse()) {
     const test = testNaming(w, files, (text) => text.includes(value) || (s.bound !== undefined && word(s.bound).test(text)));
-    const home = sites.find((o) => o.file !== s.file);
-    if (test !== undefined && home !== undefined) return { by: "test", test, copy: siteOf(s), home: siteOf(home) };
+    if (test !== undefined) return { by: "test", test };
   }
   return undefined;
 }
-
-const siteOf = (s: { file: string; line: number; bound?: string }): RestatementSite => ({ file: s.file, line: s.line, ...(s.bound === undefined ? {} : { name: s.bound }) });
 
 /* ------------------------------------------------------------------ source */
 
@@ -438,8 +451,7 @@ const OWN = 2;
 /** What a pattern says: its literal words' bits, and a bit and a quarter for each character of its shape. `^\\s*$` or a bare `[0-9a-f]{8}` says too little to be one fact; a whole pattern of seventeen characters written twice does not happen by chance. */
 const SHAPE_BITS_PER_CHAR = 1.25;
 export function patternBits(rarity: Rarity, source: string, own = 0): number {
-  const node = parseRegex(source);
-  const atoms = node === undefined ? (source.match(/[A-Za-z]{2,}/g) ?? []) : regexAtoms(node);
+  const atoms = regexWords(source);
   const shape = source.length - atoms.reduce((n, w) => n + w.length, 0);
   return rarity.shared(atoms, own) + SHAPE_BITS_PER_CHAR * Math.max(0, shape);
 }
@@ -454,18 +466,14 @@ function siteOfSet(s: SetRef): RestatementSite {
   return { file: s.file, line: s.line, ...(name === undefined ? {} : { name }) };
 }
 
-export type HoldCase = HeldCopy;
-
 export interface Restatements {
   restatements: Restatement[];
   held: number;
-  /** Held by a test that has not yet gone red when its copy changed: counted apart from held until it has. */
-  unrefuted: Restatement[];
+  /** Named by a test reading every copy: counted apart from held and unheld so a test that merely mentions a copy never lowers unheld as a fix. */
+  testNamed: Restatement[];
   excluded: Restatement[];
   /** Copies a comment at the copy declares different on purpose, naming the home and how its behavior differs. */
   declared: Restatement[];
-  /** Every copy a test names, witnessed or not, for the pass that witnesses them. */
-  holds: HoldCase[];
 }
 
 /** The first entry of the config that excludes a file, data before scripts, in the order the config writes them. */
@@ -495,7 +503,7 @@ function leftAsItIs(by: Exclusion, files: readonly string[]): string {
 }
 
 /** The kinds whose copies are the same, which no comment can declare different: they need an import or a test. */
-const IDENTICAL: ReadonlySet<RestatementKind> = new Set<RestatementKind>(["copy", "rule", "constant", "literal"]);
+const IDENTICAL: ReadonlySet<RestatementKind> = new Set<RestatementKind>(["copy", "rule", "constant"]);
 /** The kinds whose copies have already parted: a member one lacks, or a rule one widens. */
 const DIVERGED = (c: Pick<Candidate, "kind" | "odd">): boolean => c.kind === "drift" || (c.kind === "subset" && c.odd !== undefined);
 
@@ -514,8 +522,6 @@ interface Candidate {
   hold?: Hold;
   /** A source to name in place of the computed one. */
   source?: string;
-  /** What the witness pass alters at the copy, when it is not the value as written: a rule's longest word. */
-  mutate?: string;
   /** An exclusion the candidate carries from what it is, not where it is: a value another party owns. */
   by?: Exclusion;
   /** A regular expression with no word or extension of its own: an idiom, ranked last within its standing. */
@@ -527,18 +533,16 @@ export const DIFFERS = /\/\/\s*differs on purpose from\s+(\S+?):?\s+(.+)$/;
 
 /**
  * The restatements in a reading, ranked: the unheld ones, and those held,
- * excluded, declared different, or held by a test not yet refuted, each
- * counted apart, so that a count that falls says why it fell.
+ * named by a test, excluded, or declared different, each counted apart, so
+ * that a count that falls says why it fell.
  */
 export function restatementsOf(input: RestatementInput): Restatements {
   const w = weigher(input);
   const out: Restatement[] = [];
   const excluded: Restatement[] = [];
-  const unrefuted: Restatement[] = [];
+  const testNamed: Restatement[] = [];
   const declared: Restatement[] = [];
-  const holds: HoldCase[] = [];
   let held = 0;
-
 
   const weigh = (c: Candidate): void => {
     const files = [...new Set(c.sites.map((s) => s.file))];
@@ -548,19 +552,9 @@ export function restatementsOf(input: RestatementInput): Restatements {
         held++;
         return;
       }
-      const key = [c.hold.home.file, c.hold.copy.file, c.hold.test].map((f) => input.blobs.get(f) ?? f).join(":");
-      holds.push({ key, test: c.hold.test, copy: c.hold.copy, home: c.hold.home, value: c.mutate ?? c.value, ...(c.members === undefined ? {} : { members: c.members }) });
-      const verdict = input.witnessed(key);
-      if (verdict === "red") {
-        held++;
-        return;
-      }
-      if (verdict === undefined) {
-        unrefuted.push({ ...shape(c, files, `held by ${c.hold.test}, not yet refuted: query mirrors --witness changes ${c.hold.copy.file}:${c.hold.copy.line} and runs it`), hold: { test: c.hold.test, key } });
-        return;
-      }
-      // The test stayed green when the copy changed: it names the copy but does not hold it.
-      c.source = `${c.hold.test} names it but stayed green when ${c.hold.copy.file}:${c.hold.copy.line} changed, so it holds nothing: `;
+      // Counted apart from held: a test that merely names every copy's file is not verified to assert equality (d-fc099227).
+      testNamed.push({ ...shape(c, files, `named by ${c.hold.test} (counted apart from held)`), test: c.hold.test });
+      return;
     }
     // A comment at the copy that declares it different, for a copy that does differ.
     const declaration = c.sites.map((s) => input.declarations.get(s.file)?.find((d) => d.line === s.line || d.line === s.line - 1)).find((d) => d !== undefined);
@@ -668,39 +662,35 @@ export function restatementsOf(input: RestatementInput): Restatements {
     });
   }
 
-  /* Predicates: one rule written twice, and a rule derived from another. */
-  const { rules, derivations } = rulesOf(input.predicates, input.rarity, RARITY_MIN, input.literals);
-  const ruled = new Set<string>();
-  for (const r of rules) {
-    if (r.sites.every((s) => s.test === true)) continue;
-    for (const s of r.sites) if (s.form === "regex") ruled.add(s.text);
-    const production = r.sites.filter((s) => s.test !== true);
-    const hold = ruleHold(w, input, r.sites);
+  /* Equals-chains against named sets: `e === "A" || e === "B"` restating a module-scope list/Set. */
+  const setsByKey = new Map<string, NamedSetSite[]>();
+  for (const s of input.namedSets ?? []) {
+    const key = setKey(s.members);
+    setsByKey.set(key, [...(setsByKey.get(key) ?? []), s]);
+  }
+  for (const chain of input.chains ?? []) {
+    const homes = (setsByKey.get(setKey(chain.members)) ?? []).filter((s) => s.file !== chain.file);
+    if (homes.length === 0) continue;
+    const bits = input.rarity.shared(chain.members, OWN);
+    if (bits < RARITY_MIN) continue;
+    const home = [...homes].sort((x, y) => Number(y.exported) - Number(x.exported) || x.file.localeCompare(y.file))[0]!;
+    const imported = (input.imports.get(chain.file) ?? []).some((i) => i.to === home.file && i.names.includes(home.name));
+    const hold: Hold | undefined = imported ? { by: "import" } : valueHold(w, home.members.join(", "), [
+      { file: home.file, line: home.line, bound: home.name },
+      { file: chain.file, line: chain.line, ...(chain.bound === undefined ? {} : { bound: chain.bound }) },
+    ]);
     weigh({
       kind: "rule",
-      value: r.center.text,
-      sites: r.sites.map((s) => ({ file: s.file, line: s.line, ...(s.bound === undefined ? {} : { name: s.bound }) })),
-      bits: r.bits,
-      preferred: [...production.filter((s) => s.bound !== undefined), ...production].map((s) => s.file),
-      needles: r.atoms,
-      mutate: [...r.atoms].sort((x, y) => y.length - x.length)[0]!,
+      value: chain.text,
+      members: home.members,
+      sites: [
+        { file: home.file, line: home.line, name: home.name, exported: home.exported },
+        { file: chain.file, line: chain.line, ...(chain.bound === undefined ? {} : { name: chain.bound }) },
+      ],
+      bits,
+      preferred: [home.file],
+      needles: home.members,
       ...(hold === undefined ? {} : { hold }),
-    });
-  }
-  for (const d of derivations) {
-    if (d.part.test === true || d.whole.test === true) continue;
-    // A derived rule says most of what its whole says: a pattern that shares one word with a long alternation is a different rule.
-    if (d.bits < 0.5 * input.rarity.shared([...new Set(predicateOf(d.whole)?.atoms ?? [])])) continue;
-    const hold = ruleHold(w, input, [d.part, d.whole]);
-    weigh({
-      kind: "derivation",
-      value: d.part.text,
-      sites: [d.whole, d.part].map((s) => ({ file: s.file, line: s.line, ...(s.bound === undefined ? {} : { name: s.bound }) })),
-      bits: d.bits,
-      preferred: [d.whole.file],
-      needles: d.atoms,
-      ...(hold === undefined ? {} : { hold }),
-      source: `${d.part.file}:${d.part.line} accepts a strict part of what ${d.whole.file}:${d.whole.line} accepts (${d.whole.text}): derive it from that one, `,
     });
   }
 
@@ -727,16 +717,19 @@ export function restatementsOf(input: RestatementInput): Restatements {
     });
   }
 
-  /* Values: one literal written in two or more files. */
+  /* Values: one named constant or exact regular expression written in two or more files. */
   for (const [value, sites] of input.values) {
     const files = [...new Set(sites.map((s) => s.file))];
-    if (files.length < 2 || input.typed.has(value) || ruled.has(value)) continue;
+    if (files.length < 2 || input.typed.has(value)) continue;
+    const isRegex = sites.some((s) => s.regex === true);
+    const boundFiles = new Set(sites.filter((s) => s.bound !== undefined).map((s) => s.file));
+    // Bare unnamed literals are trimmed: keep named constants (at least one bound site) and exact regex rules.
+    if (!isRegex && boundFiles.size === 0) continue;
     const owner = ownerOf(value, input.packages, input.platform);
     // A value must say enough to be one fact: "id" in forty files is the language's word, `PostInvocation` in two is the project's. A pattern says what its literal words say; its syntax says little.
     // Two of its copies are left out of its background: a pair never vouches for its own rarity, and a value written in forty files is still common.
-    const bits = sites.some((s) => s.regex === true) ? patternBits(input.rarity, value, OWN) : input.rarity.value(value, OWN);
+    const bits = isRegex ? patternBits(input.rarity, value, OWN) : input.rarity.value(value, OWN);
     if (bits < RARITY_MIN) continue;
-    const boundFiles = new Set(sites.filter((s) => s.bound !== undefined).map((s) => s.file));
     if (PROSE.test(value) && boundFiles.size < 2) continue;
     // One site per file, the first, named by its constant when any site there binds one.
     const shown = files.map((file) => {
@@ -748,16 +741,16 @@ export function restatementsOf(input: RestatementInput): Restatements {
     const preferred = [...sites.filter((s) => s.exported && s.bound !== undefined), ...sites.filter((s) => s.bound !== undefined)].map((s) => s.file);
     const hold = valueHold(w, value, sites);
     // One regular expression written in two files is one rule written twice, whatever binds it.
-    const idiom = sites.some((s) => s.regex === true) && !/[A-Za-z]{2}|\\\.[a-z]/.test(value.replace(/\\[a-zA-Z]|\[[^\]]*\]/g, ""));
-    weigh({ kind: sites.some((s) => s.regex === true) ? "rule" : boundFiles.size >= 2 ? "constant" : "literal", value, sites: shown, bits, preferred, needles: [value], ...(hold === undefined ? {} : { hold }), ...(owner === undefined ? {} : { by: { key: "owned" as const, entry: owner } }), ...(idiom ? { idiom } : {}) });
+    const idiom = isRegex && !/[A-Za-z]{2}|\\\.[a-z]/.test(value.replace(/\\[a-zA-Z]|\[[^\]]*\]/g, ""));
+    weigh({ kind: isRegex ? "rule" : "constant", value, sites: shown, bits, preferred, needles: [value], ...(hold === undefined ? {} : { hold }), ...(owner === undefined ? {} : { by: { key: "owned" as const, entry: owner } }), ...(idiom ? { idiom } : {}) });
   }
 
   out.sort(byRank);
   excluded.sort(byRank);
   out.splice(0, out.length, ...families(out));
-  unrefuted.sort(byRank);
+  testNamed.sort(byRank);
   declared.sort(byRank);
-  return { restatements: out, held, unrefuted, excluded, declared, holds };
+  return { restatements: out, held, testNamed, excluded, declared };
 }
 
 /**
@@ -769,7 +762,7 @@ export function restatementsOf(input: RestatementInput): Restatements {
  * family; the forms are listed under the center and not counted again.
  */
 /** The kinds whose value is a list of members, in one form or another: a family is made of these, never of single values. */
-const LIST_FORMS: ReadonlySet<RestatementKind> = new Set<RestatementKind>(["copy", "drift", "subset", "rule", "derivation"]);
+const LIST_FORMS: ReadonlySet<RestatementKind> = new Set<RestatementKind>(["copy", "drift", "subset", "rule"]);
 
 function families(input: readonly Restatement[]): Restatement[] {
   // One value set at N sites is one family on its sites, not N-1 pairs: equal copies of the same members merge first, wherever they lie.
@@ -814,15 +807,6 @@ function setKind(f: SetPair): RestatementKind | undefined {
   const [own, other] = f.onlyA.length <= f.onlyB.length ? [f.onlyA, f.onlyB] : [f.onlyB, f.onlyA];
   return own.length <= 1 && other.length >= 2 ? "subset" : undefined;
 }
-
-/** How copies of one rule are held: a site's file imports another site's bound name, or a test names a site's file and its name. */
-function ruleHold(w: Weigher, input: RestatementInput, sites: readonly PredicateSite[]): Hold | undefined {
-  for (const s of sites) for (const o of sites) if (s !== o && o.bound !== undefined && (input.imports.get(s.file) ?? []).some((i) => i.to === o.file && i.names.includes(o.bound!))) return { by: "import" };
-  const prod = sites.filter((s) => s.test !== true);
-  return valueHold(w, sites[0]!.text, prod);
-}
-
-/** A build tool's config, where each package states its own: ranked last. */
 
 /** Rank: what has already diverged, then what history shows changed apart, then what changed together, then what never changed; within each, copies across parts of the project before copies within one, then the most bits. */
 function byRank(x: Restatement, y: Restatement): number {

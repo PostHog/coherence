@@ -119,13 +119,13 @@ test("write-time advice says a family once a session, and nothing more once the 
   }
 });
 
-test("write-time advice speaks only on four classes: a list with a named list's members, in its order where order is its; a pattern or chain that accepts what a named rule accepts; a structured scalar equal to a named constant; a parser written twice. Never for a list a member off, a bare word, a class string, a JSX attribute, a story, a fixture, a mock, a home a script runs, a generated file, a test, or content that already imports the home", async () => {
+test("write-time advice speaks only on four classes: a list with a named list's members, in its order where order is its; an exact copy of a named rule or a === chain matching a named set; a structured scalar equal to a named constant; a parser written twice. Never for a list a member off, a bare word, a class string, a JSX attribute, a story, a fixture, a mock, a home a script runs, a generated file, a test, or content that already imports the home", async () => {
   const root = await warmed({
     "packages/other/package.json": JSON.stringify({ name: "zqother" }),
     "package.json": JSON.stringify({ name: "zqroot", scripts: { check: "node scripts/check.ts" } }),
     "scripts/check.ts": 'export const CHECK_PATH = "zq/checks/pocket.ts";\nconsole.log(CHECK_PATH);\n',
     "mods/zq/answer.ts": 'export const ZQ_MOD_EVENTS = ["ZqModStart", "ZqModTool", "ZqModStop"];\nexport const isMod = (e: string): boolean => ZQ_MOD_EVENTS.includes(e);\n',
-    "src/k/ends.ts": 'export const ENDS = /\\.(zqalpha|zqbeta)$/;\n',
+    "src/k/ends.ts": 'export const ENDS = new Set(["zqalpha", "zqbeta"]);\n',
     "src/k/facts.ts": 'export const DOCS_URL = "/zq/docs/data-sources";\nexport const ICON = "text-zq-gray-12";\nexport const ZQWORD = "zqrecordings";\nexport const ORDER = ["zqfirst", "zqsecond", "zqthird"];\nexport const sorted = (a: string, b: string): number => ORDER.indexOf(a) - ORDER.indexOf(b);\n',
   });
   try {
@@ -138,13 +138,13 @@ test("write-time advice speaks only on four classes: a list with a named list's 
     assert.equal(await say("src/a/short.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit"];\n'), "", "a list one member off is the reading's");
     assert.equal(await say("src/a/order.ts", 'export const NAV = ["zqsecond", "zqfirst", "zqthird"];\n'), "", "an array in another order is another ordering");
     assert.match(await say("src/a/set.ts", 'export const S = new Set(["zqsecond", "zqfirst", "zqthird"]);\n'), /this list is `ORDER` in src\/k\/facts\.ts:4/, "as a set, the order is not its");
-    // 2. A pattern or a chain that accepts what a named rule accepts; one that accepts more, never.
-    assert.match(await say("src/a/rule.ts", 'export const isShard = (n: string): boolean => new RegExp(`^${n}\\\\.[0-9a-f]{8}\\\\.(zqjsonl|zqjsonseq)$`).test(n);\n'), /this pattern accepts what `SHARD_SUFFIX` in src\/journal\/stores\.ts:2 accepts/);
+    // 2. An exact copy of a named regular expression, or a === chain matching a named set; one that accepts more, never.
+    assert.match(await say("src/a/rule.ts", "export const isShard = (n: string): boolean => /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)\\b/.test(n);\n"), /this pattern is `SHARD_SUFFIX` in src\/journal\/stores\.ts:2/);
     const chain = await say("src/a/chain.ts", 'export const isLog = (n: string): boolean => n.endsWith(".zqjsonl") || n.endsWith(".zqjsonseq");\n');
     assert.match(chain, /`LINE_EXTENSION`/, "the chain's own constant is named");
     assert.doesNotMatch(chain, /SHARD_SUFFIX/, "a chain that accepts more than the rule is no copy of it");
-    assert.match(await say("src/a/ends.ts", 'export const isEnd = (n: string): boolean => n.endsWith(".zqalpha") || n.endsWith(".zqbeta");\n'), /accepts what `ENDS` in src\/k\/ends\.ts:1 accepts/);
-    assert.equal(await say("src/a/ends2.ts", 'export const isEnd = (n: string): boolean => n.endsWith(".zqalpha") || n.endsWith(".zqbeta") || n.endsWith(".zqgamma");\n'), "", "a chain that accepts more than a named rule is another rule");
+    assert.match(await say("src/a/ends.ts", 'export const isEnd = (n: string): boolean => n === "zqalpha" || n === "zqbeta";\n'), /accepts what `ENDS` in src\/k\/ends\.ts:1 accepts/);
+    assert.equal(await say("src/a/ends2.ts", 'export const isEnd = (n: string): boolean => n === "zqalpha" || n === "zqbeta" || n === "zqgamma";\n'), "", "a chain that accepts more than a named set is another rule");
     // 3. A structured scalar: told; a bare word, a class string, a JSX attribute, a story, a fixture, a mock, a home a script runs: never.
     assert.match(await say("src/a/url.ts", 'export const fetchDocs = (): string => "/zq/docs/data-sources";\n'), /"\/zq\/docs\/data-sources" is `DOCS_URL` in src\/k\/facts\.ts:1/);
     for (const [file, content, why] of [
@@ -215,8 +215,8 @@ test("a home this session wrote is advised against later in the session: what a 
   try {
     // The kept index knows nothing of these: they are written in this session.
     assert.equal(await land(root, "src/journal/shards.ts", 'export const SHARD = /\\.[0-9a-f]{8}\\.(zqlogl|zqlogseq)$/;\nexport const EVENTS = ["ZqStart", "ZqPre", "ZqTool", "ZqStop"] as const;\nexport const NOTE = "a message, not a home";\n'), "", "the home itself is told nothing");
-    const rule = await land(root, "src/lifecycle/status.ts", 'export const isShard = (s: string, n: string): boolean => new RegExp(`^${s}\\\\.[0-9a-f]{8}\\\\.(zqlogl|zqlogseq)$`).test(n);\n');
-    assert.match(rule, /accepts what `SHARD` in src\/journal\/shards\.ts:1 accepts/, "a rule this session wrote is a home for its later copies");
+    const rule = await land(root, "src/lifecycle/status.ts", "export const isShard = (n: string): boolean => /\\.[0-9a-f]{8}\\.(zqlogl|zqlogseq)$/.test(n);\n");
+    assert.match(rule, /this pattern is `SHARD` in src\/journal\/shards\.ts:1/, "a rule this session wrote is a home for its later copies");
     const list = await land(root, "src/lifecycle/install.ts", 'const FLAT: ReadonlySet<string> = new Set(["ZqStart", "ZqPre", "ZqTool", "ZqStop"]);\nexport const flat = (e: string): boolean => FLAT.has(e);\n');
     assert.match(list, /this list is `EVENTS` in src\/journal\/shards\.ts:2\./, "and so is a list");
     assert.equal(await land(root, "src/lifecycle/again.ts", 'export const isShard2 = (n: string): boolean => /\\.[0-9a-f]{8}\\.(zqlogl|zqlogseq)$/.test(n);\n'), "", "a family told once is declined by its next copy");
@@ -424,10 +424,10 @@ test("a declined message is proposed as the config entry that would have silence
 test("write-time advice looks a write up within the hook latency budget: a few milliseconds against an index of thousands of homes", (t) => {
   // Lookups are by map and by a shared word, so their time does not grow with the index: the same write against an index a hundred times larger costs about the same.
   const indexOf = (n: number): AdviceIndex => ({
-    version: 1, commit: "0".repeat(40), at: "2026-11-25T00:00:00Z", importExtension: true, testFolders: ["test", "tests", "__tests__"], quiet: [],
+    version: 2, commit: "0".repeat(40), at: "2026-11-25T00:00:00Z", importExtension: true, testFolders: ["test", "tests", "__tests__"], quiet: [],
     constants: Array.from({ length: n }, (_, i) => ({ value: `zq-constant-${i}`, name: `C${i}`, file: `src/c${i % 50}.ts`, line: 1, exported: true, copies: [] })),
     lists: Array.from({ length: Math.floor(n / 2.5) }, (_, i) => ({ members: [`zqa${i}`, `zqb${i}`, `zqc${i}`, `zqd${i}`], name: `L${i}`, file: `src/l${i % 50}.ts`, line: 1, exported: true, copies: [] })),
-    rules: Array.from({ length: 500 }, (_, i) => ({ site: { file: `src/r${i}.ts`, line: 1, form: "regex" as const, text: `\\.zqr${i}$`, flags: "" }, atoms: [`zqr${i}`], name: `R${i}`, file: `src/r${i}.ts`, line: 1, exported: true, copies: [] })),
+    rules: Array.from({ length: 500 }, (_, i) => ({ kind: "regex" as const, pattern: `\\.zqr${i}$`, flags: "", name: `R${i}`, file: `src/r${i}.ts`, line: 1, exported: true, copies: [] })),
     parsers: [],
   });
   const text = Array.from({ length: 400 }, (_, i) => `export const v${i} = ["zqa${i}", "zqb${i}", "zqc${i}"]; const s${i} = "zq-constant-${i}"; const r${i} = /\\.zqr${i % 500}$/;`).join("\n");

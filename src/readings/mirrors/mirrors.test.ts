@@ -83,7 +83,7 @@ function finding(a: SetRef, b: SetRef, extra: Partial<Finding> = {}): Finding {
 const group = (rank: number, score: number, findings: Finding[]): Group => ({ rank, score, overlapScore: score, historyScore: 0, findings });
 
 function readingOf(groups: Group[]): MirrorReading {
-  return { rev: "HEAD", commit: "0123456789abcdef0123456789abcdef01234567", ms: 1, phases: {}, sets: 10, read: 10, unread: {}, groups, restatements: [], held: 0, excluded: [], unrefuted: [], declared: [], rules: "test", holds: [] };
+  return { rev: "HEAD", commit: "0123456789abcdef0123456789abcdef01234567", ms: 1, phases: {}, sets: 10, read: 10, unread: {}, groups, restatements: [], held: 0, testNamed: [], excluded: [], declared: [], rules: "test" };
 }
 
 /* ---------------------------------------------------- the invariants */
@@ -312,8 +312,8 @@ test("a value written in two files is a restatement when what its copies share i
     "src/b/use.ts": 'export const SOME_KINDS = ["alpha", "beta", "gamma"];\n',
     "src/a/rule.ts": "export const NAME_RULE = /^zqname-[a-z][a-z0-9-]*$/;\nexport const NOTE = \"the note that two modules keep\";\n",
     "src/b/rule.ts": "const NAME_RULE = /^zqname-[a-z][a-z0-9-]*$/;\nconst NOTE = \"the note that two modules keep\";\nexport const ok = (s: string): boolean => NAME_RULE.test(s) && s !== NOTE;\n",
-    "src/a/words.ts": 'export type Mode = "the-long-mode-name" | "the-other-mode-name";\nexport const one = (): string => "written-in-two-files";\nexport const say = (): string => "some prose that is not a name";\nexport const url = "https://example.com/one/two";\nexport const seen = "only-a-test-repeats-this";\nexport const mode = "the-long-mode-name";\nexport const ext = ".zqmts";\nexport const word = "name";\nexport const header = "WWW-Authenticate";\nexport const status = "Internal Server Error";\nexport const sub = "ls-files";\nexport const bare = /^[0-9a-f]{8}$/;\n',
-    "src/b/words.ts": 'export const two = (): string => "written-in-two-files";\nexport const say = (): string => "some prose that is not a name";\nexport const url = "https://example.com/one/two";\nexport const mode = "the-long-mode-name";\nexport const ext = ".zqmts";\nexport const word = "name";\nexport const header = "WWW-Authenticate";\nexport const status = "Internal Server Error";\nexport const sub = "ls-files";\nexport const bare = /^[0-9a-f]{8}$/;\n',
+    "src/a/words.ts": 'export type Mode = "the-long-mode-name" | "the-other-mode-name";\nexport const NAMED_TOKEN = "zq-named-copied-inline";\nexport const one = (): string => "written-in-two-files";\nexport const say = (): string => "some prose that is not a name";\nexport const url = "https://example.com/one/two";\nexport const seen = "only-a-test-repeats-this";\nexport const mode = "the-long-mode-name";\nexport const ext = ".zqmts";\nexport const word = "name";\nexport const header = "WWW-Authenticate";\nexport const status = "Internal Server Error";\nexport const sub = "ls-files";\nexport const bare = /^[0-9a-f]{8}$/;\n',
+    "src/b/words.ts": 'export const copied = (): string => "zq-named-copied-inline";\nexport const two = (): string => "written-in-two-files";\nexport const say = (): string => "some prose that is not a name";\nexport const url = "https://example.com/one/two";\nexport const mode = "the-long-mode-name";\nexport const ext = ".zqmts";\nexport const word = "name";\nexport const header = "WWW-Authenticate";\nexport const status = "Internal Server Error";\nexport const sub = "ls-files";\nexport const bare = /^[0-9a-f]{8}$/;\n',
     "src/b/words.test.ts": 'export const seen = "only-a-test-repeats-this";\n',
     "src/b/fixture-words.ts": 'export const seen = "only-a-test-repeats-this";\n',
   });
@@ -326,17 +326,17 @@ test("a value written in two files is a restatement when what its copies share i
     assert.equal(reading.restatements[0], drift, "what has already diverged ranks first");
     assert.equal(valueOf(reading, "^zqname-[a-z][a-z0-9-]*$")?.kind, "rule", "a regular expression written in two files is one rule, weighed by its words");
     assert.equal(valueOf(reading, "the note that two modules keep")?.kind, "constant", "prose bound to a named constant in two files is kept");
-    assert.equal(valueOf(reading, "written-in-two-files")?.kind, "literal");
-    assert.deepEqual(valueOf(reading, "written-in-two-files")?.sites.map((s) => s.file), ["src/a/words.ts", "src/b/words.ts"]);
+    assert.equal(valueOf(reading, "zq-named-copied-inline")?.kind, "constant", "a named constant copied inline in another file is kept");
+    assert.deepEqual(valueOf(reading, "zq-named-copied-inline")?.sites.map((s) => s.file), ["src/a/words.ts", "src/b/words.ts"]);
     assert.equal(valueOf(reading, ".zqmts")?.kind, "constant", "a short value counts when it is rare");
-    assert.deepEqual(reading.restatements.map((r) => r.kind).sort(), ["constant", "constant", "drift", "literal", "rule"], "and nothing else");
-    for (const left of ["the-long-mode-name", "some prose that is not a name", "https://example.com/one/two", "only-a-test-repeats-this", "name", "WWW-Authenticate", "Internal Server Error", "ls-files", "^[0-9a-f]{8}$"]) assert.equal(valueOf(reading, left), undefined, `${left} is left out`);
+    assert.deepEqual(reading.restatements.map((r) => r.kind).sort(), ["constant", "constant", "constant", "drift", "rule"], "and nothing else");
+    for (const left of ["written-in-two-files", "the-long-mode-name", "some prose that is not a name", "https://example.com/one/two", "only-a-test-repeats-this", "name", "WWW-Authenticate", "Internal Server Error", "ls-files", "^[0-9a-f]{8}$"]) assert.equal(valueOf(reading, left), undefined, `${left} is left out`);
     assert.deepEqual(reading.excluded.map((r) => [r.value, r.by?.entry]).sort(), [["Internal Server Error", "HTTP"], ["WWW-Authenticate", "HTTP"], ["https://example.com/one/two", "a URL, MIME type or protocol method"], ["ls-files", "git"]], "another party's values are counted as excluded, by their owner");
 
     let out = "";
     const io = { out: (text: string): void => { out += text; }, err: (text: string): void => { out += text; } };
     assert.equal(await mirrorsCommand(root, ["--no-history"], io), 0);
-    assert.match(out, /^Restatements: 5 unheld, 0 excluded by config, 4 excluded as derived \(owned: 4\), 0 held, 0 held by a test not yet refuted, 0 declared different \(one value written in two or more files;/m, "the default answer says the counts");
+    assert.match(out, /^Restatements: 5 unheld, 0 excluded by config, 4 excluded as derived \(owned: 4\), 0 held, 0 named by a test, 0 declared different \(one value written in two or more files;/m, "the default answer says the counts");
     out = "";
     assert.equal(await mirrorsCommand(root, ["--no-history", "--restatements"], io), 0);
     assert.match(out, /1\. drift {2}3 members: alpha, beta, gamma\n {5}src\/a\/kinds\.ts:1 KINDS\n {5}src\/b\/use\.ts:1 SOME_KINDS\n {5}src\/b\/use\.ts:1 lacks delta\n {5}source: /);
@@ -359,7 +359,7 @@ test("a value written in two files is a restatement when what its copies share i
   }
 });
 
-test("a copy held by an import of the list's name, a type or a declared mirror is counted held, and one a test reading every copy names is held only once that test went red, until then counted apart", async () => {
+test("a copy held by an import of the list's name, a type or a declared mirror is counted held, and one named by a test reading every copy is counted apart from held", async () => {
   const root = repositoryOf({
     "src/a/levels.ts": 'export const LEVELS = ["low", "middle", "high"] as const;\n',
     "src/b/levels.ts": 'import type { LEVELS } from "../a/levels.ts";\nexport const MY_LEVELS = ["low", "middle", "high"] as const satisfies readonly (typeof LEVELS)[number][];\n',
@@ -382,9 +382,8 @@ test("a copy held by an import of the list's name, a type or a declared mirror i
     const reading = await readMirrors(root, { history: false });
     assert.deepEqual(reading.restatements.map((r) => r.value).sort(), ["nothing-holds-this-value", "sowing, growing, reaping", "zqcircle, zqsquare, zqtriangle"], "only what nothing holds is restated, and a test that reads one side alone holds nothing");
     assert.equal(reading.held, 2, "the type import and the declared mirror each hold one");
-    assert.deepEqual(reading.unrefuted.map((r) => r.value).sort(), ["held-by-a-test-value", "small, medium, large"], "a copy a test names is held, not yet refuted, until the test has gone red with the copy changed");
-    assert.deepEqual(reading.unrefuted.map((r) => r.hold?.test).sort(), ["src/b/sizes.test.ts", "src/b/value.test.ts"]);
-    assert.equal(reading.holds.length, 2, "both are offered to the witness pass");
+    assert.deepEqual(reading.testNamed.map((r) => r.value).sort(), ["held-by-a-test-value", "small, medium, large"], "a copy a test names is counted apart from held so mentioning a copy never inflates held");
+    assert.deepEqual(reading.testNamed.map((r) => r.test).sort(), ["src/b/sizes.test.ts", "src/b/value.test.ts"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -405,12 +404,8 @@ function sourceInput(imports: Record<string, string[]>, extra: Partial<Restateme
     shapes: new Map(),
     exclusions: NO_EXCLUSIONS,
     rarity: new Rarity(new Counts(), new Counts()),
-    predicates: [],
     parsers: [],
-    literals: [],
     declarations: new Map(),
-    blobs: new Map(),
-    witnessed: () => undefined,
     ...extra,
   };
 }

@@ -41,14 +41,15 @@ import { MODULE_FILE } from "../../enforcement/code-fingerprint.ts";
 import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../enforcement/config.ts";
 import { MANIFEST } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
-import { parseRegex, predicateOf, regexAtoms, wordsIn, type Chain, type ChainLeaf, type PredicateSite } from "./predicates.ts";
+import { regexWords, wordsIn } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN, wordsOf } from "./rarity.ts";
 import { ADVICE_VERSION, mostlyFacts, pathEntry, tuningOf, type AdviceIndex } from "./advice.ts";
-import { readWitnessed } from "./holds.ts";
-import { ownerOf, DIFFERS, restatementsOf, type DeclaredPair, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
-import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type Finding, type Form, type Group, type MirrorHistory, type MirrorReading, type SetRef, type Verdict } from "./model.ts";
+import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
+import { effectMotifsOf, extractEffectFunctions, type FunctionEffects } from "./motifs.ts";
+import { ownerOf, DIFFERS, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
+import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type SetRef, type Verdict } from "./model.ts";
 
-export type { Finding, Group, MirrorReading, SetRef, Verdict };
+export type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, SetRef, Verdict };
 
 type Ts = typeof TS;
 
@@ -136,10 +137,12 @@ interface Context {
   isTest: (file: string) => boolean;
   /** The project's tokens, the background rarity is weighed against. */
   counts: Counts;
-  /** Every predicate the parse found: regular expressions, chains of string tests, and lists read as sets. */
-  predicates: PredicateSite[];
+  /** `||`-joined `===` string-literal chains on one receiver, compared against named sets. */
+  chains: EqualsChainSite[];
   parsers: ParserSite[];
   declarations: Map<string, { line: number; home: string; why: string }[]>;
+  /** Direct-body bounded side-effect calls per function in non-test production code. */
+  effects: FunctionEffects[];
 }
 
 /**
@@ -150,7 +153,7 @@ interface Context {
 export const RULES: string = (() => {
   const here = fileURLToPath(import.meta.url);
   const hash = createHash("sha256");
-  for (const name of ["mirrors", "restatements", "predicates", "rarity"]) {
+  for (const name of ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs"]) {
     try {
       hash.update(readFileSync(join(dirname(here), `${name}${extname(here)}`)));
     } catch {
@@ -487,21 +490,13 @@ function parserOf(ts: Ts, fn: TS.FunctionLikeDeclaration): { name: string; type:
   return type === undefined ? undefined : { name, type, fields: [...fields] };
 }
 
-/** The source a new RegExp is built from: a string, or a template whose substitutions stand for any text. */
-function patternText(ts: Ts, node: TS.Node): { text: string; templated: boolean } | undefined {
-  const s = stringValue(ts, node);
-  if (s !== undefined) return { text: s, templated: false };
-  if (!ts.isTemplateExpression(node)) return undefined;
-  return { text: node.head.text + node.templateSpans.map((span) => `.*${span.literal.text}`).join(""), templated: true };
-}
-
-/** A chain of string tests over one receiver, joined by one operator: `s.startsWith("a") || s.endsWith(".b") || s === "c"`; undefined for anything else. */
-function chainOf(ts: Ts, node: TS.BinaryExpression): { chain: Chain; text: string } | undefined {
-  const kind = node.operatorToken.kind;
+/** A `||`-joined chain of `===` string-literal checks on one receiver (`e === "A" || e === "B"`). */
+function equalsChainOf(ts: Ts, node: TS.BinaryExpression): { members: string[]; text: string } | undefined {
+  if (node.operatorToken.kind !== ts.SyntaxKind.BarBarToken) return undefined;
   const operands: TS.Expression[] = [];
   const flatten = (e: TS.Expression): void => {
     const inner = ts.isParenthesizedExpression(e) ? e.expression : e;
-    if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === kind) {
+    if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
       flatten(inner.left);
       flatten(inner.right);
     } else operands.push(inner);
@@ -509,35 +504,21 @@ function chainOf(ts: Ts, node: TS.BinaryExpression): { chain: Chain; text: strin
   flatten(node);
   if (operands.length < 2) return undefined;
   let receiver: string | undefined;
-  const leaves: ChainLeaf[] = [];
+  const members: string[] = [];
   for (const o of operands) {
-    let e = o;
-    let negated = false;
-    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
-      negated = true;
-      e = e.operand;
-    }
-    let target: string | undefined;
-    let leaf: ChainLeaf | undefined;
-    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.arguments.length === 1 && /^(?:startsWith|endsWith|includes)$/.test(e.expression.name.text)) {
-      const value = stringValue(ts, e.arguments[0]!);
-      if (value === undefined) return undefined;
-      target = e.expression.expression.getText();
-      leaf = { op: e.expression.name.text as ChainLeaf["op"], value, negated };
-    } else if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || e.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken)) {
-      const right = stringValue(ts, e.right);
-      const left = stringValue(ts, e.left);
-      const value = right ?? left;
-      if (value === undefined || (right !== undefined && left !== undefined)) return undefined;
-      target = (right !== undefined ? e.left : e.right).getText();
-      leaf = { op: "equals", value, negated: negated !== (e.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) };
-    } else return undefined;
+    if (!ts.isBinaryExpression(o) || o.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken) return undefined;
+    const right = stringValue(ts, o.right);
+    const left = stringValue(ts, o.left);
+    const value = right ?? left;
+    if (value === undefined || (right !== undefined && left !== undefined)) return undefined;
+    const target = (right !== undefined ? o.left : o.right).getText();
     if (receiver !== undefined && receiver !== target) return undefined;
     receiver = target;
-    leaves.push(leaf);
+    members.push(value);
   }
-  const join = kind === ts.SyntaxKind.BarBarToken ? "or" : "and";
-  return { chain: { join, leaves }, text: leaves.map((l) => `${l.negated ? "!" : ""}${l.op}(${JSON.stringify(l.value)})`).join(join === "or" ? " || " : " && ") };
+  const unique = [...new Set(members)];
+  if (unique.length < 2) return undefined;
+  return { members: unique, text: unique.map((v) => `equals(${JSON.stringify(v)})`).join(" || ") };
 }
 
 /** A plain alternative: a name, maybe with escaped dots or dashes, and nothing a pattern means. */
@@ -656,6 +637,7 @@ function readCode(ctx: Context, file: string, text: string): void {
   const exported: string[] = [];
   const reads = new Map<string, { keys: string[]; line: number }>();
   const isTest = ctx.isTest(file);
+  if (!isTest) ctx.effects.push(...extractEffectFunctions(ts, sf, file));
   const firstSet = ctx.sets.length;
   if (scriptKind(ts, file) === ts.ScriptKind.JS || scriptKind(ts, file) === ts.ScriptKind.JSX || /^(?:\s*\/\/[^\n]*\n)*\s*\/\/\s*@ts-nocheck/.test(text)) ctx.untyped.add(file);
   const add = (s: Omit<NameSet, "id" | "members" | "file"> & { members: readonly string[] }): void => addSet(ctx, { ...s, file });
@@ -684,24 +666,6 @@ function readCode(ctx: Context, file: string, text: string): void {
     if (marks.length > 0) ctx.declarations.set(file, marks);
   }
 
-  /** The constant or function a predicate is bound to, by the nearest name that holds it. */
-  const boundOf = (node: TS.Node): { bound?: string; topLevel?: boolean; exported?: boolean } => {
-    const top = outer(ts, node);
-    const p = top.parent;
-    if (p !== undefined && ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) {
-      const st = p.parent?.parent;
-      const top = st !== undefined && ts.isVariableStatement(st) && ts.isSourceFile(st.parent);
-      return { bound: p.name.text, ...(top ? { topLevel: true, exported: ts.getModifiers(st)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true } : {}) };
-    }
-    const fn = enclosingFunction(ts, node);
-    return fn === "module" ? {} : { bound: fn };
-  };
-  const addRegex = (node: TS.Node, text: string, flags: string, templated: boolean): void => {
-    ctx.predicates.push({ file, line: lineOf(node), form: "regex", text, flags, ...(templated ? { templated } : {}), ...boundOf(node), ...(isTest ? { test: true } : {}) });
-  };
-  /** A call that runs a pattern over a string (replace, split, match, test, exec), rather than an assertion that checks one. */
-  const runsPattern = (call: TS.CallExpression): boolean => ts.isPropertyAccessExpression(call.expression) && /^(?:replace|replaceAll|split|match|matchAll|test|exec|search)$/.test(call.expression.name.text);
-
   const visit = (node: TS.Node): void => {
     // Imports and exports: the facts universes are made of; read in every file, tests too.
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -723,14 +687,7 @@ function readCode(ctx: Context, file: string, text: string): void {
       if (ts.isVariableStatement(node)) for (const d of node.declarationList.declarations) exported.push(d.name.getText());
       else if ("name" in node && node.name !== undefined && ts.isIdentifier(node.name as TS.Node)) exported.push((node.name as TS.Identifier).text);
     }
-    // A test's own copy of a rule (a pattern it binds or runs, not one it asserts against) is a copy that can import its source.
     if (isTest) {
-      if (FIXTURE.test(file)) {
-        ts.forEachChild(node, visit);
-        return;
-      }
-      if (ts.isRegularExpressionLiteral(node) && !ts.isCallExpression(outer(ts, node).parent)) addRegex(node, node.text.slice(1, node.text.lastIndexOf("/")), node.text.slice(node.text.lastIndexOf("/") + 1), false);
-      else if (ts.isRegularExpressionLiteral(node) && runsPattern(outer(ts, node).parent as TS.CallExpression)) addRegex(node, node.text.slice(1, node.text.lastIndexOf("/")), node.text.slice(node.text.lastIndexOf("/") + 1), false);
       ts.forEachChild(node, visit);
       return;
     }
@@ -745,17 +702,15 @@ function readCode(ctx: Context, file: string, text: string): void {
       }
     }
 
-    // Predicates: a regular expression, written or built with new RegExp; a chain of string tests over one receiver.
-    if (ts.isRegularExpressionLiteral(node)) addRegex(node, node.text.slice(1, node.text.lastIndexOf("/")), node.text.slice(node.text.lastIndexOf("/") + 1), false);
-    else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "RegExp" && node.arguments !== undefined && node.arguments.length > 0) {
-      const built = patternText(ts, node.arguments[0]!);
-      const flags = node.arguments[1] === undefined ? "" : (stringValue(ts, node.arguments[1]) ?? "");
-      if (built !== undefined) addRegex(node, built.text, flags, built.templated);
-    } else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.BarBarToken || node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)) {
+    // `===` string-literal chains joined by `||` over one receiver: compared against named sets.
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
       const parentJoin = ts.isBinaryExpression(node.parent) ? node.parent.operatorToken.kind : undefined;
-      if (parentJoin !== node.operatorToken.kind) {
-        const chain = chainOf(ts, node);
-        if (chain !== undefined) ctx.predicates.push({ file, line: lineOf(node), form: "chain", text: chain.text, chain: chain.chain, ...boundOf(node) });
+      if (parentJoin !== ts.SyntaxKind.BarBarToken) {
+        const chain = equalsChainOf(ts, node);
+        if (chain !== undefined) {
+          const fn = enclosingFunction(ts, node);
+          ctx.chains.push({ file, line: lineOf(node), members: chain.members, text: chain.text, ...(fn === "module" ? {} : { bound: fn }) });
+        }
       }
     }
 
@@ -783,7 +738,9 @@ function readCode(ctx: Context, file: string, text: string): void {
     // Literal values for the restatements: a string or a regular expression written as a value, weighed later by its rarity, not its length.
     if (ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)) ctx.typed.add(node.literal.text);
     else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isRegularExpressionLiteral(node)) {
-      const value = ts.isRegularExpressionLiteral(node) ? node.text.slice(1, node.text.lastIndexOf("/")) : node.text;
+      const isRegex = ts.isRegularExpressionLiteral(node);
+      const value = isRegex ? node.text.slice(1, node.text.lastIndexOf("/")) : node.text;
+      const flags = isRegex ? node.text.slice(node.text.lastIndexOf("/") + 1) : undefined;
       const p = node.parent;
       const specifier = ts.isLiteralTypeNode(p) || ts.isImportDeclaration(p) || ts.isExportDeclaration(p) || ts.isExternalModuleReference(p) || (ts.isCallExpression(p) && p.expression.kind === ts.SyntaxKind.ImportKeyword);
       // A key (an object's property name, an element read by name, a switch's label) and a list's member are read as sets, never as values; a JSX attribute's value is markup's (a class name, alt text, a label), the page's copy rather than a fact the code keeps.
@@ -797,7 +754,7 @@ function readCode(ctx: Context, file: string, text: string): void {
         const stmt = bound === undefined ? undefined : decl!.parent?.parent;
         const exported = stmt !== undefined && ts.isVariableStatement(stmt) && (ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
         const topLevel = stmt !== undefined && ts.isVariableStatement(stmt) && ts.isSourceFile(stmt.parent);
-        addValue(ctx, value, { file, line: lineOf(node), ...(bound === undefined ? {} : { bound }), exported, ...(topLevel ? { topLevel } : {}), ...(ts.isRegularExpressionLiteral(node) ? { regex: true } : {}) });
+        addValue(ctx, value, { file, line: lineOf(node), ...(bound === undefined ? {} : { bound }), exported, ...(topLevel ? { topLevel } : {}), ...(isRegex ? { regex: true, ...(flags === undefined ? {} : { flags }) } : {}) });
       }
     }
 
@@ -811,8 +768,6 @@ function readCode(ctx: Context, file: string, text: string): void {
         const isSet = top !== node && ts.isNewExpression(top);
         const elementType = elementTypeOf(ts, node);
         add({ line: lineOf(node), name: declName(ts, node), form: isSet ? "set" : "array", members: strings as string[], origin: `${file}:${node.pos}`, checked: false, ...(elementType === undefined ? {} : { elementType }) });
-        // A list bound at module scope is a predicate too, by membership: a chain of === tests over its members is the same rule.
-        if (atModuleScope(ts, node)) ctx.predicates.push({ file, line: lineOf(node), form: "set", text: (strings as string[]).join(", "), members: strings as string[], bound: declName(ts, node), topLevel: true, exported: exportedNames.has(declName(ts, node)) });
       }
       // Columns: an array of tuples, or of records, holding a string in the same place.
       const rows = node.elements;
@@ -861,8 +816,7 @@ function readCode(ctx: Context, file: string, text: string): void {
 
     if (ts.isRegularExpressionLiteral(node)) {
       const source = node.text.slice(1, node.text.lastIndexOf("/"));
-      const parsed = parseRegex(source);
-      const words = parsed === undefined ? [] : regexAtoms(parsed);
+      const words = regexWords(source);
       for (const alts of regexAlternations(source)) {
         const own = new Set(wordsIn(alts));
         const context = words.filter((w) => !own.has(w)).sort();
@@ -1348,14 +1302,23 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
  * module's top level), in production code no exclusion leaves out, rare
  * enough to be one fact, and never prose or another party's value.
  */
-function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; holds: readonly { test: string }[]; paths: readonly string[]; texts: ReadonlyMap<string, string> }): AdviceIndex {
+function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; exclusions: Record<string, unknown>; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[] }): AdviceIndex {
   const { ctx, derived, rarity } = a;
   const excluded = (file: string): boolean => derived(file) !== undefined;
   const live = (file: string): boolean => !ctx.isTest(file) && !excluded(file);
   const constants: AdviceIndex["constants"] = [];
+  const rules: AdviceIndex["rules"] = [];
   for (const [value, sites] of ctx.values) {
+    if (sites.some((s) => s.regex === true)) {
+      const homes = sites.filter((s) => s.regex === true && s.topLevel === true && s.bound !== undefined && live(s.file));
+      if (homes.length === 0) continue;
+      const atoms = regexWords(value);
+      if (atoms.length === 0 || rarity.shared(atoms, 2) < RARITY_MIN) continue;
+      const home = homes.find((s) => s.exported) ?? homes[0]!;
+      rules.push({ kind: "regex", pattern: value, flags: home.flags ?? "", name: home.bound!, file: home.file, line: home.line, exported: home.exported, copies: [...new Set(sites.map((s) => s.file).filter((f) => f !== home.file))] });
+      continue;
+    }
     if (/\s/.test(value) || ctx.typed.has(value) || ownerOf(value, a.packages, a.platform) !== undefined) continue;
-    if (sites.some((s) => s.regex === true)) continue;
     const homes = sites.filter((s) => s.topLevel === true && s.bound !== undefined && live(s.file));
     if (homes.length === 0 || rarity.value(value, 2) < RARITY_MIN) continue;
     const home = homes.find((s) => s.exported) ?? homes[0]!;
@@ -1368,19 +1331,13 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     byMembers.set(key, [...(byMembers.get(key) ?? []), s.file]);
   }
   for (const s of ctx.sets) {
-    if (s.usedAsSet !== true || s.topLevel !== true || s.members.length < 3 || !live(s.file)) continue;
+    if (s.topLevel !== true || (s.form !== "array" && s.form !== "set") || s.members.length < 2 || !live(s.file)) continue;
     if (s.members.every((m) => ownerOf(m, a.packages, a.platform) !== undefined) || rarity.shared(s.members, 2) < RARITY_MIN) continue;
+    // Named sets/arrays of 2+ rare members match `===` chains (e.g. TOOLHOOKS, START_EVENTS).
+    rules.push({ kind: "set", members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [] });
+    if (s.usedAsSet !== true || s.members.length < 3) continue;
     const copies = (byMembers.get([...s.members].sort().join("\u0000")) ?? []).filter((f) => f !== s.file);
     lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)], ...(s.form === "array" ? { ordered: true } : {}) });
-  }
-  const rules: AdviceIndex["rules"] = [];
-  const regexFiles = new Map<string, string[]>();
-  for (const p of ctx.predicates) if (p.form === "regex") regexFiles.set(p.text, [...(regexFiles.get(p.text) ?? []), p.file]);
-  for (const p of ctx.predicates) {
-    if ((p.form !== "regex" && p.form !== "set") || p.topLevel !== true || p.bound === undefined || p.test === true || !live(p.file)) continue;
-    const pred = predicateOf(p);
-    if (pred === undefined || pred.atoms.length === 0 || rarity.shared(pred.atoms, 2) < RARITY_MIN) continue;
-    rules.push({ site: p, atoms: pred.atoms, name: p.bound, file: p.file, line: p.line, exported: p.exported === true, copies: [...new Set((regexFiles.get(p.text) ?? []).filter((f) => f !== p.file))] });
   }
   const parsers: AdviceIndex["parsers"] = [];
   for (const p of ctx.parsers) {
@@ -1437,7 +1394,8 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     lists,
     rules,
     parsers,
-    ...(a.holds[0] === undefined ? {} : { precedent: a.holds[0].test }),
+    ...(a.migrations.length === 0 ? {} : { migrations: [...a.migrations] }),
+    ...(a.precedent === undefined ? {} : { precedent: a.precedent }),
   };
 }
 
@@ -1805,15 +1763,13 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const ignored = new Set([...ALWAYS_IGNORED, ...ignoredAt(config)]);
   const exclusions = exclusionsOf(config);
   const isIgnored = (p: string): boolean => underIgnored(p, ignored);
-  // Every tracked file with its blob: a witnessed hold is keyed by the blobs it was witnessed over.
-  const blobs = new Map<string, string>();
+  const paths: string[] = [];
   for (const entry of git(root, ["ls-tree", "-r", "-z", commit]).toString("utf8").split("\0")) {
     const tab = entry.indexOf("\t");
     if (tab < 0) continue;
     const path = entry.slice(tab + 1);
-    if (!isIgnored(path)) blobs.set(path, entry.slice(0, tab).split(" ")[2]!);
+    if (!isIgnored(path)) paths.push(path);
   }
-  const paths = [...blobs.keys()];
   // A language a config declares (its language server answers chokepoint checks) is code the reading leaves unread too; its test folders are what makes a file a test.
   let declared: readonly DeclaredLanguage[] = [];
   let testFolders: readonly string[] = DEFAULT_TEST_FOLDERS;
@@ -1833,7 +1789,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const texts = readAll(root, commit, wanted);
   phase("read");
 
-  const ctx: Context = { ts, root, rev: commit, sets: [], modules: new Map(), values: new Map(), typed: new Set(), untyped: new Set(), shapes: new Map(), isTest, counts: new Counts(), predicates: [], parsers: [], declarations: new Map() };
+  const ctx: Context = { ts, root, rev: commit, sets: [], modules: new Map(), values: new Map(), typed: new Set(), untyped: new Set(), shapes: new Map(), isTest, counts: new Counts(), chains: [], parsers: [], declarations: new Map(), effects: [] };
   for (const [file, text] of texts) {
     if (CODE_FILE.test(file)) readCode(ctx, file, text);
     else if (basename(file) === MANIFEST) readManifest(ctx, file, text);
@@ -1886,13 +1842,15 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     const more = all.flatMap((x, i) => all.slice(i + 1).filter((y) => !(x === f.a && y === f.b) && !(x === f.b && y === f.a)).map((y) => ({ a: refOf(x, u), b: refOf(y, u), shared: f.shared, onlyA: [], onlyB: [], jaccard: 1 })));
     return [first, ...more];
   });
-  const witnessed = readWitnessed(root);
   const { derived, packages } = derivedClasses(root, commit, paths, texts, imports);
-  const { restatements, held, excluded, unrefuted, declared: differ, holds } = restatementsOf({
+  const namedSets = ctx.sets
+    .filter((s) => s.topLevel === true && (s.form === "array" || s.form === "set") && s.members.length >= 2 && !isTest(s.file))
+    .map((s) => ({ file: s.file, line: s.line, name: s.name, members: s.members, exported: s.exported === true }));
+  const { restatements, held, testNamed, excluded, declared: differ } = restatementsOf({
     pairs,
     values: ctx.values,
     typed: ctx.typed,
-    // The tests themselves, without the fixtures they build from: what can hold a copy equal.
+    // The tests themselves, without the fixtures they build from: what can name copies.
     tests: new Map([...texts].filter(([file]) => isTest(file) && !FIXTURE.test(file))),
     imports,
     untyped: ctx.untyped,
@@ -1902,19 +1860,40 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     shapes: ctx.shapes,
     exclusions,
     rarity: new Rarity(ctx.counts, priorOf()),
-    predicates: ctx.predicates,
     parsers: ctx.parsers,
-    literals: [...ctx.values.keys()],
+    chains: ctx.chains,
+    namedSets,
     declarations: ctx.declarations,
-    blobs,
-    witnessed: (key) => witnessed.get(key)?.verdict,
     derived,
     packages,
     platform: platformOf(root),
     ...(commits === undefined ? {} : { standingOf: standingBy(commits) }),
   });
   phase("restatements");
-  const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), holds, paths, texts });
+  // Bounded side-effect motifs over live non-test, non-excluded production code files.
+  const symCallers = new Map<string, Set<string>>();
+  for (const [from, list] of imports) {
+    for (const imp of list) {
+      if (imp.to === undefined || imp.typeOnly === true) continue;
+      for (const name of imp.names) {
+        const key = `${imp.to}::${name}`;
+        let set = symCallers.get(key);
+        if (set === undefined) {
+          set = new Set();
+          symCallers.set(key, set);
+        }
+        set.add(from);
+      }
+    }
+  }
+  const symCallerCounts = new Map([...symCallers].map(([k, s]) => [k, s.size]));
+  const liveProdFiles = [...ctx.modules.keys()].filter((f) => !isTest(f) && derived(f) === undefined);
+  const liveEffects = ctx.effects.filter((e) => derived(e.file) === undefined);
+  const motifs = effectMotifsOf(liveEffects, symCallerCounts, liveProdFiles.length);
+  const mig = options.history === false ? { arrows: [] } : readMigrations(root, commit, paths, { isIgnored: (file) => underIgnored(file, ignored) });
+  phase("paradigms");
+  const precedent = testNamed[0]?.test;
+  const advice = adviceIndexOf({ commit, ctx, testFolders, exclusions: config, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows) });
   phase("advice");
-  return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, excluded, unrefuted, declared: differ, rules: RULES, holds };
+  return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, testNamed, excluded, declared: differ, rules: RULES, migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
 }

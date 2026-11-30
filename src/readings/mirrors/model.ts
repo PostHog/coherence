@@ -101,31 +101,83 @@ export interface MirrorReading {
   groups: Group[];
   /** The restatements nothing holds equal, in rank order: the count later readings must not exceed. */
   restatements: Restatement[];
-  /** How many restatements a test, an import or a declared mirror holds: found, and not counted. */
+  /** How many restatements an import, a type or a declared mirror holds: found, and not counted. */
   held: number;
   /** The restatements the config's restatements key excludes, each naming the entry that excluded it: never counted, never lost. */
   excluded: Restatement[];
-  /** Held by a test that has not yet gone red when its copy changed. */
-  unrefuted: Restatement[];
+  /** Named by a test that reads every copy: counted apart from held and unheld so a test that only mentions a copy never lowers unheld as a fix. */
+  testNamed: Restatement[];
   /** Declared different on purpose by a comment at the copy. */
   declared: Restatement[];
   /** The rules the reading applied, as a digest: a count is compared with another only under the same rules. */
   rules: string;
-  /** Every copy a test names, witnessed or not: what query mirrors --witness changes and runs. */
-  holds: HeldCopy[];
+  /** Directional import migrations mined from git history (migrations.ts): A ==> B scoped to the folder that migrated. */
+  migrations?: MigrationArrow[];
+  /** Present when the migration git log scan hit the buffer limit or could not run: never silently treated as zero arrows. */
+  migrationsNote?: string;
+  /** Repeated bounded side-effect motifs across production files (motifs.ts): countable boundary complexity to consolidate. */
+  motifs?: EffectMotif[];
   /** The index write-time advice looks a hook's writes up against, kept beside the reading (advice.ts); left out of what query mirrors prints. */
   advice?: import("./advice.ts").AdviceIndex;
 }
 
-/** A copy a test names, to be witnessed: change the copy, and the test must go red. Keyed by the blobs of the home, the copy and the test. */
-export interface HeldCopy {
-  key: string;
-  test: string;
-  copy: RestatementSite;
-  home: RestatementSite;
-  /** The value or the members the copy writes, for the change. */
-  value: string;
-  members?: string[];
+/** One directional import migration mined from git history: files repeatedly replaced `from` with `to` inside `scope`. */
+export interface MigrationArrow {
+  /** Canonical source import as "<module>::<symbol>" (e.g. "node:child_process::spawnSync"). */
+  from: string;
+  /** Canonical target import as "<module>::<symbol>" (e.g. "src/lifecycle/work-meter::spawnSync"). */
+  to: string;
+  /** Language of the migrated files. */
+  language: "ts" | "py";
+  /** True when both sides carry the same symbol name (or same module basename for default exports). */
+  sameSymbol: boolean;
+  /** Distinct files that replaced `from` with `to`. */
+  files: number;
+  /** Abbreviated commit SHAs where the migration occurred (most recent first). */
+  commits: string[];
+  /** Fraction of replacements in the forward direction: forward / (forward + reverse). */
+  directionality: number;
+  /** Net additions minus removals of `from` over the scanned history window (negative means shrinking). */
+  netDelta: number;
+  /** Lowest common ancestor folder of the files that migrated ("" for the project root). */
+  scope: string;
+  /** Whether `from` is still importable at the reading's revision (an external package/built-in or a tracked file). */
+  liveSource: boolean;
+  /** Whether `to` is importable at the reading's revision. */
+  liveTarget: boolean;
+  /** Resolved repo-relative path for an internal TS target (e.g. "src/ui/Card.tsx" or "src/foo/index.ts"), for accurate import suggestions. */
+  targetFile?: string;
+}
+
+/** One function site implementing a bounded side-effect motif. */
+export interface EffectSite {
+  file: string;
+  fn: string;
+  line: number;
+  exported: boolean;
+}
+
+/** An exported helper inside an effect-motif cluster already used by two or more other files. */
+export interface EffectWrapper {
+  file: string;
+  name: string;
+  callers: number;
+}
+
+/** A repeated side-effect boundary motif across production files (atomic writes, file locks, temp dirs, localStorage, fetch, etc.). */
+export interface EffectMotif {
+  /** Bounded side-effect primitives in this cluster, rarest first. */
+  primitives: string[];
+  /** Distinct production files directly calling this motif. */
+  files: number;
+  /** Exported helpers in the cluster already encapsulating it for callers. */
+  wrappers: EffectWrapper[];
+  /** Non-wrapper files still hand-rolling the raw primitives: the complexity count to lower. */
+  rawFiles: number;
+  /** Rarity-weighted score: sum(bits) * log2(files). */
+  score: number;
+  /** Concrete function sites implementing the motif. */
+  sites: EffectSite[];
 }
 
 /** The config's restatements key: the project facts the reading cannot derive. */
@@ -154,15 +206,13 @@ export interface Exclusion {
 /**
  * The kinds of restatement: two sets that differ by one member (live
  * drift); a list that is a strict part of another, typed as plain strings
- * (a derivation nothing types); one rule written as two predicates (a
- * regular expression, a chain of string tests, a set tested for
- * membership) that accept the same strings; a predicate whose accepted
- * strings are a strict part of another's (a derived rule); two functions
+ * (a subset nothing types); an exact regular expression written in two or
+ * more files, or a `===` chain matching a named set (a rule); two functions
  * that parse text into one type checking the same fields (a parser); one
- * value bound to a named constant in two or more files; two equal sets; and
- * one literal written in two or more files.
+ * value bound to a named constant at one or more live sites and restated in
+ * another file (a constant); and two equal sets (a copy).
  */
-export type RestatementKind = "drift" | "subset" | "rule" | "derivation" | "parser" | "constant" | "copy" | "literal";
+export type RestatementKind = "drift" | "subset" | "rule" | "parser" | "constant" | "copy";
 
 export interface RestatementSite {
   file: string;
@@ -195,8 +245,8 @@ export interface Restatement {
   standing?: number;
   /** Its sites lie in different parts of the project (a plugin, a package, a top folder). */
   crossPackage?: boolean;
-  /** Held by a test not yet refuted: the test, and the key its verdict is kept under. */
-  hold?: { test: string; key: string };
+  /** Test file that names every site's file and the list/constant/value (counted apart from held). */
+  test?: string;
   /** Declared different on purpose by a comment at the copy: how its behavior differs. */
   declared?: string;
   /** Every site is a build tool's config (rollup, jest, webpack…), where each package states its own: ranked last, never excluded. */

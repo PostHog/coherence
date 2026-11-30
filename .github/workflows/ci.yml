@@ -161,17 +161,18 @@ jobs:
       - name: Chokepoints
         run: node --disable-warning=ExperimentalWarning src/cli.ts run --form chokepoint --no-server --session "ci-${{ github.run_id }}" --agent ci
 
-      # The restatements, counted apart and against the base under one set of rules, and each copy a test names
-      # witnessed where the tests run. Advisory: it writes the job summary and never fails the job.
-      - name: Restatements
+      # Restatements and paradigm divergence (scoped migration arrows + side-effect motifs),
+      # compared against the base under one set of rules. Advisory: writes the job summary and never fails the job.
+      - name: Restatements & paradigms
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 10
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          node --disable-warning=ExperimentalWarning src/cli.ts query mirrors --witness --base "$BASE" --restatements --limit 20 > "$RUNNER_TEMP/restatements.txt" 2>&1 || true
-          { echo '### Restatements'; echo; echo '```'; cat "$RUNNER_TEMP/restatements.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          node --disable-warning=ExperimentalWarning src/cli.ts query mirrors --base "$BASE" --restatements --limit 20 > "$RUNNER_TEMP/restatements.txt" 2>&1 || true
+          node --disable-warning=ExperimentalWarning src/cli.ts query mirrors --paradigms --limit 20 > "$RUNNER_TEMP/paradigms.txt" 2>&1 || true
+          { echo '### Restatements'; echo; echo '```'; cat "$RUNNER_TEMP/restatements.txt"; echo '```'; echo; echo '### Paradigms'; echo; echo '```'; cat "$RUNNER_TEMP/paradigms.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   # One check that stands for the rest: green only when every shard, the checks and the parsers' build are.
   verify:

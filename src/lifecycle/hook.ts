@@ -638,10 +638,25 @@ async function foldAfterWrite(root: string, session: string | undefined, files: 
 async function adviceAfterShell(root: string, session: string | undefined): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
   const { changedSince, foldWrites, loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
-  if (session === undefined || loadAdvice(root) === undefined) return none;
+  const loaded = loadAdvice(root);
+  if (session === undefined || loaded === undefined) return none;
   const changed = await changedFiles(root);
   const files = changedSince(root, session, changed.files);
-  const said = sessionAdvice(root, session, files.map((f) => ({ ...f, existing: f.text })));
+  const hasMigrations = (loaded.index.migrations?.length ?? 0) > 0;
+  const writes = await Promise.all(
+    files.map(async (f) => {
+      let priorImports: string | undefined;
+      if (hasMigrations) {
+        try {
+          priorImports = (await run("git", ["show", `HEAD:${f.file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT })).stdout;
+        } catch {
+          priorImports = "";
+        }
+      }
+      return { ...f, existing: f.text, ...(priorImports === undefined ? {} : { priorImports }) };
+    })
+  );
+  const said = sessionAdvice(root, session, writes);
   foldWrites(root, session, files);
   return said;
 }

@@ -32,13 +32,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { dirname, join, posix } from "node:path";
 import { fileStemOf } from "../../journal/session-token.ts";
 import { globPattern } from "../../enforcement/config.ts";
-import { BUILD_CONFIG } from "./model.ts";
-import { predicateOf, relate, type ChainLeaf, type PredicateSite } from "./predicates.ts";
+import { canonicalTsFile, extractImports, formatMigrationImport, hasRelativeTsImport, inScope, isPyCodeFile, isTsCodeFile, splitImport } from "./import-scan.ts";
+import { BUILD_CONFIG, type MigrationArrow } from "./model.ts";
+import { equalsChainsIn, exactRegexKey, regexWords, setKey } from "./predicates.ts";
 
 export const ADVICE_DIR = join(".coherence", "mirrors");
 const INDEX_FILE = "advice.json";
 const SESSIONS_DIR = "advised";
-export const ADVICE_VERSION = 1;
+export const ADVICE_VERSION = 2;
 
 /** One named home the index keeps. */
 export interface Home {
@@ -47,6 +48,11 @@ export interface Home {
   line: number;
   exported: boolean;
 }
+
+export type AdviceRule = Home &
+  ({ kind: "regex"; pattern: string; flags: string } | { kind: "set"; members: string[] }) & {
+    copies: string[];
+  };
 
 export interface AdviceIndex {
   version: number;
@@ -61,8 +67,10 @@ export interface AdviceIndex {
   constants: (Home & { value: string; copies: string[] })[];
   /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. */
   lists: (Home & { members: string[]; copies: string[]; ordered?: boolean })[];
-  rules: (Home & { site: PredicateSite; atoms: string[]; copies: string[] })[];
+  rules: AdviceRule[];
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
+  /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
+  migrations?: MigrationArrow[];
   /** A test that already holds a copy equal across a boundary: the precedent a file that cannot import is pointed to. */
   precedent?: string;
   /** For each home's file, the project files it imports, directly or not: a file among them importing the home back would make a cycle. */
@@ -101,8 +109,10 @@ interface Loaded {
   index: AdviceIndex;
   byValue: Map<string, AdviceIndex["constants"][number]>;
   byMember: Map<string, AdviceIndex["lists"][number][]>;
-  byAtom: Map<string, AdviceIndex["rules"][number][]>;
+  byRegex: Map<string, Extract<AdviceRule, { kind: "regex" }>[]>;
+  bySet: Map<string, Extract<AdviceRule, { kind: "set" }>[]>;
   byType: Map<string, AdviceIndex["parsers"][number][]>;
+  byMigration: Map<string, MigrationArrow[]>;
   quiet: RegExp[];
   /** The project's tuning, read from its config at the hook: none when it has no restatements key. */
   tuning?: AdviceTuning;
@@ -132,11 +142,25 @@ export function loadAdvice(root: string): Loaded | undefined {
 function loadedOf(index: AdviceIndex): Loaded {
   const byMember = new Map<string, AdviceIndex["lists"][number][]>();
   for (const l of index.lists) for (const m of l.members) byMember.set(m, [...(byMember.get(m) ?? []), l]);
-  const byAtom = new Map<string, AdviceIndex["rules"][number][]>();
-  for (const r of index.rules) for (const a of r.atoms) byAtom.set(a, [...(byAtom.get(a) ?? []), r]);
+  const byRegex = new Map<string, Extract<AdviceRule, { kind: "regex" }>[]>();
+  const bySet = new Map<string, Extract<AdviceRule, { kind: "set" }>[]>();
+  for (const r of index.rules) {
+    if (r.kind === "regex") {
+      const key = exactRegexKey(r.pattern, r.flags);
+      byRegex.set(key, [...(byRegex.get(key) ?? []), r]);
+    } else {
+      const key = setKey(r.members);
+      bySet.set(key, [...(bySet.get(key) ?? []), r]);
+    }
+  }
   const byType = new Map<string, AdviceIndex["parsers"][number][]>();
   for (const p of index.parsers) byType.set(p.type, [...(byType.get(p.type) ?? []), p]);
-  return { index, byValue: new Map(index.constants.map((c) => [c.value, c])), byMember, byAtom, byType, quiet: index.quiet.map((q) => new RegExp(q)) };
+  const byMigration = new Map<string, MigrationArrow[]>();
+  for (const m of index.migrations ?? []) {
+    const key = `${m.language}\u0000${m.from}`;
+    byMigration.set(key, [...(byMigration.get(key) ?? []), m]);
+  }
+  return { index, byValue: new Map(index.constants.map((c) => [c.value, c])), byMember, byRegex, bySet, byType, byMigration, quiet: index.quiet.map((q) => new RegExp(q)) };
 }
 
 /* ------------------------------------------------------------- the tuning */
@@ -361,14 +385,15 @@ export function homesIn(loaded: Loaded, file: string, text: string): Overlay[str
     const l = TOP_LIST.exec(line);
     if (l !== null) {
       const members = [...l[3]!.matchAll(QUOTED)].map((m) => m[2]!).filter((m) => m.length >= 2);
+      const unique = [...new Set(members)];
       const used = l[1] !== undefined || [".has(", ".includes(", ".indexOf(", ".some(", ".every("].some((m) => text.includes(`${l[2]!}${m}`));
-      if (new Set(members).size >= 3 && used) out.lists.push({ members, name: l[2]!, file, line: i + 1, exported: l[1] !== undefined, copies: [] });
+      if (unique.length >= 3 && used) out.lists.push({ members, name: l[2]!, file, line: i + 1, exported: l[1] !== undefined, copies: [] });
+      if (unique.length >= 2 && used) out.rules.push({ kind: "set", members: unique, name: l[2]!, file, line: i + 1, exported: l[1] !== undefined, copies: [] });
     }
     const r = TOP_REGEX.exec(line);
     if (r !== null) {
-      const site: PredicateSite = { file, line: i + 1, form: "regex", text: r[3]!, flags: r[4]!, bound: r[2]!, topLevel: true, exported: r[1] !== undefined };
-      const pred = predicateOf(site);
-      if (pred !== undefined && pred.atoms.some((a) => a.length >= 3)) out.rules.push({ site, atoms: pred.atoms, name: r[2]!, file, line: i + 1, exported: r[1] !== undefined, copies: [] });
+      const atoms = regexWords(r[3]!);
+      if (atoms.some((a) => a.length >= 3)) out.rules.push({ kind: "regex", pattern: r[3]!, flags: r[4]!, name: r[2]!, file, line: i + 1, exported: r[1] !== undefined, copies: [] });
     }
     const f = TOP_FUNCTION.exec(line);
     if (f !== null) {
@@ -431,7 +456,7 @@ export function withOverlay(root: string, session: string | undefined, loaded: L
 
 /* ------------------------------------------------------------- the lookup */
 
-export type AdviceClass = "constant" | "list" | "rule" | "parser";
+export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration";
 
 export interface Advice {
   /** The family: one class and one home, the unit a session is told once. */
@@ -466,17 +491,21 @@ const GENERATED_NAME = /(?:\.gen|(?:^|[/._-])generated)\.[^/.]+$/;
 const GENERATED_HEAD = /@generated|auto-?generated|do not (?:edit|modify)|automatically generated|(?:is|was|has been) generated|generated (?:by|using|with|from) /i;
 const MIGRATION = /(?:^|\/)migrations?\/(?:.*\/)?(?:\d{3,}|V\d+[._])[^/]*$/;
 const TEST_NAME = /\.(?:test|spec|e2e|e2e-spec)\.[a-z]+$/;
+const PY_TEST_NAME = /^(?:test_.*\.py|.*_test\.py|conftest\.py)$/;
 const CODE = /\.[cm]?[jt]sx?$/;
 
 /** Whether the advice stays silent for a file, whatever it holds: a test, a generated file, a migration, or one the index says to leave quiet (the config's data and scripts, an example app). */
-export function quietFile(loaded: Loaded, file: string, text: string): boolean {
-  if (!CODE.test(file) || file.endsWith(".d.ts")) return true;
+export function quietFile(loaded: Loaded, file: string, text: string, allowPython = false): boolean {
+  const isPy = isPyCodeFile(file);
+  if ((!CODE.test(file) || file.endsWith(".d.ts")) && !(allowPython && isPy)) return true;
   const parts = file.split("/");
-  if (TEST_NAME.test(parts[parts.length - 1] ?? "") || /fixture/.test(file) || parts.some((p) => loaded.index.testFolders.includes(p))) return true;
+  const base = parts[parts.length - 1] ?? "";
+  if (TEST_NAME.test(base) || (isPy && PY_TEST_NAME.test(base)) || /fixture/.test(file) || parts.some((p) => loaded.index.testFolders.includes(p) || p === "tests")) return true;
   // Stories, fixtures and mocks hold made-up data the way tests do.
   if (/\.(?:stories|mocks?)\.[^/.]+$/.test(file) || parts.some((p) => p === "__fixtures__" || p === "__mocks__" || p === "mocks" || p === "mock")) return true;
   if (GENERATED_NAME.test(file) || MIGRATION.test(file) || BUILD_CONFIG.test(file)) return true;
-  if (GENERATED_HEAD.test(text.split("\n", 12).filter((l) => /^\s*(?:\/\/|\/\*|\*)/.test(l)).join("\n"))) return true;
+  const commentLead = isPy ? /^\s*#/ : /^\s*(?:\/\/|\/\*|\*)/;
+  if (GENERATED_HEAD.test(text.split("\n", 12).filter((l) => commentLead.test(l)).join("\n"))) return true;
   return loaded.quiet.some((q) => q.test(file));
 }
 
@@ -612,16 +641,55 @@ function reuse(loaded: Loaded, from: string, home: Home, whole = ""): string {
 
 const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const LIST = /\[\s*((?:(["'])(?:\\.|(?!\2)[^\\\n])*\2\s*,\s*){2,}(["'])(?:\\.|(?!\3)[^\\\n])*\3\s*,?)\s*\]/g;
-const REGEX_LITERAL = /(?:^|[=(,:!&|?{;[]|return|\n)\s*\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuy]*)/g;
-const CHAIN_LEAF = /([\w$.]+)\.(startsWith|endsWith|includes)\(\s*(["'])((?:\\.|(?!\3)[^\\\n])*)\3\s*\)/g;
-const EQUALS_LEAF = /([\w$.]+)\s*(===|!==)\s*(["'])((?:\\.|(?!\3)[^\\\n])*)\3/g;
+const REGEX_LITERAL = /(?:^|=>|[=(,:!&|?{;[]|return|\n)\s*\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuy]*)/g;
 
 /** The advice for one write: what it copies, in the classes the advice speaks for, each family once. */
-export function adviceFor(loaded: Loaded, file: string, text: string, existing = ""): Advice[] {
-  if (quietFile(loaded, file, existing === "" ? text : existing)) return [];
+export function adviceFor(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
+  const allowPy = loaded.byMigration.size > 0;
+  if (quietFile(loaded, file, existing === "" ? text : existing, allowPy)) return [];
   const tuning = loaded.tuning;
   if (tuning?.files.some((f) => f.test(file)) === true) return [];
   const out = new Map<string, Advice>();
+
+  // Migration arrows: warn when a write newly introduces an import `from` that history migrated to `to` inside `scope`.
+  if (loaded.byMigration.size > 0 && (isTsCodeFile(file) || isPyCodeFile(file))) {
+    const lang: "ts" | "py" = isPyCodeFile(file) ? "py" : "ts";
+    const incomingImports = extractImports(file, text);
+    if (incomingImports.size > 0) {
+      const priorText = priorImports ?? existing;
+      const existingImports = priorText === "" ? new Set<string>() : extractImports(file, priorText);
+      const selfMod = lang === "ts" ? canonicalTsFile(file) : file.replace(/\/__init__\.py$/, "").replace(/\.py$/, "").replaceAll("/", ".");
+      const combinedText = existing === "" ? text : `${existing}\n${text}`;
+      const tsHasRelative = lang === "ts" ? hasRelativeTsImport(combinedText) : true;
+      for (const imp of incomingImports) {
+        // Delta-only: an existing file that already imported `from` before this edit stays quiet.
+        if (existingImports.has(imp)) continue;
+        for (const arrow of loaded.byMigration.get(`${lang}\u0000${imp}`) ?? []) {
+          if (!inScope(file, arrow.scope)) continue;
+          const [fromMod] = splitImport(arrow.from);
+          const [toMod, toSym] = splitImport(arrow.to);
+          if (selfMod === fromMod || selfMod === toMod) continue;
+          if (incomingImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
+          // Self-contained TS script (no project-internal imports) is never asked to import an internal helper (d-7ff83726).
+          const targetInternal = lang === "ts" && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));
+          if (targetInternal && !tsHasRelative) continue;
+          const family = `migration:${arrow.from}:${arrow.to}`;
+          if (out.has(family)) continue;
+          const commits = arrow.commits.slice(0, 2).join(", ");
+          const scopeNote = arrow.scope === "" ? "" : `, under ${arrow.scope}`;
+          const suggestion = formatMigrationImport(arrow, file, loaded.index.importExtension);
+          out.set(family, {
+            family,
+            cls: "migration",
+            home: { name: toSym || posix.basename(toMod), file: arrow.targetFile ?? toMod, line: 0, exported: true },
+            text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}). Use: ${suggestion}.`,
+            values: [],
+          });
+        }
+      }
+    }
+  }
+  if (!isTsCodeFile(file)) return [...out.values()];
   // Whether an import statement binds the name: the statements' words, compared as words, never a pattern built from the name.
   // Read once a write, on first need: a lookup per candidate would scan the write once per home.
   let imported: Set<string> | undefined;
@@ -668,25 +736,18 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
   }
 
-  // Named rules: a regular expression or a chain of string tests that accepts what one accepts.
-  const incoming: PredicateSite[] = [];
-  for (const m of text.matchAll(REGEX_LITERAL)) incoming.push({ file, line: 0, form: "regex", text: m[1]!, flags: m[2]! });
-  for (const m of text.matchAll(/new RegExp\(\s*`((?:\\.|[^`\\])*)`/g)) incoming.push({ file, line: 0, form: "regex", text: m[1]!.replace(/\$\{[^}]*\}/g, ".*").replace(/\\\\/g, "\\"), flags: "" });
-  for (const chain of chainsIn(code)) incoming.push({ file, line: 0, form: "chain", text: "", chain });
-  for (const site of incoming) {
-    const pred = predicateOf(site);
-    if (pred === undefined || pred.atoms.length === 0) continue;
-    const homes = new Set<AdviceIndex["rules"][number]>();
-    for (const a of pred.atoms) for (const r of loaded.byAtom.get(a) ?? []) homes.add(r);
-    const matched = [...homes].filter((r) => {
-      if (skip(r) || !r.atoms.every((a) => pred.atoms.includes(a))) return false;
-      const home = predicateOf(r.site);
-      return home !== undefined && relate(home, pred) === "equal";
-    });
+  // Named rules: an exact copy of a named regular expression, or a `===` chain matching a named set.
+  for (const m of code.matchAll(REGEX_LITERAL)) {
+    const matched = (loaded.byRegex.get(exactRegexKey(m[1]!, m[2]!)) ?? []).filter((r) => !skip(r));
     if (matched.length === 0) continue;
-    // One home for one written rule; any other home it matches is itself a copy, said once.
     const { home: r, also } = oneHome(loaded, matched, (bound ??= definedNames(text)));
-    add("rule", r, `Restatement: this ${site.form === "chain" ? "chain of string tests" : "pattern"} accepts what \`${r.name}\` in ${r.file}:${r.line} accepts${also}.`);
+    add("rule", r, `Restatement: this pattern is \`${r.name}\` in ${r.file}:${r.line}${also}.`);
+  }
+  for (const members of equalsChainsIn(code)) {
+    const matched = (loaded.bySet.get(setKey(members)) ?? []).filter((r) => !skip(r));
+    if (matched.length === 0) continue;
+    const { home: r, also } = oneHome(loaded, matched, (bound ??= definedNames(text)));
+    add("rule", r, `Restatement: this chain of string tests accepts what \`${r.name}\` in ${r.file}:${r.line} accepts${also}.`);
   }
 
   // Parsers: a JSON.parse cast to a type a named function already parses, checking the same fields.
@@ -806,25 +867,6 @@ function oneHome<H extends Home>(loaded: Loaded, homes: readonly H[], bound: Rea
   return { home: home!, also };
 }
 
-/** The chains of two or more string tests over one receiver joined by one operator, as written. */
-function chainsIn(text: string): { join: "or" | "and"; leaves: ChainLeaf[] }[] {
-  const out: { join: "or" | "and"; leaves: ChainLeaf[] }[] = [];
-  for (const line of text.split("\n")) {
-    for (const [op, join] of [["||", "or"], ["&&", "and"]] as const) {
-      if (!line.includes(op)) continue;
-      const byReceiver = new Map<string, ChainLeaf[]>();
-      for (const m of line.matchAll(CHAIN_LEAF)) {
-        const before = line.slice(0, m.index).trimEnd();
-        const negated = before.endsWith("!");
-        byReceiver.set(m[1]!, [...(byReceiver.get(m[1]!) ?? []), { op: m[2] as ChainLeaf["op"], value: m[4]!, negated }]);
-      }
-      for (const m of line.matchAll(EQUALS_LEAF)) byReceiver.set(m[1]!, [...(byReceiver.get(m[1]!) ?? []), { op: "equals", value: m[4]!, negated: m[2] === "!==" }]);
-      for (const leaves of byReceiver.values()) if (leaves.length >= 2) out.push({ join, leaves });
-    }
-  }
-  return out;
-}
-
 /* ------------------------------------------------------------ the session */
 
 interface SessionAdvice {
@@ -867,7 +909,7 @@ function keepSessionAdvice(root: string, session: string, state: SessionAdvice):
  * write and said no more; one a `differs on purpose` comment names is declined
  * at once; a declined family is never said again.
  */
-export function sessionAdvice(root: string, session: string | undefined, writes: readonly { file: string; text: string; existing?: string }[], now: () => number = Date.now): { text: string; commit: () => void } {
+export function sessionAdvice(root: string, session: string | undefined, writes: readonly { file: string; text: string; existing?: string; priorImports?: string }[], now: () => number = Date.now): { text: string; commit: () => void } {
   const none = { text: "", commit: () => {} };
   const kept = loadAdvice(root);
   // The overlay alone never speaks: with no kept index, nothing is said.
@@ -884,7 +926,7 @@ export function sessionAdvice(root: string, session: string | undefined, writes:
   const say: Advice[] = [];
   let changed = false;
   for (const w of writes) {
-    for (const a of adviceFor(loaded, w.file, w.text, w.existing ?? "")) {
+    for (const a of adviceFor(loaded, w.file, w.text, w.existing ?? "", w.priorImports)) {
       state.writes[a.family] = (state.writes[a.family] ?? 0) + 1;
       changed = true;
       if (state.declined.includes(a.family)) continue;
@@ -956,7 +998,7 @@ export function changedSince(root: string, session: string, files: readonly stri
   const since = state.checkedAt ?? now() - 10 * 60_000;
   const out: { file: string; text: string }[] = [];
   for (const file of files) {
-    if (!CODE.test(file) || out.length >= 20) continue;
+    if ((!CODE.test(file) && !isPyCodeFile(file)) || out.length >= 20) continue;
     try {
       const stat = statSync(join(root, file));
       if (stat.mtimeMs <= since || stat.size > 256 * 1024 || state.seen?.[file] === stat.mtimeMs) continue;

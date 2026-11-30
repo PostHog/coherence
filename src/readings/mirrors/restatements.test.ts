@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { mirrorsCommand } from "./cli.ts";
-import { witnessHolds } from "./holds.ts";
 import { MirrorUnable, readMirrors } from "./mirrors.ts";
 import type { MirrorReading, Restatement } from "./model.ts";
 import { MIRRORS_DIR } from "./recorded.ts";
@@ -78,7 +77,7 @@ test("a restatement the config's restatements key excludes is counted as exclude
 
     const c = capture();
     assert.equal(await mirrorsCommand(root, ["--no-history"], c.io), 0);
-    assert.match(c.text(), /^Restatements: 2 unheld, 3 excluded by config \(data: 1, scripts: 1, values: 1\), 0 excluded as derived, 0 held, 0 held by a test not yet refuted, 0 declared different/m);
+    assert.match(c.text(), /^Restatements: 2 unheld, 3 excluded by config \(data: 1, scripts: 1, values: 1\), 0 excluded as derived, 0 held, 0 named by a test, 0 declared different/m);
     c.reset();
     assert.equal(await mirrorsCommand(root, ["--no-history", "--json"], c.io), 0);
     const json = JSON.parse(c.text()) as { counts: { unheld: number; excluded: number; excludedBy: { key: string; count: number; entries: { entry: string; count: number }[] }[] }; excluded: Restatement[] };
@@ -151,39 +150,28 @@ test("the project's test files are tests by the rule every reading shares: the c
     const reading = await readMirrors(root, { history: false });
     assert.equal(valueOf(reading.restatements, "zq-only-in-tests"), undefined, "a value one production file writes and only tests repeat is no restatement");
     assert.equal(valueOf(reading.restatements, "zq-in-two-files"), undefined);
-    assert.equal(valueOf(reading.unrefuted, "zq-in-two-files")?.hold?.test, "src/b.spec.ts", "the .spec test that names it is where it would be held");
+    assert.equal(valueOf(reading.testNamed, "zq-in-two-files")?.test, "src/b.spec.ts", "the .spec test that names every copy counts it apart from held");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-/* ------------------------------------------------------- predicates */
+/* ------------------------------------------------------- exact rules & set chains */
 
-test("one rule however it is written: a regular expression, one built from a template, a chain of string tests and a set accepting the same strings are one rule, a strict part of another rule is a derivation, and a pattern with no words never groups", async () => {
+test("exact regular expressions with rare words and === chains matching a named set are rules, while wordless patterns never group", async () => {
   const root = repositoryOf({
     "src/a/shards.ts": "export const SHARD = /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)$/;\n",
-    "src/b/status.ts": "export const shardOf = (s: string): RegExp => new RegExp(`^${s}\\\\.[0-9a-f]{8}\\\\.(zqjsonl|zqjsonseq)$`);\n",
-    "src/c/ends.ts": 'export const isLog = (n: string): boolean => n.endsWith(".zqlog") || n.endsWith(".zqlogseq");\n',
-    "src/d/logs.ts": "export const LOG = /\\.(zqlog|zqlogseq)$/;\n",
-    "src/e/wide.ts": "export const WIDE = /\\.(zqalpha|zqbeta|zqgamma)$/;\n",
-    "src/f/narrow.ts": "export const NARROW = /\\.(zqalpha|zqbeta)$/;\n",
+    "src/b/status.ts": "export const isShard = (s: string): boolean => /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)$/.test(s);\n",
     "src/g/starts.ts": 'export const STARTS = new Set(["ZqSessionStart", "ZqSubagentStart"]);\n',
     "src/h/hook.ts": 'export const quiet = (e: string): boolean => e === "ZqSessionStart" || e === "ZqSubagentStart";\n',
     "src/i/id.ts": "export const ID = /^[0-9a-f]{8}$/;\n",
     "src/j/token.ts": "export const TOKEN = /^[0-9a-f]{8}$/;\n",
-    "src/k/exts.ts": "export const EXTS = /\\.(zqscript|zqmodule)$/;\n",
-    "src/l/wider.ts": "export const WIDER = /\\.(zqscript|zqscriptx|zqmodule)$/;\n",
   });
   try {
     const reading = await readMirrors(root, { history: false });
     const rules = reading.restatements.filter((r) => r.kind === "rule");
-    assert.ok(!rules.some((r) => filesOf(r).includes("src/k/exts.ts")), "two patterns anchored alike are compared as written: one that also accepts .zqscriptx is not the same rule, though each one's ends, dropped, find the other's strings");
-    assert.deepEqual(rules.map(filesOf).sort(), [["src/a/shards.ts", "src/b/status.ts"], ["src/c/ends.ts", "src/d/logs.ts"], ["src/g/starts.ts", "src/h/hook.ts"]], "the template, the chain and the set each join their rule");
-    const derivation = reading.restatements.find((r) => r.kind === "derivation");
-    assert.deepEqual(filesOf(derivation), ["src/e/wide.ts", "src/f/narrow.ts"]);
-    assert.equal(derivation?.sites[1]?.file, "src/f/narrow.ts", "the part is named after the whole");
-    assert.deepEqual(reading.restatements.filter((r) => r.kind === "derivation").map(filesOf).sort(), [["src/e/wide.ts", "src/f/narrow.ts"], ["src/k/exts.ts", "src/l/wider.ts"]].map((f) => [...f].sort()).sort(), "and nothing else derives");
-    assert.ok(!reading.restatements.some((r) => filesOf(r).includes("src/i/id.ts")), "a pattern with no words of its own is the same text with different referents, and never groups");
+    assert.deepEqual(rules.map(filesOf).sort(), [["src/a/shards.ts", "src/b/status.ts"], ["src/g/starts.ts", "src/h/hook.ts"]], "exact regexes and === chains over named sets group as rules");
+    assert.ok(!reading.restatements.some((r) => filesOf(r).includes("src/i/id.ts")), "a pattern with no words of its own never groups");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -235,47 +223,6 @@ test("a list that is a strict part of another, typed as plain strings, is a subs
   }
 });
 
-/* ----------------------------------------------------------- witness */
-
-test("a test holds a copy only once it went red with the copy changed: the witness pass changes each copy a test names in a scratch worktree, a red test holds it, a green one does not, and the verdict is kept by the blobs it was earned over", async () => {
-  const root = repositoryOf({
-    "coherence.config.json": JSON.stringify({ test: "node --disable-warning=ExperimentalWarning --test --test-name-pattern={filter} 'src/**/*.test.ts'" }),
-    "src/a/sizes.ts": 'export const SIZES = ["zqsmall", "zqmedium", "zqlarge"];\n',
-    "src/b/sizes.ts": 'export const SIZE_COPY = ["zqsmall", "zqmedium", "zqlarge"];\n',
-    "src/b/sizes.test.ts": 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { SIZES } from "../a/sizes.ts";\nimport { SIZE_COPY } from "./sizes.ts";\ntest("the copy equals the home", () => {\n  assert.deepEqual(SIZE_COPY, SIZES);\n});\n',
-    "src/a/colors.ts": 'export const COLORS = ["zqred", "zqgreen", "zqblue"];\n',
-    "src/b/colors.ts": 'export const PAINTS = ["zqred", "zqgreen", "zqblue"];\n',
-    "src/b/colors.test.ts": 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { PAINTS } from "./colors.ts";\ntest("there are paints", () => {\n  assert.ok(PAINTS.length > 0);\n});\n',
-  });
-  try {
-    const before = await readMirrors(root, { history: false });
-    assert.equal(before.unrefuted.length, 2, "both copies are held by a test not yet refuted");
-    // The fixture's own runner: NODE_TEST_CONTEXT would make it think it runs inside this one, and report nothing by its exit.
-    const context = process.env["NODE_TEST_CONTEXT"];
-    delete process.env["NODE_TEST_CONTEXT"];
-    let report;
-    try {
-      report = await witnessHolds(root, before);
-    } finally {
-      if (context !== undefined) process.env["NODE_TEST_CONTEXT"] = context;
-    }
-    assert.deepEqual(report.witnessed.map((w) => [w.hold.test, w.verdict]).sort(), [["src/b/colors.test.ts", "green"], ["src/b/sizes.test.ts", "red"]], report.skipped.map((s) => s.why).join("; "));
-
-    const after = await readMirrors(root, { history: false });
-    assert.equal(after.unrefuted.length, 0);
-    assert.equal(after.held, 1, "the red test holds its copy");
-    const unheld = valueOf(after.restatements, "zqred, zqgreen, zqblue");
-    assert.match(unheld?.source ?? "", /src\/b\/colors\.test\.ts names it but stayed green when src\/b\/colors\.ts:1 changed, so it holds nothing/);
-
-    // A verdict is earned again when the test changes: its blob is part of the key.
-    commitFiles(root, { "src/b/sizes.test.ts": 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { SIZE_COPY } from "./sizes.ts";\ntest("the copy equals the home", () => {\n  assert.ok(SIZE_COPY.length > 0);\n});\n' }, "weaken the test");
-    const weakened = await readMirrors(root, { history: false });
-    assert.equal(weakened.unrefuted.length, 1, "a changed test is not yet refuted again");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 /* ------------------------------------------------------------- rules */
 
 test("a count is compared with a base under one set of rules: the reading records its rules with its counts, --base reads the base under the same rules, says what the code changed apart from what the rules changed, and names what was born since", async () => {
@@ -288,7 +235,7 @@ test("a count is compared with a base under one set of rules: the reading record
     assert.match(base.rules, /^[0-9a-f]{12}$/, "the rules are a digest of the modules that apply them");
     commitFiles(root, { "src/b.ts": 'import { A } from "./a.ts";\nexport const B = "zq-stays";\nexport const C = A;\nexport const D = "zq-born-later";\n', "src/c.ts": 'export const D = "zq-born-later";\n' }, "fix one, copy another");
     // The base as a reading under other rules kept it: two more than these rules count.
-    write(root, join(MIRRORS_DIR, "counts.json"), JSON.stringify({ [base.commit]: [{ rules: "000000000000", at: "2026-11-01T00:00:00Z", counts: { unheld: 4, held: 0, unrefuted: 0, excluded: 0, excludedBy: [], declared: 0 } }] }));
+    write(root, join(MIRRORS_DIR, "counts.json"), JSON.stringify({ [base.commit]: [{ rules: "000000000000", at: "2026-11-01T00:00:00Z", counts: { unheld: 4, held: 0, testNamed: 0, excluded: 0, excludedBy: [], declared: 0 } }] }));
     const c = capture();
     assert.equal(await mirrorsCommand(root, ["--no-history", "--base", base.commit], c.io), 0);
     const text = c.text();
@@ -304,8 +251,8 @@ test("a count is compared with a base under one set of rules: the reading record
 
 /**
  * The planted copies every version of the detector must still find, one per
- * form a copy takes: reordered, one member added, one member dropped, a
- * regular expression rewritten as a chain of string tests, and a helper
+ * form a copy takes: reordered, one member added, one member dropped, an exact
+ * regular expression copied, a === chain matching a named set, and a helper
  * parser inlined into another function. A later detector that finds fewer
  * lowers the count by missing things, and this test goes red.
  */
@@ -315,7 +262,8 @@ const PLANTED: Record<string, string> = {
   "src/ui/reordered.ts": 'export const SHOWN = ["ZqSettle", "ZqArchive", "ZqGather", "ZqWeigh"];\n',
   "src/ui/added.ts": 'export const MORE = ["ZqGather", "ZqWeigh", "ZqSettle", "ZqArchive", "ZqPurge"];\n',
   "src/ui/dropped.ts": 'export const FEWER = ["ZqGather", "ZqWeigh", "ZqSettle"];\n',
-  "src/ui/chain.ts": 'export const isLogFile = (name: string): boolean => name.endsWith(".zqjsonl") || name.endsWith(".zqjsonseq");\n',
+  "src/ui/regex-copy.ts": "export const isLogFile = (name: string): boolean => /\\.(zqjsonl|zqjsonseq)$/.test(name);\n",
+  "src/ui/chain.ts": 'export const isPhase = (p: string): boolean => p === "ZqGather" || p === "ZqWeigh" || p === "ZqSettle" || p === "ZqArchive";\n',
   "src/ui/inlined.ts": 'import { readFileSync } from "node:fs";\nimport type { ZqTick } from "../core/phases.ts";\nexport function loadTicks(path: string): ZqTick[] {\n  return readFileSync(path, "utf8").split("\\n").flatMap((line) => {\n    try {\n      const t = JSON.parse(line) as Partial<ZqTick>;\n      return typeof t.zqat === "string" && typeof t.zqcount === "number" ? [t as ZqTick] : [];\n    } catch {\n      return [];\n    }\n  });\n}\n',
 };
 
@@ -324,11 +272,12 @@ const PLANTED_COPIES: readonly [string, Restatement["kind"]][] = [
   ["src/ui/reordered.ts", "copy"],
   ["src/ui/added.ts", "drift"],
   ["src/ui/dropped.ts", "drift"],
+  ["src/ui/regex-copy.ts", "rule"],
   ["src/ui/chain.ts", "rule"],
   ["src/ui/inlined.ts", "parser"],
 ];
 
-test("every planted copy is found: reordered, one member added, one dropped, a regular expression rewritten as string tests, and a helper inlined, each as a restatement beside its home", async () => {
+test("every planted copy is found: reordered, one member added, one dropped, an exact regular expression copied, a === chain matching a named set, and a helper inlined, each as a restatement beside its home", async () => {
   const root = repositoryOf(PLANTED);
   try {
     const reading: MirrorReading = await readMirrors(root, { history: false });
@@ -353,7 +302,7 @@ test("a comment at a copy that names its home and how its behavior differs decla
     assert.match(same?.source ?? "", /a copy written the same cannot differ on purpose: import it, or hold it by a test/);
     const c = capture();
     assert.equal(await mirrorsCommand(root, ["--no-history"], c.io), 0);
-    assert.match(c.text(), /1 unheld, 0 excluded by config, 0 excluded as derived, 0 held, 0 held by a test not yet refuted, 1 declared different/);
+    assert.match(c.text(), /1 unheld, 0 excluded by config, 0 excluded as derived, 0 held, 0 named by a test, 1 declared different/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
