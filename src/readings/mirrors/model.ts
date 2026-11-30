@@ -107,6 +107,8 @@ export interface MirrorReading {
   excluded: Restatement[];
   /** Named by a test that reads every copy: counted apart from held and unheld so a test that only mentions a copy never lowers unheld as a fix. */
   testNamed: Restatement[];
+  /** Bare unnamed literals repeated across files: counted apart from unheld so removing a constant's name reads as reclassified, never as fixed. */
+  unnamed?: Restatement[];
   /** Declared different on purpose by a comment at the copy. */
   declared: Restatement[];
   /** The rules the reading applied, as a digest: a count is compared with another only under the same rules. */

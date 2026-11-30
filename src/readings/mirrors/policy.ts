@@ -248,7 +248,8 @@ const keyOf = (r: Restatement): string => `${r.kind}|${r.value}`;
 
 export function compareWithBase(base: MirrorReading, head: MirrorReading, earlier?: { rules: string; counts: RestatementCounts }): BaseComparison {
   const before = new Set(base.restatements.map(keyOf));
-  const apart = new Map([...(head.excluded ?? []), ...(head.declared ?? [])].map((r) => [keyOf(r), r]));
+  // Anything moved out of unheld without removing the copy (config exclusion, declaration, test mention, or dropping a constant's name) is reclassified, never fixed (d-fc099227).
+  const apart = new Map([...(head.excluded ?? []), ...(head.declared ?? []), ...(head.testNamed ?? []), ...(head.unnamed ?? [])].map((r) => [keyOf(r), r]));
   return {
     reclassified: base.restatements.flatMap((r) => apart.get(keyOf(r)) ?? []),
     base: { commit: base.commit, counts: restatementCounts(base) },
@@ -261,10 +262,10 @@ export function compareWithBase(base: MirrorReading, head: MirrorReading, earlie
 
 /** The comparison as lines: what the code removed or added, what the rules changed, what config excluded, and each restatement born since the base. */
 export function baseComparisonText(c: BaseComparison): string {
-  // What config or a declaration moved out of unheld is no fix: it is said apart, and the code is credited with the rest.
+  // What config, a declaration, a test mention, or dropping a name moved out of unheld is no fix: it is said apart, and the code is credited with the rest.
   const code = c.base.counts.unheld - c.head.counts.unheld - c.reclassified.length;
   const lines = [
-    `Since ${c.base.commit.slice(0, 7)}, both read under rules ${c.rules}: unheld ${c.base.counts.unheld} → ${c.head.counts.unheld}; the code ${code >= 0 ? `removed ${code}` : `added ${-code}`}; reclassified ${c.reclassified.length} (excluded by config or declared different, not fixed); excluded by config ${c.base.counts.excluded} → ${c.head.counts.excluded}; held ${c.base.counts.held} → ${c.head.counts.held}.`,
+    `Since ${c.base.commit.slice(0, 7)}, both read under rules ${c.rules}: unheld ${c.base.counts.unheld} → ${c.head.counts.unheld}; the code ${code >= 0 ? `removed ${code}` : `added ${-code}`}; reclassified ${c.reclassified.length} (excluded by config, named by a test, unnamed, or declared different, not fixed); excluded by config ${c.base.counts.excluded} → ${c.head.counts.excluded}; held ${c.base.counts.held} → ${c.head.counts.held}.`,
   ];
   if (c.earlier !== undefined) {
     const rules = c.earlier.counts.unheld - c.base.counts.unheld;

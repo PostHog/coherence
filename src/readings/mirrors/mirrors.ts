@@ -155,7 +155,7 @@ interface Context {
 export const RULES: string = (() => {
   const here = fileURLToPath(import.meta.url);
   const hash = createHash("sha256");
-  for (const name of ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs"]) {
+  for (const name of ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs", "model", "advice", "import-scan"]) {
     try {
       hash.update(readFileSync(join(dirname(here), `${name}${extname(here)}`)));
     } catch {
@@ -1260,11 +1260,24 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
   // As underIgnored reads an entry: a bare name is a folder or a file of that name anywhere, a path is from the root.
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
   const child = spawn("git", ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
+  let spawnErr: Error | undefined;
+  let exitCode: number | null = null;
+  const closed = new Promise<void>((resolve) => {
+    child.on("error", (err) => {
+      spawnErr = err;
+      resolve();
+    });
+    child.on("close", (code) => {
+      exitCode = code;
+      resolve();
+    });
+  });
   const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity });
   const commits: Commit[] = [];
   let commit: Commit | undefined;
   let file: FileDiff | undefined;
   let read = 0;
+  let commitRead = 0;
   let truncated = false;
   for await (const line of lines) {
     if (line.startsWith("@@@")) {
@@ -1276,6 +1289,7 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
       const [sha, subject] = line.slice(3).split("\t");
       commit = { sha: sha!, subject: subject ?? "", files: new Map() };
       commits.push(commit);
+      commitRead = 0;
       file = undefined;
     } else if (line.startsWith("diff --git ") && commit !== undefined) {
       file = { added: [], removed: [], created: false };
@@ -1283,16 +1297,25 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
     } else if (file === undefined) continue;
     else if (line.startsWith("new file mode")) file.created = true;
     else if (line.startsWith("+++") || line.startsWith("---")) continue;
-    else if (line.startsWith("+")) {
-      file.added.push(line.slice(1));
+    else if (line.startsWith("+") || line.startsWith("-")) {
       read++;
-    } else if (line.startsWith("-")) {
-      file.removed.push(line.slice(1));
-      read++;
+      commitRead++;
+      // If a single giant commit alone exceeds the line bound, drop that partial commit and stop immediately.
+      if (commitRead > bounds.lines) {
+        commits.pop();
+        truncated = true;
+        break;
+      }
+      if (line.startsWith("+")) file.added.push(line.slice(1));
+      else file.removed.push(line.slice(1));
     }
   }
   lines.close();
-  child.kill();
+  if (truncated) child.kill();
+  await closed;
+  if (!truncated && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && commits.length === 0))) {
+    throw new MirrorUnable(`git log failed at ${rev}: ${spawnErr?.message ?? `exit ${exitCode}`}`);
+  }
   return { commits, truncated };
 }
 
@@ -1331,13 +1354,20 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     const key = [...s.members].sort().join("\u0000");
     byMembers.set(key, [...(byMembers.get(key) ?? []), s.file]);
   }
+  const chainFiles = new Map<string, string[]>();
+  for (const ch of ctx.chains) {
+    const key = [...new Set(ch.members)].sort().join("\u0000");
+    chainFiles.set(key, [...(chainFiles.get(key) ?? []), ch.file]);
+  }
   for (const s of ctx.sets) {
     if (s.topLevel !== true || (s.form !== "array" && s.form !== "set") || s.members.length < 2 || !live(s.file)) continue;
     if (s.members.every((m) => ownerOf(m, a.packages, a.platform) !== undefined) || rarity.shared(s.members, 2) < RARITY_MIN) continue;
-    // Named sets/arrays of 2+ rare members match `===` chains (e.g. TOOLHOOKS, START_EVENTS).
-    rules.push({ kind: "set", members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [] });
+    const key = [...s.members].sort().join("\u0000");
+    // Named sets/arrays of 2+ rare members match `===` chains (e.g. TOOLHOOKS, START_EVENTS), recording existing chain and set copies so known copies are not re-advised.
+    const ruleCopies = [...new Set([...(byMembers.get(key) ?? []), ...(chainFiles.get(key) ?? [])].filter((f) => f !== s.file))];
+    rules.push({ kind: "set", members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: ruleCopies });
     if (s.usedAsSet !== true || s.members.length < 3) continue;
-    const copies = (byMembers.get([...s.members].sort().join("\u0000")) ?? []).filter((f) => f !== s.file);
+    const copies = (byMembers.get(key) ?? []).filter((f) => f !== s.file);
     lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)], ...(s.form === "array" ? { ordered: true } : {}) });
   }
   const parsers: AdviceIndex["parsers"] = [];
@@ -1847,7 +1877,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const namedSets = ctx.sets
     .filter((s) => s.topLevel === true && (s.form === "array" || s.form === "set") && s.members.length >= 2 && !isTest(s.file))
     .map((s) => ({ file: s.file, line: s.line, name: s.name, members: s.members, exported: s.exported === true }));
-  const { restatements, held, testNamed, excluded, declared: differ } = restatementsOf({
+  const { restatements, held, testNamed, unnamed, excluded, declared: differ } = restatementsOf({
     pairs,
     values: ctx.values,
     typed: ctx.typed,
@@ -1898,5 +1928,5 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const precedent = testNamed[0]?.test;
   const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows) });
   phase("advice");
-  return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, testNamed, excluded, declared: differ, rules: RULES, migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
+  return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: RULES, migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
 }

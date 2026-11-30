@@ -50,19 +50,20 @@ export function setKey(members: readonly string[]): string {
 }
 
 const EQ_OR_LEFT = /([\w$.]+)\s*===\s*(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g;
+const EQ_TERM_SRC = String.raw`[\w$.]+\s*===\s*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')`;
+const OR_CHAIN = new RegExp(`(?:${EQ_TERM_SRC}\\s*\\|\\|\\s*)+${EQ_TERM_SRC}`, "g");
 
 /**
- * Extract `||`-joined chains of two or more `===` string-literal comparisons
- * against one receiver (e.g. `e === "SessionStart" || e === "SubagentStart"`).
+ * Extract contiguous `||`-joined chains of two or more `===` string-literal comparisons
+ * against one receiver (including Prettier-wrapped multi-line chains, without crossing `&&`).
  */
 export function equalsChainsIn(text: string): string[][] {
   const out: string[][] = [];
-  for (const line of text.split("\n")) {
-    if (!line.includes("||") || line.includes("!==")) continue;
+  for (const chain of text.matchAll(OR_CHAIN)) {
+    const before = text.slice(0, chain.index).trimEnd();
+    if (before.endsWith("!")) continue;
     const byReceiver = new Map<string, Set<string>>();
-    for (const m of line.matchAll(EQ_OR_LEFT)) {
-      const before = line.slice(0, m.index).trimEnd();
-      if (before.endsWith("!")) continue;
+    for (const m of chain[0].matchAll(EQ_OR_LEFT)) {
       const receiver = m[1]!;
       let vals = byReceiver.get(receiver);
       if (vals === undefined) {

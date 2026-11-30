@@ -104,6 +104,25 @@ test("scoped migration arrows mine directional replacements, enforce netDelta < 
   assert.equal(mined[0]!.scope, "frontend/src/scenes");
   assert.equal(mined[0]!.netDelta, -4);
 
+  // Non-same-symbol swap rejects ambiguous 2x2 swaps, <4 files, and single-commit swaps.
+  const ambiguous: CommitImportDiff[] = [1, 2].map((c) => ({
+    sha: `amb000${c}`,
+    files: [1, 2].map((n) => ({
+      file: `src/f${c}_${n}.ts`,
+      language: "ts",
+      isNew: false,
+      removed: new Set(["old/a::A", "old/b::B"]),
+      added: new Set(["new/c::C", "new/d::D"]),
+    })),
+  }));
+  assert.deepEqual(mineMigrations(ambiguous), [], "ambiguous 2x2 unmatched swaps never mint Cartesian arrows");
+  assert.deepEqual(mineMigrations(shrinking.slice(0, 1)), [], "non-same-symbol swap under 2 commits is rejected");
+  assert.deepEqual(
+    mineMigrations([shrinking[0]!, { sha: "2222222", files: [shrinking[1]!.files[0]!] }]),
+    [],
+    "non-same-symbol swap under 4 files is rejected"
+  );
+
   // 2. End-to-end git repo: external wrapper migration in src/ and facade migration scoped to plugins/.
   const root = makeRepo([
     {
@@ -344,7 +363,8 @@ test("scoped migration arrows mine directional replacements, enforce netDelta < 
         return adviceFor({ ...pyLoaded, tuning: t as Exclude<typeof t, string> }, "products/foo/handler.py", write);
       };
       assert.equal(tuned({ restatements: { advice: { off: ["migration"] } } }).length, 0, "off: migration silences it");
-      assert.equal(tuned({ restatements: { advice: { values: ["^products\\.alerts\\.contracts::"] } } }).length, 0, "a values pattern on the retired import silences it");
+      assert.equal(tuned({ restatements: { advice: { values: ["^products\\.alerts\\.contracts::"] } } }).length, 0, "a restatements.advice.values pattern on the retired import silences it");
+      assert.equal(tuned({ restatements: { values: ["^products\\.alerts\\.contracts::"] } }).length, 1, "count-level restatements.values never mutes migration arrows");
       assert.equal(tuned({ restatements: { advice: { values: ["^other::"], off: ["constant"] } } }).length, 1, "an entry naming something else leaves it speaking");
       const [proposal] = tuningProposals([{ cls: "migration", file: "products/foo/handler.py", home: pyHit[0]!.home, values: pyHit[0]!.values, how: "again" }]);
       assert.deepEqual([proposal?.key, proposal?.entry], ["restatements.advice.values", "^products\\.alerts\\.contracts::DestinationType$"]);

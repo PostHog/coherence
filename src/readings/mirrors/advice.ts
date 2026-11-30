@@ -175,14 +175,16 @@ function loadedOf(index: AdviceIndex): Loaded {
  */
 export interface AdviceTuning {
   files: readonly { key: string; entry: string; test: (file: string) => boolean }[];
-  /** A list is named when every member is. */
+  /** A list is named when every member is (both `restatements.values` and `restatements.advice.values`). */
   values: readonly { key: string; entry: string; test: (value: string) => boolean }[];
+  /** Patterns from `restatements.advice.values` alone: silences migration arrows without letting count-level `restatements.values` mute them. */
+  adviceValues: readonly { key: string; entry: string; test: (value: string) => boolean }[];
   off: readonly AdviceClass[];
 }
 
 export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration"];
 export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
-const NO_TUNING: AdviceTuning = { files: [], values: [], off: [] };
+const NO_TUNING: AdviceTuning = { files: [], values: [], adviceValues: [], off: [] };
 
 /** A glob from the root, or a path without one: a folder holds everything under it, a file is itself. */
 export function pathEntry(entry: string): (file: string) => boolean {
@@ -221,7 +223,7 @@ export function tuningOf(config: Record<string, unknown>): AdviceTuning | string
     values.push({ key: "restatements.values", entry, test: (v) => re.test(v) });
   }
   const advice = record["advice"];
-  if (advice === undefined) return { files, values, off: [] };
+  if (advice === undefined) return { files, values, adviceValues: [], off: [] };
   if (typeof advice !== "object" || advice === null || Array.isArray(advice)) return `restatements.advice is an object of ${ADVICE_TUNING_KEYS.join(", ")}`;
   const a = advice as Record<string, unknown>;
   const unknown = Object.keys(a).filter((k) => !(ADVICE_TUNING_KEYS as readonly string[]).includes(k));
@@ -231,16 +233,19 @@ export function tuningOf(config: Record<string, unknown>): AdviceTuning | string
   for (const entry of quiet) files.push({ key: "restatements.advice.quiet", entry, test: pathEntry(entry) });
   const patterns = strings(a["values"], "restatements.advice.values");
   if (typeof patterns === "string") return patterns;
+  const adviceValues: AdviceTuning["adviceValues"][number][] = [];
   for (const entry of patterns) {
     const re = pattern(entry, "restatements.advice.values");
     if (typeof re === "string") return re;
-    values.push({ key: "restatements.advice.values", entry, test: (v) => re.test(v) });
+    const compiled = { key: "restatements.advice.values", entry, test: (v: string) => re.test(v) };
+    values.push(compiled);
+    adviceValues.push(compiled);
   }
   const off = strings(a["off"], "restatements.advice.off");
   if (typeof off === "string") return off;
   const bad = off.filter((c) => !(ADVICE_CLASSES as readonly string[]).includes(c));
   if (bad.length > 0) return `restatements.advice.off has no class ${bad.join(", ")}; it takes ${ADVICE_CLASSES.join(", ")}`;
-  return { files, values, off: off as AdviceClass[] };
+  return { files, values, adviceValues, off: off as AdviceClass[] };
 }
 
 const TUNED = new Map<string, { mtime: number; tuning: AdviceTuning | string }>();
@@ -271,6 +276,20 @@ function tunedValues(tuning: AdviceTuning | undefined, values: readonly string[]
   return tuning !== undefined && values.length > 0 && values.every((v) => tuning.values.some((t) => t.test(v)));
 }
 
+/** A retired import matched by `restatements.advice.values` alone (never count-level `restatements.values`). */
+function tunedMigrationValues(tuning: AdviceTuning | undefined, values: readonly string[]): boolean {
+  return tuning !== undefined && values.length > 0 && values.every((v) => tuning.adviceValues.some((t) => t.test(v)));
+}
+
+/** Whether the project's current config already silences a recorded decline (so confirmed entries stop being re-proposed). */
+function alreadySilenced(d: Decline, tuning: AdviceTuning): boolean {
+  if (tuning.off.includes(d.cls)) return true;
+  if (tuning.files.some((f) => f.test(d.file))) return true;
+  if (d.cls === "migration") return tunedMigrationValues(tuning, d.values);
+  if (d.cls === "constant" || d.cls === "list") return tunedValues(tuning, d.values);
+  return false;
+}
+
 /** One message a session declined, kept so the stop and query mirrors can propose the entry that would have silenced it. */
 export interface Decline {
   cls: AdviceClass;
@@ -298,25 +317,36 @@ const escapeValue = (v: string): string => v.replace(/[.*+?^${}()|[\]\\/]/g, "\\
  * were declined. A proposal is for the owner to confirm; nothing here writes
  * the config.
  */
-export function tuningProposals(declines: readonly Decline[]): TuningProposal[] {
+export function tuningProposals(declines: readonly Decline[], current?: AdviceTuning): TuningProposal[] {
+  const active = current === undefined ? declines : declines.filter((d) => !alreadySilenced(d, current));
   const out: TuningProposal[] = [];
-  const add = (p: TuningProposal): void => {
+  const byClass = new Map<AdviceClass, Set<string>>();
+  const add = (p: TuningProposal, cls?: AdviceClass): void => {
     const same = out.find((o) => o.key === p.key && o.entry === p.entry);
     if (same === undefined) out.push(p);
+    if (cls !== undefined) {
+      let set = byClass.get(cls);
+      if (set === undefined) {
+        set = new Set();
+        byClass.set(cls, set);
+      }
+      set.add(`${p.key}\u0000${p.entry}`);
+    }
   };
-  for (const d of declines) {
+  for (const d of active) {
     const told = `\`${d.home.name}\` in ${d.home.file}:${d.home.line}`;
     const how = d.how === "on purpose" ? `${d.file} says it differs on purpose from ${told}` : `${d.file} wrote it again after being told it is ${told}`;
     if (d.cls === "migration" && d.values.length > 0) {
-      const how = d.how === "on purpose" ? `${d.file} says it differs on purpose` : `${d.file} imported it again after being told it was migrated to \`${d.home.name}\``;
-      add({ key: "restatements.advice.values", entry: `^${escapeValue(d.values[0]!)}$`, why: `the import ${d.values[0]}: ${how}` });
+      const mHow = d.how === "on purpose" ? `${d.file} says it differs on purpose` : `${d.file} imported it again after being told it was migrated to \`${d.home.name}\``;
+      add({ key: "restatements.advice.values", entry: `^${escapeValue(d.values[0]!)}$`, why: `the import ${d.values[0]}: ${mHow}` }, d.cls);
     } else if ((d.cls === "constant" || d.cls === "list") && d.values.length > 0) {
       const entry = d.values.length === 1 ? `^${escapeValue(d.values[0]!)}$` : `^(?:${d.values.map(escapeValue).join("|")})$`;
-      add({ key: "restatements.advice.values", entry, why: `${d.cls === "list" ? "this list's members" : JSON.stringify(d.values[0])}: ${how}` });
-    } else add({ key: "restatements.advice.quiet", entry: d.file, why: `the ${d.cls} copy here: ${how}` });
+      add({ key: "restatements.advice.values", entry, why: `${d.cls === "list" ? "this list's members" : JSON.stringify(d.values[0])}: ${how}` }, d.cls);
+    } else add({ key: "restatements.advice.quiet", entry: d.file, why: `the ${d.cls} copy here: ${how}` }, d.cls);
   }
+  // Propose turning a class off only when three or more distinct active entries in that class were declined.
   for (const cls of ADVICE_CLASSES) {
-    const n = declines.filter((d) => d.cls === cls).length;
+    const n = byClass.get(cls)?.size ?? 0;
     if (n >= 3) add({ key: "restatements.advice.off", entry: cls, why: `${n} ${cls} messages were declined` });
   }
   return out;
@@ -678,8 +708,8 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
           const targetInternal = lang === "ts" && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));
           if (fromExternal && targetInternal && !tsHasRelative) continue;
           const family = `migration:${arrow.from}:${arrow.to}`;
-          // Tuned as every class is: off by class, or silenced by a values pattern the retired import matches.
-          if (out.has(family) || tuning?.off.includes("migration") === true || tunedValues(tuning, [arrow.from])) continue;
+          // Tuned as every class is: off by class, or silenced by a `restatements.advice.values` pattern the retired import matches.
+          if (out.has(family) || tuning?.off.includes("migration") === true || tunedMigrationValues(tuning, [arrow.from])) continue;
           const commits = arrow.commits.slice(0, 2).join(", ");
           const scopeNote = arrow.scope === "" ? "" : `, under ${arrow.scope}`;
           const suggestion = formatMigrationImport(arrow, file, loaded.index.importExtension);
@@ -885,6 +915,8 @@ interface SessionAdvice {
   second?: Record<string, string>;
   /** Each file a writing tool wrote, by its time then: the shell re-check leaves a file alone that has not changed since its tool write was looked at. */
   seen?: Record<string, number>;
+  /** Each file where a family was told in this session: so a shell formatter rewriting the same file is never mistaken for a fresh write declining it. */
+  toldFiles?: Record<string, string[]>;
   /** Each declined family's message, by family: what the stop proposes a config entry for. */
   declines?: Record<string, Decline>;
 }
@@ -896,7 +928,7 @@ function sessionPath(root: string, session: string): string {
 export function readSessionAdvice(root: string, session: string): SessionAdvice {
   try {
     const kept = JSON.parse(readFileSync(sessionPath(root, session), "utf8")) as SessionAdvice;
-    return { told: kept.told ?? {}, declined: kept.declined ?? [], writes: kept.writes ?? {}, ...(kept.checkedAt === undefined ? {} : { checkedAt: kept.checkedAt }), ...(kept.second === undefined ? {} : { second: kept.second }), ...(kept.seen === undefined ? {} : { seen: kept.seen }), ...(kept.declines === undefined ? {} : { declines: kept.declines }) };
+    return { told: kept.told ?? {}, declined: kept.declined ?? [], writes: kept.writes ?? {}, ...(kept.checkedAt === undefined ? {} : { checkedAt: kept.checkedAt }), ...(kept.second === undefined ? {} : { second: kept.second }), ...(kept.seen === undefined ? {} : { seen: kept.seen }), ...(kept.toldFiles === undefined ? {} : { toldFiles: kept.toldFiles }), ...(kept.declines === undefined ? {} : { declines: kept.declines }) };
   } catch {
     return { told: {}, declined: [], writes: {} };
   }
@@ -914,7 +946,13 @@ function keepSessionAdvice(root: string, session: string, state: SessionAdvice):
  * write and said no more; one a `differs on purpose` comment names is declined
  * at once; a declined family is never said again.
  */
-export function sessionAdvice(root: string, session: string | undefined, writes: readonly { file: string; text: string; existing?: string; priorImports?: string }[], now: () => number = Date.now): { text: string; commit: () => void } {
+export function sessionAdvice(
+  root: string,
+  session: string | undefined,
+  writes: readonly { file: string; text: string; existing?: string; priorImports?: string }[],
+  now: () => number = Date.now,
+  options?: { recheck?: boolean }
+): { text: string; commit: () => void } {
   const none = { text: "", commit: () => {} };
   const kept = loadAdvice(root);
   // The overlay alone never speaks: with no kept index, nothing is said.
@@ -928,10 +966,12 @@ export function sessionAdvice(root: string, session: string | undefined, writes:
     state.declined.push(a.family);
     state.declines = { ...state.declines, [a.family]: { cls: a.cls, file, home: a.home, values: a.values, how } };
   };
-  const say: Advice[] = [];
+  const say: { advice: Advice; file: string }[] = [];
   let changed = false;
   for (const w of writes) {
     for (const a of adviceFor(loaded, w.file, w.text, w.existing ?? "", w.priorImports)) {
+      // A shell formatter (prettier, eslint --fix) rewriting the exact file where this family was already told is not a fresh copy declining advice.
+      if (options?.recheck === true && state.told[a.family] !== undefined && state.toldFiles?.[a.family]?.includes(w.file) === true) continue;
       state.writes[a.family] = (state.writes[a.family] ?? 0) + 1;
       changed = true;
       if (state.declined.includes(a.family)) continue;
@@ -948,18 +988,22 @@ export function sessionAdvice(root: string, session: string | undefined, writes:
         decline(a, w.file, "again");
         continue;
       }
-      if (!say.some((s) => s.family === a.family)) say.push(a);
+      if (!say.some((s) => s.advice.family === a.family)) say.push({ advice: a, file: w.file });
     }
   }
   const commit = (): void => {
-    for (const a of say) state.told[a.family] = new Date(now()).toISOString();
+    for (const { advice: a, file } of say) {
+      state.told[a.family] = new Date(now()).toISOString();
+      const files = state.toldFiles?.[a.family] ?? [];
+      if (!files.includes(file)) state.toldFiles = { ...state.toldFiles, [a.family]: [...files, file] };
+    }
     if (changed || say.length > 0) keepSessionAdvice(root, session, state);
   };
   if (say.length === 0) {
     if (changed) keepSessionAdvice(root, session, state);
     return none;
   }
-  return { text: say.map((a) => a.text).join("\n"), commit };
+  return { text: say.map((s) => s.advice.text).join("\n"), commit };
 }
 
 /** The Stop's one line: every family this session wrote more than once, from the session's own state alone, never waiting on anything. */
@@ -983,7 +1027,8 @@ export function adviceStopText(root: string, session: string | undefined): strin
       return `${name} is defined in both ${home} and ${file}`;
     });
   const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined && !family.startsWith("migration:")).sort((x, y) => y[1] - x[1]);
-  const tuning = tuningText(tuningProposals(Object.values(state.declines ?? {})));
+  const current = tuningAt(root);
+  const tuning = tuningText(tuningProposals(Object.values(state.declines ?? {}), typeof current === "string" ? undefined : current));
   if (twice.length === 0 && both.length === 0) return tuning;
   const named = twice.slice(0, 5).map(([family, n]) => {
     const [, file, name] = family.split(":");

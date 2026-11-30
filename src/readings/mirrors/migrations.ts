@@ -37,7 +37,7 @@ const SAME_SYMBOL_MIN_FILES = 3;
 const EXTERNAL_WRAP_MIN_FILES = 2;
 const GENERAL_MIN_FILES = 4;
 const GENERAL_MIN_COMMITS = 2;
-const SURGICAL_MAX_UNMATCHED = 2;
+const SURGICAL_MAX_UNMATCHED = 1;
 
 const TEST_OR_SKIP_PATH = /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures?|migrations?|generated|dist|node_modules)\/|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|conftest\.py)$|\.(?:test|spec|stories|e2e|e2e-spec)\.[cm]?[jt]sx?$|(?:-fixture\.ts|\.d\.ts)$/i;
 
@@ -514,6 +514,7 @@ export async function readMigrations(
   let minus: string[] = [];
   let plus: string[] = [];
   let diffLines = 0;
+  let commitLines = 0;
   let lineTruncated = false;
 
   const flush = (): void => {
@@ -544,6 +545,7 @@ export async function readMigrations(
         }
         current = { sha: line.slice("COHERENCE_COMMIT ".length, "COHERENCE_COMMIT ".length + 7), files: [] };
         commits.push(current);
+        commitLines = 0;
       } else if (line.startsWith("diff --git ")) {
         flush();
         file = undefined;
@@ -557,12 +559,20 @@ export async function readMigrations(
         file = line.slice(6);
         keepFile = isMigrationProdFile(file) && !isIgnored(file);
       } else if (file !== undefined) {
-        if (line.startsWith("-") && !line.startsWith("---")) {
+        if ((line.startsWith("-") && !line.startsWith("---")) || (line.startsWith("+") && !line.startsWith("+++"))) {
           diffLines++;
-          if (keepFile) minus.push(line.slice(1));
-        } else if (line.startsWith("+") && !line.startsWith("+++")) {
-          diffLines++;
-          if (keepFile) plus.push(line.slice(1));
+          commitLines++;
+          // If a single giant commit alone exceeds maxLines, discard it mid-stream so memory stays bounded.
+          if (commitLines > maxLines) {
+            commits.pop();
+            current = undefined;
+            lineTruncated = true;
+            break;
+          }
+          if (keepFile) {
+            if (line.startsWith("-")) minus.push(line.slice(1));
+            else plus.push(line.slice(1));
+          }
         }
       }
     }

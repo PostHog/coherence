@@ -85,7 +85,7 @@ test("a restatement the config's restatements key excludes is counted as exclude
     assert.deepEqual(json.counts.excludedBy.map((k) => [k.key, k.count, k.entries.map((e) => e.entry)]), [["data", 1, ["src/seed/**"]], ["scripts", 1, ["scripts"]], ["values", 1, ["^vocab-"]]]);
     c.reset();
     assert.equal(await mirrorsCommand(root, ["--no-history", "--restatements", "--base", first], c.io), 0);
-    assert.match(c.text(), /unheld 5 → 2; the code removed 0; reclassified 3 \(excluded by config or declared different, not fixed\)/, "a count config lowered is reclassified, and the code is credited with nothing");
+    assert.match(c.text(), /unheld 5 → 2; the code removed 0; reclassified 3 \(excluded by config, named by a test, unnamed, or declared different, not fixed\)/, "a count config lowered is reclassified, and the code is credited with nothing");
 
     commitFiles(root, { "coherence.config.json": JSON.stringify({ restatements: { seed: ["x"] } }) }, "an unknown key");
     await assert.rejects(readMirrors(root, { history: false }), (e: unknown) => e instanceof MirrorUnable && /restatements has no key seed/.test(e.message), "a key the reading does not know makes no reading");
@@ -242,6 +242,24 @@ test("a count is compared with a base under one set of rules: the reading record
     assert.match(text, new RegExp(`Since ${base.commit.slice(0, 7)}, both read under rules ${base.rules}: unheld 2 → 2; the code removed 0; reclassified 0`));
     assert.match(text, /The rules changed the base's count by -2: rules 000000000000 read it as 4 unheld, rules [0-9a-f]{12} as 2\. That change is the detector's, not the code's\./);
     assert.match(text, /Born since the base \(1\):\n1\. constant {2}the value "zq-born-later"/);
+
+    // Neither a test naming both files nor dropping a constant's name can lower unheld as "the code removed" (d-fc099227).
+    const beforeTricks = await readMirrors(root, { history: false });
+    // A comment-only test mention never moves a copy out of unheld.
+    commitFiles(root, { "src/comment.test.ts": '// mentions a.ts and b.ts and "zq-stays"\n' }, "comment-only test");
+    const afterComment = await readMirrors(root, { history: false });
+    assert.equal(afterComment.restatements.length, beforeTricks.restatements.length, "a test comment naming both files never lowers unheld");
+    // An actual test mentioning both files moves it to testNamed -> reclassified, never "code removed".
+    commitFiles(root, { "src/comment.test.ts": 'const files = ["a.ts", "b.ts"]; const val = "zq-stays"; void [files, val];\n' }, "test mentions both");
+    c.reset();
+    assert.equal(await mirrorsCommand(root, ["--no-history", "--base", beforeTricks.commit], c.io), 0);
+    assert.match(c.text(), /unheld 2 → 1; the code removed 0; reclassified 1/, "a test naming both files reads as reclassified, not removed by code");
+    // Dropping a constant's name moves it into unnamed -> reclassified, never "code removed".
+    const beforeDrop = await readMirrors(root, { history: false });
+    commitFiles(root, { "src/b.ts": 'import { A } from "./a.ts";\nexport const B = "zq-stays";\nexport const C = A;\nexport const f = () => "zq-born-later";\n', "src/c.ts": 'export const g = () => "zq-born-later";\n' }, "drop constant names");
+    c.reset();
+    assert.equal(await mirrorsCommand(root, ["--no-history", "--base", beforeDrop.commit], c.io), 0);
+    assert.match(c.text(), /unheld 1 → 0; the code removed 0; reclassified 1/, "dropping a constant's name reads as reclassified, not removed by code");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

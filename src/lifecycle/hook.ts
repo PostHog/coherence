@@ -656,7 +656,7 @@ async function adviceAfterShell(root: string, session: string | undefined): Prom
       return { ...f, existing: f.text, ...(priorImports === undefined ? {} : { priorImports }) };
     })
   );
-  const said = sessionAdvice(root, session, writes);
+  const said = sessionAdvice(root, session, writes, undefined, { recheck: true });
   foldWrites(root, session, files);
   return said;
 }

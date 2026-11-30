@@ -451,6 +451,9 @@ test("the history is read as a stream within bounds: newest first, stopping at a
     assert.equal(byLines.commits.length, 3, "a commit's 20 lines at a time: stopped at the first commit to start past 50");
     assert.ok(byLines.commits.every((c) => [...c.files.values()].every((f) => f.added.length === 20)), "no commit is kept half read");
     assert.equal(byLines.truncated, true);
+    const giant = await readCommits(root, "HEAD", [], { commits: 1000, lines: 10 });
+    assert.equal(giant.commits.length, 0, "a single commit exceeding the line bound alone is dropped mid-stream");
+    assert.equal(giant.truncated, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

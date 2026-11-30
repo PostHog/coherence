@@ -303,17 +303,44 @@ interface Weigher {
   testsNaming: (file: string) => string[];
 }
 
+const GENERIC_FILE_NAME = /^index\.[a-z]{1,4}$/i;
+
+/** Strip comments from test source while preserving quoted strings, so a comment merely mentioning filenames never counts as holding a copy. */
+function stripTestComments(text: string): string {
+  return text.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === "/" ? "" : m));
+}
+
+function fileMentionKey(file: string): string {
+  const base = basename(file);
+  if (!GENERIC_FILE_NAME.test(base)) return base;
+  const dir = posix.dirname(file);
+  return dir === "." || dir === "" ? base : `${posix.basename(dir)}/${base}`;
+}
+
 function weigher(input: RestatementInput): Weigher {
-  // One pass over each test for the file names it mentions, so a site costs a lookup, not a scan of every test.
-  const byBase = new Map<string, string[]>();
-  for (const [test, text] of input.tests) {
-    for (const m of new Set(text.match(/[\w.-]+\.[a-z]{1,4}\b/g) ?? [])) {
-      const at = byBase.get(m);
-      if (at === undefined) byBase.set(m, [test]);
-      else at.push(test);
+  // One pass over each test (comments stripped) for the file names it mentions, so a site costs a lookup, not a scan of every test.
+  const byKey = new Map<string, string[]>();
+  const stripped = new Map<string, string>();
+  const push = (key: string, test: string): void => {
+    const at = byKey.get(key);
+    if (at === undefined) byKey.set(key, [test]);
+    else at.push(test);
+  };
+  for (const [test, raw] of input.tests) {
+    const text = stripTestComments(raw);
+    stripped.set(test, text);
+    const seen = new Set<string>();
+    for (const m of text.match(/(?:[\w.-]+\/)?[\w.-]+\.[a-z]{1,4}\b/g) ?? []) {
+      seen.add(m);
+      const slash = m.lastIndexOf("/");
+      if (slash >= 0) {
+        const base = m.slice(slash + 1);
+        if (!GENERIC_FILE_NAME.test(base)) seen.add(base);
+      }
     }
+    for (const key of seen) push(key, test);
   }
-  return { input, testsNaming: (file) => byBase.get(basename(file)) ?? [] };
+  return { input: { ...input, tests: stripped }, testsNaming: (file) => byKey.get(fileMentionKey(file)) ?? [] };
 }
 
 /** How a copy is held: structurally (an import, a type, or a declared mirror), or named by a test reading every copy (counted apart from held). */
@@ -471,6 +498,8 @@ export interface Restatements {
   held: number;
   /** Named by a test reading every copy: counted apart from held and unheld so a test that merely mentions a copy never lowers unheld as a fix. */
   testNamed: Restatement[];
+  /** Bare unnamed literals repeated across files: counted apart from unheld so dropping a constant's name reads as reclassified, not fixed. */
+  unnamed: Restatement[];
   excluded: Restatement[];
   /** Copies a comment at the copy declares different on purpose, naming the home and how its behavior differs. */
   declared: Restatement[];
@@ -541,6 +570,7 @@ export function restatementsOf(input: RestatementInput): Restatements {
   const out: Restatement[] = [];
   const excluded: Restatement[] = [];
   const testNamed: Restatement[] = [];
+  const unnamed: Restatement[] = [];
   const declared: Restatement[] = [];
   let held = 0;
 
@@ -723,8 +753,6 @@ export function restatementsOf(input: RestatementInput): Restatements {
     if (files.length < 2 || input.typed.has(value)) continue;
     const isRegex = sites.some((s) => s.regex === true);
     const boundFiles = new Set(sites.filter((s) => s.bound !== undefined).map((s) => s.file));
-    // Bare unnamed literals are trimmed: keep named constants (at least one bound site) and exact regex rules.
-    if (!isRegex && boundFiles.size === 0) continue;
     const owner = ownerOf(value, input.packages, input.platform);
     // A value must say enough to be one fact: "id" in forty files is the language's word, `PostInvocation` in two is the project's. A pattern says what its literal words say; its syntax says little.
     // Two of its copies are left out of its background: a pair never vouches for its own rarity, and a value written in forty files is still common.
@@ -738,6 +766,13 @@ export function restatementsOf(input: RestatementInput): Restatements {
       const site = bound ?? here[0]!;
       return { file, line: site.line, ...(bound?.bound === undefined ? {} : { name: bound.bound }), exported: site.exported };
     });
+    // Bare unnamed literals are kept out of unheld, in their own bucket so dropping a constant's name reads as reclassified, never as fixed (d-fc099227).
+    if (!isRegex && boundFiles.size === 0) {
+      if (owner === undefined) {
+        unnamed.push(shape({ kind: "constant", value, sites: shown, bits, preferred: [], needles: [value] }, files, "unnamed bare literal (counted apart from unheld)"));
+      }
+      continue;
+    }
     const preferred = [...sites.filter((s) => s.exported && s.bound !== undefined), ...sites.filter((s) => s.bound !== undefined)].map((s) => s.file);
     const hold = valueHold(w, value, sites);
     // One regular expression written in two files is one rule written twice, whatever binds it.
@@ -749,8 +784,9 @@ export function restatementsOf(input: RestatementInput): Restatements {
   excluded.sort(byRank);
   out.splice(0, out.length, ...families(out));
   testNamed.sort(byRank);
+  unnamed.sort(byRank);
   declared.sort(byRank);
-  return { restatements: out, held, testNamed, excluded, declared };
+  return { restatements: out, held, testNamed, unnamed, excluded, declared };
 }
 
 /**

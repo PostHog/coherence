@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { runHook } from "../../lifecycle/hook.ts";
-import { adviceFor, adviceStopText, foldWrites, loadAdvice, recordAdviceIndex, withOverlay, type AdviceIndex } from "./advice.ts";
+import { adviceFor, adviceStopText, foldWrites, loadAdvice, recordAdviceIndex, sessionAdvice, withOverlay, type AdviceIndex } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";
 
 /* ------------------------------------------------------------ fixtures */
@@ -193,6 +193,18 @@ test("write-time advice speaks only on four classes: a list with a named list's 
     writeFileSync(join(root, "src", "c", "shell.ts"), COPY);
     const after = await runHook("PostToolUse", { session_id: SESSION, cwd: root, hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "python3 write.py" }, tool_response: {} }, root, { refresh: async () => {}, mirrors: () => {} });
     assert.match(after.stdout, /LINE_EXTENSION/, "a file a shell command wrote is looked up after it");
+
+    // Multi-line Prettier-wrapped === chains still match a named set, while mixed &&/|| expressions never cross &&.
+    assert.match(
+      await say("src/a/multiline.ts", 'export const ok = (s: string): boolean =>\n  s === "zqpipe" ||\n  s === "zqignore" ||\n  s === "zqinherit" ||\n  s === "zqoverlapped";\n'),
+      /`STDIO` in src\/journal\/stores\.ts:3/,
+      "Prettier-wrapped multi-line === chain matches its named set"
+    );
+    assert.equal(
+      await say("src/a/mixed.ts", 'export const ok = (s: string, t: string): boolean => s === "zqpipe" && t === "zqignore" || s === "zqinherit" && t === "zqoverlapped";\n'),
+      "",
+      "mixed &&/|| expressions never form a false === chain across &&"
+    );
 
     // A file a writing tool wrote is not the shell's: an edit that copies nothing leaves the file's older copy unsaid, at the edit and after the next command.
     rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
@@ -411,11 +423,24 @@ test("a declined message is proposed as the config entry that would have silence
     assert.equal(await mirrorsCommand(root, ["--json"], { out: (s: string) => void (json += s), err: () => {} }), 0);
     assert.deepEqual((JSON.parse(json) as { tuning: { key: string; entry: string }[] }).tuning.map((t) => [t.key, t.entry]), [["restatements.advice.values", "^\\.zqjsonl$"], ["restatements.advice.quiet", "src/b/x.ts"]]);
     assert.equal(readFileSync(config, "utf8"), before, "a decline is proposed, never written");
-    // Confirmed and written, the proposed entry silences the message it was proposed for, in a fresh session.
+    // Confirmed and written, the proposed entry silences the message it was proposed for AND disappears from proposals.
     writeFileSync(config, JSON.stringify({ name: "zqadvice", restatements: { advice: { values: ["^\\.zqjsonl$"], quiet: ["src/b/x.ts"] } } }));
+    let afterConfirm = "";
+    assert.equal(await mirrorsCommand(root, ["--json"], { out: (s: string) => void (afterConfirm += s), err: () => {} }), 0);
+    assert.deepEqual((JSON.parse(afterConfirm) as { tuning: unknown[] }).tuning, [], "confirmed config entries stop being re-proposed");
+    assert.doesNotMatch(adviceStopText(root, SESSION), /Tuning:/, "confirmed config entries stop being proposed at the stop");
     rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
     assert.equal((await preToolUse(root, "Write", { file_path: join(root, "src/a/two.ts"), content: COPY })).context, "");
     assert.equal((await preToolUse(root, "Write", { file_path: join(root, "src/b/x.ts"), content: "export const S = /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)\\b/;\n" })).context, "");
+
+    // A shell formatter rewriting the exact same file after it was told never records a false decline.
+    writeFileSync(config, before);
+    rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+    await preToolUse(root, "Write", { file_path: join(root, "src/a/fmt.ts"), content: COPY });
+    const recheck = sessionAdvice(root, SESSION, [{ file: "src/a/fmt.ts", text: COPY, existing: COPY }], Date.now, { recheck: true });
+    recheck.commit();
+    assert.equal(recheck.text, "", "formatter recheck on the same file stays silent");
+    assert.equal(adviceStopText(root, SESSION), "", "formatter recheck creates no false decline or proposal");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
