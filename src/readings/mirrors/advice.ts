@@ -28,9 +28,10 @@
  * It adds context and never blocks or denies, on any host.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileStemOf } from "../../journal/session-token.ts";
+import { globPattern } from "../../enforcement/config.ts";
 import { BUILD_CONFIG } from "./model.ts";
 import { predicateOf, relate, type ChainLeaf, type PredicateSite } from "./predicates.ts";
 
@@ -53,8 +54,9 @@ export interface AdviceIndex {
   at: string;
   /** Whether the project writes an import's extension (`./a.ts`) or leaves it off (`./a`). */
   importExtension: boolean;
-  /** Folders whose files are tests by the project's rule, and the config's data and scripts globs as regular expressions: files the advice never speaks in. */
+  /** Folders whose files are tests by the project's rule: files the advice never speaks in. */
   testFolders: string[];
+  /** The example apps' folders as regular expressions: files the advice never speaks in. The config's own entries are the tuning's, read at the hook. */
   quiet: string[];
   constants: (Home & { value: string; copies: string[] })[];
   /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. */
@@ -102,6 +104,8 @@ interface Loaded {
   byAtom: Map<string, AdviceIndex["rules"][number][]>;
   byType: Map<string, AdviceIndex["parsers"][number][]>;
   quiet: RegExp[];
+  /** The project's tuning, read from its config at the hook: none when it has no restatements key. */
+  tuning?: AdviceTuning;
 }
 
 export function loadAdvice(root: string): Loaded | undefined {
@@ -133,6 +137,187 @@ function loadedOf(index: AdviceIndex): Loaded {
   const byType = new Map<string, AdviceIndex["parsers"][number][]>();
   for (const p of index.parsers) byType.set(p.type, [...(byType.get(p.type) ?? []), p]);
   return { index, byValue: new Map(index.constants.map((c) => [c.value, c])), byMember, byAtom, byType, quiet: index.quiet.map((q) => new RegExp(q)) };
+}
+
+/* ------------------------------------------------------------- the tuning */
+
+/**
+ * A project's tuning of the advice, from its config's restatements key: what
+ * the count already leaves out (`data` and `scripts` files, `values`) the
+ * advice leaves out too, and the key's `advice` entry adds what only the
+ * advice needs: `quiet` globs of files it neither speaks in nor points to,
+ * `values` patterns of values it never names, and `off`, classes it never
+ * speaks for. An entry silences what it names and nothing else.
+ */
+export interface AdviceTuning {
+  files: readonly { key: string; entry: string; test: (file: string) => boolean }[];
+  /** A list is named when every member is. */
+  values: readonly { key: string; entry: string; test: (value: string) => boolean }[];
+  off: readonly AdviceClass[];
+}
+
+export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser"];
+export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
+const NO_TUNING: AdviceTuning = { files: [], values: [], off: [] };
+
+/** A glob from the root, or a path without one: a folder holds everything under it, a file is itself. */
+export function pathEntry(entry: string): (file: string) => boolean {
+  const path = entry.replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!/[*?[]/.test(path)) return (file) => file === path || file.startsWith(`${path}/`);
+  const re = globPattern(path);
+  return (file) => re.test(file);
+}
+
+/** The restatements key read as the advice's tuning, or a message naming what is wrong with it; the count's own keys are checked where the reading reads them. */
+export function tuningOf(config: Record<string, unknown>): AdviceTuning | string {
+  const raw = config["restatements"];
+  if (raw === undefined) return NO_TUNING;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "restatements is an object";
+  const record = raw as Record<string, unknown>;
+  const strings = (v: unknown, what: string): string[] | string => (v === undefined ? [] : Array.isArray(v) && v.every((x): x is string => typeof x === "string" && x !== "") ? v : `${what} is a list of strings`);
+  const pattern = (entry: string, what: string): RegExp | string => {
+    try {
+      return new RegExp(entry);
+    } catch (error) {
+      return `${what} ${JSON.stringify(entry)} is not a regular expression (${(error as Error).message})`;
+    }
+  };
+  const files: AdviceTuning["files"][number][] = [];
+  const values: AdviceTuning["values"][number][] = [];
+  for (const key of ["data", "scripts"] as const) {
+    const list = strings(record[key], `restatements.${key}`);
+    if (typeof list === "string") return list;
+    for (const entry of list) files.push({ key: `restatements.${key}`, entry, test: pathEntry(entry) });
+  }
+  const own = strings(record["values"], "restatements.values");
+  if (typeof own === "string") return own;
+  for (const entry of own) {
+    const re = pattern(entry, "restatements.values");
+    if (typeof re === "string") return re;
+    values.push({ key: "restatements.values", entry, test: (v) => re.test(v) });
+  }
+  const advice = record["advice"];
+  if (advice === undefined) return { files, values, off: [] };
+  if (typeof advice !== "object" || advice === null || Array.isArray(advice)) return `restatements.advice is an object of ${ADVICE_TUNING_KEYS.join(", ")}`;
+  const a = advice as Record<string, unknown>;
+  const unknown = Object.keys(a).filter((k) => !(ADVICE_TUNING_KEYS as readonly string[]).includes(k));
+  if (unknown.length > 0) return `restatements.advice has no key ${unknown.join(", ")}; it takes ${ADVICE_TUNING_KEYS.join(", ")}`;
+  const quiet = strings(a["quiet"], "restatements.advice.quiet");
+  if (typeof quiet === "string") return quiet;
+  for (const entry of quiet) files.push({ key: "restatements.advice.quiet", entry, test: pathEntry(entry) });
+  const patterns = strings(a["values"], "restatements.advice.values");
+  if (typeof patterns === "string") return patterns;
+  for (const entry of patterns) {
+    const re = pattern(entry, "restatements.advice.values");
+    if (typeof re === "string") return re;
+    values.push({ key: "restatements.advice.values", entry, test: (v) => re.test(v) });
+  }
+  const off = strings(a["off"], "restatements.advice.off");
+  if (typeof off === "string") return off;
+  const bad = off.filter((c) => !(ADVICE_CLASSES as readonly string[]).includes(c));
+  if (bad.length > 0) return `restatements.advice.off has no class ${bad.join(", ")}; it takes ${ADVICE_CLASSES.join(", ")}`;
+  return { files, values, off: off as AdviceClass[] };
+}
+
+const TUNED = new Map<string, { mtime: number; tuning: AdviceTuning | string }>();
+
+/** The tuning the project's config holds now, read from the working tree at the hook, so an entry the owner confirms counts from the next write; cached by the file's time. */
+export function tuningAt(root: string): AdviceTuning | string {
+  const path = join(root, "coherence.config.json");
+  let mtime: number;
+  try {
+    mtime = statSync(path).mtimeMs;
+  } catch {
+    return NO_TUNING;
+  }
+  const kept = TUNED.get(root);
+  if (kept !== undefined && kept.mtime === mtime) return kept.tuning;
+  let tuning: AdviceTuning | string;
+  try {
+    tuning = tuningOf(JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>);
+  } catch (error) {
+    tuning = `coherence.config.json does not parse (${(error as Error).message})`;
+  }
+  TUNED.set(root, { mtime, tuning });
+  return tuning;
+}
+
+/** A value the tuning names, alone or as every member of a list. */
+function tunedValues(tuning: AdviceTuning | undefined, values: readonly string[]): boolean {
+  return tuning !== undefined && values.length > 0 && values.every((v) => tuning.values.some((t) => t.test(v)));
+}
+
+/** One message a session declined, kept so the stop and query mirrors can propose the entry that would have silenced it. */
+export interface Decline {
+  cls: AdviceClass;
+  /** The file the declined copy was written in. */
+  file: string;
+  home: Home;
+  values: string[];
+  /** How the session declined it: a differs-on-purpose comment, or the copy written again after it was told. */
+  how: "on purpose" | "again";
+}
+
+/** A config entry the owner may confirm, and why it is proposed. */
+export interface TuningProposal {
+  key: "restatements.advice.values" | "restatements.advice.quiet" | "restatements.advice.off";
+  entry: string;
+  why: string;
+}
+
+const escapeValue = (v: string): string => v.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+/**
+ * The config entry that would have silenced each declined message, and why:
+ * the declined value itself for a constant or a list, the written file for a
+ * rule or a parser, and a class off only when three or more of its messages
+ * were declined. A proposal is for the owner to confirm; nothing here writes
+ * the config.
+ */
+export function tuningProposals(declines: readonly Decline[]): TuningProposal[] {
+  const out: TuningProposal[] = [];
+  const add = (p: TuningProposal): void => {
+    const same = out.find((o) => o.key === p.key && o.entry === p.entry);
+    if (same === undefined) out.push(p);
+  };
+  for (const d of declines) {
+    const told = `\`${d.home.name}\` in ${d.home.file}:${d.home.line}`;
+    const how = d.how === "on purpose" ? `${d.file} says it differs on purpose from ${told}` : `${d.file} wrote it again after being told it is ${told}`;
+    if ((d.cls === "constant" || d.cls === "list") && d.values.length > 0) {
+      const entry = d.values.length === 1 ? `^${escapeValue(d.values[0]!)}$` : `^(?:${d.values.map(escapeValue).join("|")})$`;
+      add({ key: "restatements.advice.values", entry, why: `${d.cls === "list" ? "this list's members" : JSON.stringify(d.values[0])}: ${how}` });
+    } else add({ key: "restatements.advice.quiet", entry: d.file, why: `the ${d.cls} copy here: ${how}` });
+  }
+  for (const cls of ADVICE_CLASSES) {
+    const n = declines.filter((d) => d.cls === cls).length;
+    if (n >= 3) add({ key: "restatements.advice.off", entry: cls, why: `${n} ${cls} messages were declined` });
+  }
+  return out;
+}
+
+/** The proposals said in words: each entry, the key it joins and why, to put to the owner and never to write unasked. */
+export function tuningText(proposals: readonly TuningProposal[]): string {
+  if (proposals.length === 0) return "";
+  const lines = proposals.slice(0, 8).map((p) => `${p.key} ${JSON.stringify(p.entry)} (${p.why})`);
+  return `Tuning: declined advice; the coherence.config.json entries that would have silenced it, to propose to the owner and write only once confirmed: ${lines.join("; ")}${proposals.length > 8 ? "; and more" : ""}.`;
+}
+
+/** Every session's declines the project keeps, newest file last: what query mirrors proposes from. */
+export function keptDeclines(root: string): Decline[] {
+  const dir = join(root, ADVICE_DIR, SESSIONS_DIR);
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((n) => n.endsWith(".json") && !n.endsWith(".overlay.json"));
+  } catch {
+    return [];
+  }
+  return names.sort().flatMap((n) => {
+    try {
+      return Object.values((JSON.parse(readFileSync(join(dir, n), "utf8")) as SessionAdvice).declines ?? {});
+    } catch {
+      return [];
+    }
+  });
 }
 
 /* ------------------------------------------------------------ the overlay */
@@ -253,6 +438,8 @@ export interface Advice {
   family: string;
   cls: AdviceClass;
   home: Home;
+  /** The value the copy restates: a constant's, a list's members; none for a rule or a parser. */
+  values: string[];
   text: string;
   /** The write binds the home's own name: a move as often as a copy, which the write alone cannot tell, so it is said at the stop, and only if the home still defines the name. */
   second?: true;
@@ -432,6 +619,8 @@ const EQUALS_LEAF = /([\w$.]+)\s*(===|!==)\s*(["'])((?:\\.|(?!\3)[^\\\n])*)\3/g;
 /** The advice for one write: what it copies, in the classes the advice speaks for, each family once. */
 export function adviceFor(loaded: Loaded, file: string, text: string, existing = ""): Advice[] {
   if (quietFile(loaded, file, existing === "" ? text : existing)) return [];
+  const tuning = loaded.tuning;
+  if (tuning?.files.some((f) => f.test(file)) === true) return [];
   const out = new Map<string, Advice>();
   // Whether an import statement binds the name: the statements' words, compared as words, never a pattern built from the name.
   // Read once a write, on first need: a lookup per candidate would scan the write once per home.
@@ -446,21 +635,21 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
   const mine = packageOf(file);
   // A script a package's bin or scripts run does its work when imported: never a home to import from.
   const runs = new Set(loaded.index.runs ?? []);
-  const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name) || packageOf(home.file) !== mine || runs.has(home.file);
+  const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name) || packageOf(home.file) !== mine || runs.has(home.file) || tuning?.files.some((f) => f.test(home.file)) === true;
   // Strings in comments are prose about the code, never a copy in it.
   const code = withoutComments(text);
   let bound: Set<string> | undefined;
-  const add = (cls: AdviceClass, home: Home & { copies: string[] }, body: string): void => {
+  const add = (cls: AdviceClass, home: Home & { copies: string[] }, body: string, values: string[] = []): void => {
     const family = `${cls}:${home.file}:${home.name}`;
-    if (out.has(family)) return;
+    if (out.has(family) || tuning?.off.includes(cls) === true || tunedValues(tuning, values)) return;
     bound ??= definedNames(text);
-    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
+    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
   };
 
   // Named constants: a quoted string the index names, written again in the role a constant holds.
   for (const m of code.matchAll(QUOTED)) {
     const c = loaded.byValue.get(m[2]!);
-    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`);
+    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
   }
 
   // Named lists: a list of three or more strings with exactly a named list's members; where order is the list's (an array, and the copy no Set), in its order too.
@@ -476,7 +665,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     if (equal.length === 0) continue;
     // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
     const { home: l, also } = oneHome(loaded, equal, (bound ??= definedNames(text)));
-    add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`);
+    add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
   }
 
   // Named rules: a regular expression or a chain of string tests that accepts what one accepts.
@@ -649,6 +838,8 @@ interface SessionAdvice {
   second?: Record<string, string>;
   /** Each file a writing tool wrote, by its time then: the shell re-check leaves a file alone that has not changed since its tool write was looked at. */
   seen?: Record<string, number>;
+  /** Each declined family's message, by family: what the stop proposes a config entry for. */
+  declines?: Record<string, Decline>;
 }
 
 function sessionPath(root: string, session: string): string {
@@ -658,7 +849,7 @@ function sessionPath(root: string, session: string): string {
 export function readSessionAdvice(root: string, session: string): SessionAdvice {
   try {
     const kept = JSON.parse(readFileSync(sessionPath(root, session), "utf8")) as SessionAdvice;
-    return { told: kept.told ?? {}, declined: kept.declined ?? [], writes: kept.writes ?? {}, ...(kept.checkedAt === undefined ? {} : { checkedAt: kept.checkedAt }), ...(kept.second === undefined ? {} : { second: kept.second }), ...(kept.seen === undefined ? {} : { seen: kept.seen }) };
+    return { told: kept.told ?? {}, declined: kept.declined ?? [], writes: kept.writes ?? {}, ...(kept.checkedAt === undefined ? {} : { checkedAt: kept.checkedAt }), ...(kept.second === undefined ? {} : { second: kept.second }), ...(kept.seen === undefined ? {} : { seen: kept.seen }), ...(kept.declines === undefined ? {} : { declines: kept.declines }) };
   } catch {
     return { told: {}, declined: [], writes: {} };
   }
@@ -681,8 +872,15 @@ export function sessionAdvice(root: string, session: string | undefined, writes:
   const kept = loadAdvice(root);
   // The overlay alone never speaks: with no kept index, nothing is said.
   if (kept === undefined || session === undefined || writes.length === 0) return none;
-  const loaded = withOverlay(root, session, kept);
+  const tuning = tuningAt(root);
+  // A tuning the config cannot hold silences the advice until it is fixed, as it makes no reading: an entry read wrongly would speak where the owner silenced it.
+  if (typeof tuning === "string") return none;
+  const loaded = { ...withOverlay(root, session, kept), tuning };
   const state = readSessionAdvice(root, session);
+  const decline = (a: Advice, file: string, how: Decline["how"]): void => {
+    state.declined.push(a.family);
+    state.declines = { ...state.declines, [a.family]: { cls: a.cls, file, home: a.home, values: a.values, how } };
+  };
   const say: Advice[] = [];
   let changed = false;
   for (const w of writes) {
@@ -696,11 +894,11 @@ export function sessionAdvice(root: string, session: string | undefined, writes:
         continue;
       }
       if (/differs on purpose from/.test(w.text) && w.text.includes(a.home.file.split("/").pop()!.replace(/\.[^.]+$/, ""))) {
-        state.declined.push(a.family);
+        decline(a, w.file, "on purpose");
         continue;
       }
       if (state.told[a.family] !== undefined) {
-        state.declined.push(a.family);
+        decline(a, w.file, "again");
         continue;
       }
       if (!say.some((s) => s.family === a.family)) say.push(a);
@@ -738,7 +936,8 @@ export function adviceStopText(root: string, session: string | undefined): strin
       return `${name} is defined in both ${home} and ${file}`;
     });
   const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined).sort((x, y) => y[1] - x[1]);
-  if (twice.length === 0 && both.length === 0) return "";
+  const tuning = tuningText(tuningProposals(Object.values(state.declines ?? {})));
+  if (twice.length === 0 && both.length === 0) return tuning;
   const named = twice.slice(0, 5).map(([family, n]) => {
     const [, file, name] = family.split(":");
     return `${name} (${file}, written ${n} times)`;
@@ -747,7 +946,7 @@ export function adviceStopText(root: string, session: string | undefined): strin
     ...(twice.length === 0 ? [] : [`this session wrote ${twice.length === 1 ? "a fact" : `${twice.length} facts`} more than once: ${named.join("; ")}${twice.length > 5 ? "; and more" : ""}`]),
     ...(both.length === 0 ? [] : [both.join("; ")]),
   ];
-  return `Restatements: ${parts.join(". ")}. Give each one home, or hold the copies by a test.`;
+  return `Restatements: ${parts.join(". ")}. Give each one home, or hold the copies by a test.${tuning === "" ? "" : ` ${tuning}`}`;
 }
 
 /** The files a shell command changed since this session last looked: tracked changes and untracked files, by their time, the project's code alone. */

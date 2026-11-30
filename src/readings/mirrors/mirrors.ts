@@ -38,12 +38,12 @@ import { isTestPath } from "../../adapters/adapter.ts";
 import { installedPackage, projectFrom } from "../../adapters/installed.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
 import { MODULE_FILE } from "../../enforcement/code-fingerprint.ts";
-import { DEFAULT_TEST_FOLDERS, globPattern, readEnforcementConfig } from "../../enforcement/config.ts";
+import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../enforcement/config.ts";
 import { MANIFEST } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { parseRegex, predicateOf, regexAtoms, wordsIn, type Chain, type ChainLeaf, type PredicateSite } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN, wordsOf } from "./rarity.ts";
-import { ADVICE_VERSION, mostlyFacts, type AdviceIndex } from "./advice.ts";
+import { ADVICE_VERSION, mostlyFacts, pathEntry, tuningOf, type AdviceIndex } from "./advice.ts";
 import { readWitnessed } from "./holds.ts";
 import { ownerOf, DIFFERS, restatementsOf, type DeclaredPair, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
 import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type Finding, type Form, type Group, type MirrorHistory, type MirrorReading, type SetRef, type Verdict } from "./model.ts";
@@ -275,21 +275,15 @@ export function exclusionsOf(config: Record<string, unknown>): Exclusions {
   if (raw === undefined) return { data: [], scripts: [], values: [] };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new MirrorUnable(`coherence.config.json: restatements is an object of ${EXCLUSION_KEYS.join(", ")}`);
   const record = raw as Record<string, unknown>;
-  const unknown = Object.keys(record).filter((k) => !(EXCLUSION_KEYS as readonly string[]).includes(k));
-  if (unknown.length > 0) throw new MirrorUnable(`coherence.config.json: restatements has no key ${unknown.join(", ")}; it takes ${EXCLUSION_KEYS.join(", ")}`);
+  const unknown = Object.keys(record).filter((k) => k !== "advice" && !(EXCLUSION_KEYS as readonly string[]).includes(k));
+  if (unknown.length > 0) throw new MirrorUnable(`coherence.config.json: restatements has no key ${unknown.join(", ")}; it takes ${[...EXCLUSION_KEYS, "advice"].join(", ")}`);
   const strings = (key: string): string[] => {
     const v = record[key];
     if (v === undefined) return [];
     if (!Array.isArray(v) || !v.every((x): x is string => typeof x === "string" && x !== "")) throw new MirrorUnable(`coherence.config.json: restatements.${key} is a list of ${key === "values" ? "regular expressions" : "globs"}`);
     return v;
   };
-  // A glob from the root, or a path without one: a folder holds everything under it, a file is itself.
-  const glob = (entry: string): { entry: string; test: (file: string) => boolean } => {
-    const path = entry.replace(/^\.\//, "").replace(/\/+$/, "");
-    if (!/[*?[]/.test(path)) return { entry, test: (file) => file === path || file.startsWith(`${path}/`) };
-    const re = globPattern(path);
-    return { entry, test: (file) => re.test(file) };
-  };
+  const glob = (entry: string): { entry: string; test: (file: string) => boolean } => ({ entry, test: pathEntry(entry) });
   const values = strings("values").map((entry) => {
     try {
       const re = new RegExp(entry);
@@ -298,6 +292,9 @@ export function exclusionsOf(config: Record<string, unknown>): Exclusions {
       throw new MirrorUnable(`coherence.config.json: restatements.values ${JSON.stringify(entry)} is not a regular expression (${(error as Error).message})`);
     }
   });
+  // The advice's own entry is the advice's to read; a wrong one makes no reading either, so the owner hears of it here too.
+  const tuning = tuningOf(config);
+  if (typeof tuning === "string") throw new MirrorUnable(`coherence.config.json: ${tuning}`);
   return { data: strings("data").map(glob), scripts: strings("scripts").map(glob), values };
 }
 
@@ -1344,7 +1341,6 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
   return { commits, truncated };
 }
 
-
 /**
  * The advice index the hooks look writes up against: the project's named
  * homes in the four classes write-time advice speaks for, each with the files
@@ -1352,7 +1348,7 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
  * module's top level), in production code no exclusion leaves out, rare
  * enough to be one fact, and never prose or another party's value.
  */
-function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; exclusions: Record<string, unknown>; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; holds: readonly { test: string }[]; paths: readonly string[]; texts: ReadonlyMap<string, string> }): AdviceIndex {
+function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; holds: readonly { test: string }[]; paths: readonly string[]; texts: ReadonlyMap<string, string> }): AdviceIndex {
   const { ctx, derived, rarity } = a;
   const excluded = (file: string): boolean => derived(file) !== undefined;
   const live = (file: string): boolean => !ctx.isTest(file) && !excluded(file);
@@ -1392,15 +1388,8 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     const same = ctx.parsers.filter((o) => o !== p && o.type === p.type && [...o.fields].sort().join() === [...p.fields].sort().join()).map((o) => o.file);
     parsers.push({ type: p.type, fields: p.fields, name: p.name, file: p.file, line: p.line, exported: p.exported, copies: [...new Set(same)] });
   }
-  // The config's data and scripts, and the example apps, as patterns over a path: where the advice stays silent.
+  // The example apps, as patterns over a path: where the advice stays silent. The config's own entries the hook reads from the working tree, so a confirmed entry counts from the next write.
   const quiet: string[] = [];
-  const raw = a.exclusions["restatements"];
-  const entries = raw !== null && typeof raw === "object" ? [...((raw as Record<string, unknown>)["data"] as string[] | undefined ?? []), ...((raw as Record<string, unknown>)["scripts"] as string[] | undefined ?? [])] : [];
-  for (const entry of entries) {
-    if (typeof entry !== "string") continue;
-    const path = entry.replace(/^\.\//, "").replace(/\/+$/, "");
-    quiet.push(/[*?[]/.test(path) ? globPattern(path).source : `^${path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:/|$)`);
-  }
   for (const p of a.paths) if (derived(p)?.key === "examples") {
     const folder = p.split("/").slice(0, -1).join("/");
     const pattern = `^${folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`;
@@ -1925,7 +1914,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     ...(commits === undefined ? {} : { standingOf: standingBy(commits) }),
   });
   phase("restatements");
-  const advice = adviceIndexOf({ commit, ctx, testFolders, exclusions: config, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), holds, paths, texts });
+  const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), holds, paths, texts });
   phase("advice");
   return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, excluded, unrefuted, declared: differ, rules: RULES, holds };
 }

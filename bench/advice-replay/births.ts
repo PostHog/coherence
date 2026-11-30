@@ -14,7 +14,8 @@
  *     [--config <coherence.config.json>] [--sample 60] [--seed 194] [--out <rows.jsonl>] [--tsv <messages.tsv>]
  */
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { code, replayer, TEST } from "./replay-lib.ts";
 
@@ -29,6 +30,10 @@ const { values } = parseArgs({
     seed: { type: "string", default: "194" },
     out: { type: "string" },
     tsv: { type: "string" },
+    /** `i/n`: this process replays the seeded sample's i-th of n shares (a case k with k mod n = i), so n processes replay one sample together. */
+    shard: { type: "string", default: "0/1" },
+    /** A folder keeping each commit's advice index (and, for births, each copy's birth) once read, for a second run at the same commits. */
+    "index-cache": { type: "string" },
     /** Comma-separated path prefixes (a * matches one folder) a copy and its home must both lie under: a large repository's TypeScript. */
     scope: { type: "string" },
   },
@@ -37,7 +42,8 @@ if (values.cli === undefined || values.repo === undefined || values.name === und
   process.stderr.write("usage: node bench/advice-replay/births.ts --cli <cli.ts> --repo <git repo> --name <name> [...]\n");
   process.exit(64);
 }
-const r = await replayer({ cli: values.cli, repo: values.repo, ...(values.config === undefined ? {} : { config: values.config }) });
+const r = await replayer({ cli: values.cli, repo: values.repo, ...(values.config === undefined ? {} : { config: values.config }), ...(values["index-cache"] === undefined ? {} : { indexCache: values["index-cache"] }) });
+const [shardAt, shards] = values.shard.split("/").map(Number) as [number, number];
 const label = values.label ?? values.name;
 
 interface Site {
@@ -102,15 +108,26 @@ const next = (): number => {
 };
 const want = Number(values.sample);
 const scope = copies.length;
-const picked = copies.length > want ? copies.map((c) => [next(), c] as const).sort((a, b) => a[0] - b[0]).slice(0, want).map(([, c]) => c) : copies;
+const picked = (copies.length > want ? copies.map((c) => [next(), c] as const).sort((a, b) => a[0] - b[0]).slice(0, want).map(([, c]) => c) : copies).filter((_, k) => k % shards === shardAt);
 
 /** The commit that first wrote the needle into a file, and the file's path then (git follows a rename). */
+const birthsKept = values["index-cache"] === undefined ? undefined : join(values["index-cache"], "births.json");
 function birthOf(file: string, needle: string): { commit: string; path: string } | undefined {
+  const key = `${file}\u0000${needle}`;
+  const kept = birthsKept !== undefined && existsSync(birthsKept) ? (JSON.parse(readFileSync(birthsKept, "utf8")) as Record<string, { commit: string; path: string } | null>) : {};
+  if (key in kept) return kept[key] ?? undefined;
   // Newest first: git cannot follow a rename in reverse order, so the oldest is the last pair.
   const log = r.tryGit(r.repo, "log", "--follow", "--format=%H", "--name-only", `-S${needle}`, "--", file);
   const lines = (log ?? "").split("\n").filter(Boolean);
-  if (lines.length < 2) return undefined;
-  return { commit: lines[lines.length - 2]!, path: lines[lines.length - 1]! };
+  const born = lines.length < 2 ? undefined : { commit: lines[lines.length - 2]!, path: lines[lines.length - 1]! };
+  if (birthsKept !== undefined) {
+    // Read again before writing: shards share the file.
+    const now = existsSync(birthsKept) ? (JSON.parse(readFileSync(birthsKept, "utf8")) as Record<string, unknown>) : {};
+    // Written whole and renamed into place, so a share reading it never sees half a file.
+    writeFileSync(`${birthsKept}.${process.pid}`, JSON.stringify({ ...now, [key]: born ?? null }));
+    renameSync(`${birthsKept}.${process.pid}`, birthsKept);
+  }
+  return born;
 }
 
 const say = (row: Record<string, unknown>): void => {
@@ -188,6 +205,7 @@ for (const c of picked) {
         else if (r.advice.definesName(text, homeName)) cause = "binds the home's own name (said at the stop, if the home still binds it)";
         else if (Object.keys(r.advice.readSessionAdvice(project, session).told).some((f) => f.endsWith(`:${homeName}`))) cause = "once a family (told at an earlier write of the session)";
         else if (!r.advice.adviceFor(loaded, rel, text).some((x) => x.home.name === homeName)) cause = "class boundary (the copy as written then is no match: a list more than a member apart, a type, a pattern that differs)";
+        else if (((t) => typeof t !== "string" && !r.advice.adviceFor({ ...loaded, tuning: t }, rel, text).some((x) => x.home.name === homeName))(r.advice.tuningAt(project))) cause = "silenced by the config's tuning";
         else cause = "unexplained";
       }
     }

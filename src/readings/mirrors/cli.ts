@@ -24,7 +24,7 @@
 import { execFileSync } from "../../lifecycle/work-meter.ts";
 import type { Io } from "../../journal/cli.ts";
 import { MirrorUnable, readMirrors, type MirrorReading } from "./mirrors.ts";
-import { recordAdviceIndex } from "./advice.ts";
+import { keptDeclines, recordAdviceIndex, tuningProposals, tuningText } from "./advice.ts";
 import { witnessHolds } from "./holds.ts";
 import { alarmsOf, baseComparisonText, compareWithBase, MIRRORS_USAGE, proposalsOf, readingText, restatementCounts, restatementsText, surfaced } from "./policy.ts";
 import { earlierCounts, lastMirrors, recordCounts, recordMirrors } from "./recorded.ts";
@@ -143,7 +143,11 @@ export async function mirrorsCommand(root: string, argv: readonly string[], io: 
   if (comparison !== undefined && !parsed.json) io.out(`${baseComparisonText(comparison)}\n\n`);
   if (parsed.restatements) io.out(restatementsText(reading, parsed.limit === undefined ? {} : { limit: parsed.limit }));
   else if (parsed.proposals) io.out(JSON.stringify(proposalsOf(reading.groups), null, 2));
-  else if (parsed.json) io.out(JSON.stringify({ ...reading, advice: undefined, counts: restatementCounts(reading), ...(comparison === undefined ? {} : { base: comparison }), surfaced: reading.groups.filter(surfaced).map((g) => g.rank), alarms: alarmsOf(reading.groups), proposals: proposalsOf(reading.groups) }, null, 2));
-  else io.out(readingText(reading, { all: parsed.all, ...(parsed.limit === undefined ? {} : { limit: parsed.limit }) }));
+  else {
+    // The advice sessions declined, as the config entries that would have silenced it: proposed, never written.
+    const tuning = tuningProposals(keptDeclines(root));
+    if (parsed.json) io.out(JSON.stringify({ ...reading, advice: undefined, counts: restatementCounts(reading), ...(comparison === undefined ? {} : { base: comparison }), surfaced: reading.groups.filter(surfaced).map((g) => g.rank), alarms: alarmsOf(reading.groups), proposals: proposalsOf(reading.groups), tuning }, null, 2));
+    else io.out(`${readingText(reading, { all: parsed.all, ...(parsed.limit === undefined ? {} : { limit: parsed.limit }) })}${tuning.length === 0 ? "" : `\n${tuningText(tuning)}\n`}`);
+  }
   return 0;
 }

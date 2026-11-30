@@ -6,7 +6,7 @@
  * each message's lines read while the tree is as it was.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -20,6 +20,13 @@ export interface ReplayOptions {
   repo: string;
   /** A coherence.config.json copied into every worktree, as a tailored adoption keeps one. */
   config?: string;
+  /**
+   * A folder that keeps each commit's advice index once built, so a second
+   * run at the same commits (a tuned run beside an untuned one) reads it
+   * back. The index holds no config entry the tuning reads, so it is the
+   * same under either config.
+   */
+  indexCache?: string;
 }
 
 // eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
@@ -81,8 +88,24 @@ export async function replayer(options: ReplayOptions) {
     const dir = join(mkdtempSync(join(tmpdir(), "advice-repos-")), "tree");
     git(repo, "worktree", "add", "--detach", "--quiet", dir, commit);
     if (options.config !== undefined) copyFileSync(options.config, join(dir, "coherence.config.json"));
+    const sha = git(dir, "rev-parse", "HEAD").trim();
+    const cached = options.indexCache === undefined ? undefined : join(options.indexCache, `${sha}.json`);
+    const kept = join(dir, advice.ADVICE_DIR, "advice.json");
     const t0 = performance.now();
-    spawnSync("node", ["--disable-warning=ExperimentalWarning", cli, "query", "mirrors", "--refresh"], { cwd: dir, env, encoding: "utf8", timeout: 600_000 });
+    if (cached !== undefined && existsSync(cached)) {
+      mkdirSync(dirname(kept), { recursive: true });
+      copyFileSync(cached, kept);
+    } else if (options.indexCache !== undefined) {
+      // The index alone: it reads no history, so the reading that keeps it skips the history (the same index, in a third of the time on a large repository).
+      const mirrors = resolve(dirname(cli), "readings/mirrors/mirrors.ts");
+      const script = `const { readMirrors } = await import(${JSON.stringify(mirrors)}); const { recordAdviceIndex } = await import(${JSON.stringify(resolve(dirname(cli), "readings/mirrors/advice.ts"))}); const r = await readMirrors(process.argv[1], { history: false }); if (r.advice !== undefined) recordAdviceIndex(process.argv[1], r.advice);`;
+      spawnSync("node", ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script, dir], { cwd: dir, env, encoding: "utf8", timeout: 600_000 });
+      if (existsSync(kept)) {
+        mkdirSync(options.indexCache, { recursive: true });
+        copyFileSync(kept, `${cached!}.${process.pid}`);
+        renameSync(`${cached!}.${process.pid}`, cached!);
+      }
+    } else spawnSync("node", ["--disable-warning=ExperimentalWarning", cli, "query", "mirrors", "--refresh"], { cwd: dir, env, encoding: "utf8", timeout: 600_000 });
     const refreshMs = Math.round(performance.now() - t0);
     // Warm where the hook will look: the tree's root, or a project nested in it (a folder with a config of its own), which a refresh from the root reads.
     const projects = [dir, ...(tryGit(dir, "ls-files", "*coherence.config.json") ?? "").split("\n").filter((f) => f.includes("/")).map((f) => join(dir, dirname(f)))];

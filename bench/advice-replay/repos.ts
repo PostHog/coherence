@@ -43,6 +43,10 @@ const { values } = parseArgs({
     tsv: { type: "string" },
     "skip-cases": { type: "boolean", default: false },
     "skip-sample": { type: "boolean", default: false },
+    /** `i/n`: this process replays the seeded sample's i-th of n shares (a case k with k mod n = i), so n processes replay one sample together. */
+    shard: { type: "string", default: "0/1" },
+    /** A folder keeping each commit's advice index (and, for births, each copy's birth) once read, for a second run at the same commits. */
+    "index-cache": { type: "string" },
     /** Comma-separated path prefixes (a * matches one folder) the sampled writes must lie under: a large repository's TypeScript. */
     scope: { type: "string" },
   },
@@ -53,7 +57,8 @@ if (values.cli === undefined || values.repo === undefined || values.name === und
 }
 const name = values.name;
 const label = values.label ?? name;
-const r = await replayer({ cli: values.cli, repo: values.repo, ...(values.config === undefined ? {} : { config: values.config }) });
+const r = await replayer({ cli: values.cli, repo: values.repo, ...(values.config === undefined ? {} : { config: values.config }), ...(values["index-cache"] === undefined ? {} : { indexCache: values["index-cache"] }) });
+const [shardAt, shards] = values.shard.split("/").map(Number) as [number, number];
 const { repo, git, tryGit, diffOf, treeAt, drop, land, oneLine } = r;
 type Step = ReturnType<typeof r.stepsOf>[number];
 const stepsOf = r.stepsOf;
@@ -299,8 +304,9 @@ if (!values["skip-sample"]) {
     x = (Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) >>> 0;
     return x / 2 ** 32;
   };
-  const shuffled = recent.map((c) => [next(), c] as const).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
-  const want = Number(values.sample);
+  const shuffled = recent.map((c) => [next(), c] as const).sort((a, b) => a[0] - b[0]).map(([, c]) => c).filter((_, k) => k % shards === shardAt);
+  // This share's part of the sample: n shares together take the whole.
+  const want = Math.floor(Number(values.sample) / shards) + (shardAt < Number(values.sample) % shards ? 1 : 0);
   let taken = 0;
   for (const [commit] of shuffled) {
     if (taken >= want) break;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -338,6 +338,84 @@ test("one home per written value: a rule two homes accept names the one the proj
     rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
     const again = (await preToolUse(root, "Write", { file_path: join(root, "src/h/agent2.ts"), content: 'export const TOOLHOOKS = 1;\nexport const isTool = (e: string): boolean => e === "ZqPreTool" || e === "ZqPostTool";\n' })).context;
     assert.match(again, /accepts what `STATUSHOOKS` in src\/h\/status\.ts:1 accepts \(`TOOLHOOKS` in src\/h\/events\.ts is itself a copy of it\)/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** One write in each of the four classes, by the class it is told in. */
+const ONE_OF_EACH: Record<string, [string, string]> = {
+  constant: ["src/a/one.ts", COPY],
+  list: ["src/a/list.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit", "zqoverlapped"];\n'],
+  rule: ["src/a/rule.ts", "export const R = /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)\\b/;\n"],
+  parser: ["src/a/parse.ts", 'import type { ZqTime } from "../lifecycle/times.ts";\nexport function readZq(text: string): ZqTime[] {\n  return text.split("\\n").flatMap((l) => { const t = JSON.parse(l) as Partial<ZqTime>; return typeof t.zqat === "string" && typeof t.zqevent === "string" && typeof t.zqms === "number" ? [t as ZqTime] : []; });\n}\n'],
+};
+
+/** Which of the four writes are told, under a config's restatements key written to the working tree, each in a fresh session state. */
+async function toldUnder(root: string, restatements: unknown): Promise<string[]> {
+  writeFileSync(join(root, "coherence.config.json"), JSON.stringify({ name: "zqadvice", ...(restatements === undefined ? {} : { restatements }) }));
+  const told: string[] = [];
+  for (const [cls, [file, content]] of Object.entries(ONE_OF_EACH)) {
+    rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+    if ((await preToolUse(root, "Write", { file_path: join(root, file), content })).context !== "") told.push(cls);
+  }
+  return told;
+}
+
+test("a config entry silences what it names and nothing else: the restatements key's data, scripts and values, and its advice entry's quiet paths, value patterns and classes off, each silence their own writes and homes, read from the working tree at the next write; an entry the config cannot hold silences the advice and makes no reading", async () => {
+  const root = await warmed();
+  try {
+    const all = ["constant", "list", "rule", "parser"];
+    assert.deepEqual(await toldUnder(root, undefined), all, "untuned, each class speaks");
+    const cases: [unknown, string[], string][] = [
+      [{ data: ["src/a/one.ts"] }, ["list", "rule", "parser"], "a data file is silent"],
+      [{ scripts: ["src/a/list.ts"] }, ["constant", "rule", "parser"], "a script is silent"],
+      [{ values: ["^\\.zqjsonl$"] }, ["list", "rule", "parser"], "a value the count leaves out is never named; the rule that holds the same word still speaks"],
+      [{ advice: { quiet: ["src/a/rule.ts"] } }, ["constant", "list", "parser"], "a quiet path is silent"],
+      [{ advice: { quiet: ["src/a/*.ts"] } }, [], "a quiet glob silences every file it matches"],
+      [{ advice: { values: ["^zq(?:pipe|ignore|inherit|overlapped)$"] } }, ["constant", "rule", "parser"], "a list is named when every member is"],
+      [{ advice: { values: ["^zqpipe$"] } }, all, "a pattern one member of a list matches names no list"],
+      [{ advice: { off: ["rule"] } }, ["constant", "list", "parser"], "a class off is silent, the others speak"],
+      [{ advice: { quiet: ["src/journal"] } }, ["parser"], "a home in a quiet folder is pointed to by no write"],
+    ];
+    for (const [restatements, expected, why] of cases) assert.deepEqual(await toldUnder(root, restatements), expected, why);
+    assert.deepEqual(await toldUnder(root, { advice: { off: ["rules"] } }), [], "an entry the config cannot hold silences the advice until it is fixed");
+    // The reading reads the config at the commit: committed, the same entry makes no reading.
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qam", "a wrong entry"], { cwd: root });
+    let said = "";
+    assert.equal(await mirrorsCommand(root, [], { out: () => {}, err: (s: string) => void (said += s) }), 1, "and makes no reading");
+    assert.match(said, /restatements\.advice\.off has no class rules; it takes constant, list, rule, parser/);
+    assert.deepEqual(await toldUnder(root, undefined), all, "the entry gone, every class speaks again");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a declined message is proposed as the config entry that would have silenced it, with why, at the stop and in query mirrors; nothing writes the config, and the entry once written silences that message", async () => {
+  const root = await warmed();
+  try {
+    const config = join(root, "coherence.config.json");
+    const before = readFileSync(config, "utf8");
+    await preToolUse(root, "Write", { file_path: join(root, "src/a/one.ts"), content: COPY });
+    await preToolUse(root, "Write", { file_path: join(root, "src/a/two.ts"), content: COPY });
+    await preToolUse(root, "Write", { file_path: join(root, "src/b/x.ts"), content: '// differs on purpose from src/journal/stores.ts:SHARD_SUFFIX: a looser read for the legacy layout\nexport const S = /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)\\b/;\n' });
+    const stop = adviceStopText(root, SESSION);
+    assert.match(stop, /Tuning: declined advice; the coherence\.config\.json entries that would have silenced it, to propose to the owner and write only once confirmed: /);
+    assert.match(stop, /restatements\.advice\.values "\^\\\\\.zqjsonl\$" \("\.zqjsonl": src\/a\/two\.ts wrote it again after being told it is `LINE_EXTENSION` in src\/journal\/stores\.ts:1\)/);
+    assert.match(stop, /restatements\.advice\.quiet "src\/b\/x\.ts" \(the rule copy here: src\/b\/x\.ts says it differs on purpose from `SHARD_SUFFIX` in src\/journal\/stores\.ts:2\)/);
+    assert.equal(stop.split("\n").length, 1, "one line");
+    let out = "";
+    assert.equal(await mirrorsCommand(root, [], { out: (s: string) => void (out += s), err: () => {} }), 0);
+    assert.match(out, /Tuning: declined advice; .*restatements\.advice\.values "\^\\\\\.zqjsonl\$"/);
+    let json = "";
+    assert.equal(await mirrorsCommand(root, ["--json"], { out: (s: string) => void (json += s), err: () => {} }), 0);
+    assert.deepEqual((JSON.parse(json) as { tuning: { key: string; entry: string }[] }).tuning.map((t) => [t.key, t.entry]), [["restatements.advice.values", "^\\.zqjsonl$"], ["restatements.advice.quiet", "src/b/x.ts"]]);
+    assert.equal(readFileSync(config, "utf8"), before, "a decline is proposed, never written");
+    // Confirmed and written, the proposed entry silences the message it was proposed for, in a fresh session.
+    writeFileSync(config, JSON.stringify({ name: "zqadvice", restatements: { advice: { values: ["^\\.zqjsonl$"], quiet: ["src/b/x.ts"] } } }));
+    rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+    assert.equal((await preToolUse(root, "Write", { file_path: join(root, "src/a/two.ts"), content: COPY })).context, "");
+    assert.equal((await preToolUse(root, "Write", { file_path: join(root, "src/b/x.ts"), content: "export const S = /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)\\b/;\n" })).context, "");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
