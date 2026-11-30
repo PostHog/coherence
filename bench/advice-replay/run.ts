@@ -227,7 +227,8 @@ const say = (row: Record<string, unknown>): void => {
   process.stdout.write(`${JSON.stringify(row)}\n`);
 };
 
-const cases = JSON.parse(readFileSync(values.cases, "utf8")) as Case[];
+// Coherence's own cases: those naming another repository are repos.ts's.
+const cases = (JSON.parse(readFileSync(values.cases, "utf8")) as (Case & { repo?: string })[]).filter((c) => c.repo === undefined || c.repo === "coherence");
 const writes = values.transcripts === undefined ? [] : transcriptWrites(values.transcripts);
 
 for (const c of cases) {

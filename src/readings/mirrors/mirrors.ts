@@ -42,7 +42,7 @@ import { MANIFEST } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { parseRegex, predicateOf, regexAtoms, wordsIn, type Chain, type ChainLeaf, type PredicateSite } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN, wordsOf } from "./rarity.ts";
-import { ADVICE_VERSION, type AdviceIndex } from "./advice.ts";
+import { ADVICE_VERSION, mostlyFacts, type AdviceIndex } from "./advice.ts";
 import { readWitnessed } from "./holds.ts";
 import { ownerOf, DIFFERS, restatementsOf, type DeclaredPair, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
 import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type Finding, type Form, type Group, type MirrorHistory, type MirrorReading, type SetRef, type Verdict } from "./model.ts";
@@ -111,6 +111,10 @@ const ALWAYS_IGNORED = ["node_modules", ".coherence"];
 interface ModuleFacts {
   /** `names`: the names the import binds, type-only ones too, for the restatements' held check. */
   imports: { spec: string; typeOnly: boolean; names: string[] }[];
+  /** The modules it loads by `import("…")`: part of its program, though no name is bound at the top. */
+  dynamic?: string[];
+  /** The module holds facts and nothing else: imports, types, and constants bound to literals (strings, numbers, lists, sets, patterns, objects of literals). */
+  factsOnly?: boolean;
 }
 
 interface Context {
@@ -638,6 +642,19 @@ function readCode(ctx: Context, file: string, text: string): void {
   const lineOf = (node: TS.Node): number => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
   const facts: ModuleFacts = { imports: [] };
   ctx.modules.set(file, facts);
+  // Whether every top-level statement is an import, an export of names, a type, or a constant bound to a literal.
+  const literal = (e: TS.Expression | undefined): boolean => {
+    if (e === undefined) return false;
+    while (ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isParenthesizedExpression(e)) e = e.expression;
+    if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isNumericLiteral(e) || ts.isRegularExpressionLiteral(e) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword) return true;
+    if (ts.isPrefixUnaryExpression(e)) return literal(e.operand);
+    if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => literal(x));
+    if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => ts.isPropertyAssignment(p) && literal(p.initializer));
+    if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && (e.expression.text === "Set" || e.expression.text === "Map")) return (e.arguments ?? []).every((x) => literal(x));
+    if (ts.isIdentifier(e)) return true;
+    return false;
+  };
+  facts.factsOnly = sf.statements.every((s) => ts.isImportDeclaration(s) || ts.isExportDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isEnumDeclaration(s) || (ts.isVariableStatement(s) && s.declarationList.declarations.every((d) => literal(d.initializer))));
   const exported: string[] = [];
   const reads = new Map<string, { keys: string[]; line: number }>();
   const isTest = ctx.isTest(file);
@@ -698,6 +715,7 @@ function readCode(ctx: Context, file: string, text: string): void {
       const names = clause === undefined ? [] : [...(clause.name === undefined ? [] : [clause.name.text]), ...(named !== undefined && ts.isNamedImports(named) ? named.elements.map((e) => (e.propertyName ?? e.name).text) : [])];
       facts.imports.push({ spec: node.moduleSpecifier.text, typeOnly, names });
     }
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] !== undefined && ts.isStringLiteralLike(node.arguments[0])) (facts.dynamic ??= []).push(node.arguments[0].text);
     if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) {
       const clause = node.exportClause;
       const names = clause === undefined || !ts.isNamedExports(clause) ? [] : clause.elements.map((e) => (e.propertyName ?? e.name).text);
@@ -1307,7 +1325,7 @@ function readCommits(root: string, rev: string, ignored: readonly string[]): Com
  * module's top level), in production code no exclusion leaves out, rare
  * enough to be one fact, and never prose or another party's value.
  */
-function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; exclusions: Record<string, unknown>; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; holds: readonly { test: string }[]; paths: readonly string[] }): AdviceIndex {
+function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; exclusions: Record<string, unknown>; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; holds: readonly { test: string }[]; paths: readonly string[]; texts: ReadonlyMap<string, string> }): AdviceIndex {
   const { ctx, derived, rarity } = a;
   const excluded = (file: string): boolean => derived(file) !== undefined;
   const live = (file: string): boolean => !ctx.isTest(file) && !excluded(file);
@@ -1330,7 +1348,7 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     if (s.usedAsSet !== true || s.topLevel !== true || s.members.length < 3 || !live(s.file)) continue;
     if (s.members.every((m) => ownerOf(m, a.packages, a.platform) !== undefined) || rarity.shared(s.members, 2) < RARITY_MIN) continue;
     const copies = (byMembers.get([...s.members].sort().join("\u0000")) ?? []).filter((f) => f !== s.file);
-    lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)] });
+    lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)], ...(s.form === "array" ? { ordered: true } : {}) });
   }
   const rules: AdviceIndex["rules"] = [];
   const regexFiles = new Map<string, string[]>();
@@ -1369,7 +1387,9 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
   }
   // What each home's file imports, followed through the project: where a copy importing the home back would close a cycle.
   const direct = new Map<string, string[]>();
-  for (const [from, facts] of ctx.modules) direct.set(from, facts.imports.filter((i) => !i.typeOnly).map((i) => resolveIn(new Set(a.paths), from, i.spec)).filter((t): t is string => t !== undefined));
+  const known = new Set(a.paths);
+  // A module loaded by import("…") is as much the program's as one imported at the top.
+  for (const [from, facts] of ctx.modules) direct.set(from, [...new Set([...facts.imports.filter((i) => !i.typeOnly).map((i) => i.spec), ...(facts.dynamic ?? [])].map((spec) => resolveIn(known, from, spec)).filter((t): t is string => t !== undefined))]);
   const reaches: Record<string, string[]> = {};
   for (const file of new Set([...constants, ...lists, ...rules, ...parsers].map((h) => h.file))) {
     const seen = new Set<string>();
@@ -1386,6 +1406,13 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     version: ADVICE_VERSION,
     commit: a.commit,
     reaches,
+    importsOf: Object.fromEntries([...direct].filter(([, to]) => to.length > 0)),
+    // A test is no program: one reaching both files would make every pair one program.
+    programs: programsOf(ctx.root, ctx.rev, a.paths, ctx.isTest),
+    runs: scriptsRun(ctx.root, ctx.rev, a.paths),
+    factLike: [...a.texts].filter(([file, text]) => ctx.modules.has(file) && live(file) && mostlyFacts(text)).map(([file]) => file),
+    factModules: [...ctx.modules].filter(([file, facts]) => facts.factsOnly === true && live(file)).map(([file]) => file),
+    packageDirs: [...new Set(a.paths.filter((p) => posix.basename(p) === "package.json" && p.includes("/") && !p.includes("node_modules/")).map((p) => posix.dirname(p)))],
     at: new Date().toISOString(),
     importExtension: withExtension >= without,
     testFolders: [...a.testFolders],
@@ -1414,6 +1441,81 @@ function leadingComment(text: string): string {
 const MIGRATION = /(?:^|\/)migrations?\/(?:.*\/)?(?:\d{3,}|V\d+[._])[^/]*$/;
 /** The folders an example app lives in. */
 const EXAMPLE_FOLDER = /^(?:examples?|example-[\w.-]+|playgrounds?|demos?)$/;
+
+/**
+ * The programs a project builds, each by the files it starts from, read from
+ * its manifests and build configs as they are at the revision. A package is
+ * one program: its package.json's main, module, browser, bin and exports and
+ * the code files its scripts run, which run together under one runtime. A
+ * build config (vite, webpack, rollup, tsup, esbuild, electron-vite) is one
+ * program: its entries and the module scripts of the HTML it builds, one
+ * bundle. A wrangler config's main is one program, a worker. A file named
+ * here that the tree does not hold is left out.
+ */
+function programsOf(root: string, rev: string, paths: readonly string[], isTest: (file: string) => boolean): string[][] {
+  const known = new Set(paths);
+  const CODE_OR_HTML = /\.(?:[cm]?[jt]sx?|html)$/;
+  const resolveIn = (dir: string, spec: string): string | undefined => {
+    const clean = spec.replace(/^\.\//, "").replace(/[?#].*$/, "");
+    const base = posix.normalize(posix.join(dir, clean));
+    const candidates = [base, ...[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts"].map((e) => base + e), ...["index.ts", "index.tsx", "index.js", "index.html"].map((i) => posix.join(base, i)), base.replace(/\.js$/, ".ts")];
+    return candidates.find((c) => known.has(c));
+  };
+  const manifests = paths.filter((p) => posix.basename(p) === "package.json" && !p.includes("node_modules/"));
+  const configs = paths.filter((p) => /(?:^|\/)(?:vite|webpack|rollup|rolldown|tsup|esbuild|electron\.vite)(?:\.[\w-]+)?\.config\.[cm]?[jt]s$|(?:^|\/)vite\.[\w-]+\.[cm]?[jt]s$/.test(p));
+  const wranglers = paths.filter((p) => /(?:^|\/)wrangler\.(?:toml|json|jsonc)$/.test(p));
+  const texts = readAll(root, rev, [...manifests, ...configs, ...wranglers]);
+  const strings = (v: unknown): string[] => (typeof v === "string" ? [v] : v !== null && typeof v === "object" ? Object.values(v as Record<string, unknown>).flatMap(strings) : []);
+  // An HTML entrance starts the module scripts it loads.
+  const expand = (files: (string | undefined)[]): string[] =>
+    [...new Set(files.filter((f): f is string => f !== undefined).flatMap((f) => (f.endsWith(".html") ? [...(readAll(root, rev, [f]).get(f) ?? "").matchAll(/<script[^>]*\bsrc=["']([^"']+)["']/g)].map((m) => resolveIn(posix.dirname(f), m[1]!.replace(/^\//, ""))).filter((x): x is string => x !== undefined) : [f])))].filter((f) => /\.[cm]?[jt]sx?$/.test(f) && !isTest(f));
+  const out: string[][] = [];
+  for (const m of manifests) {
+    const dir = posix.dirname(m);
+    try {
+      const json = JSON.parse(texts.get(m) ?? "") as Record<string, unknown>;
+      const specs = [...["main", "module", "browser", "bin", "exports"].flatMap((key) => strings(json[key])), ...strings(json["scripts"]).flatMap((script) => script.split(/\s+/).filter((w) => CODE_OR_HTML.test(w) && !w.startsWith("-")))];
+      out.push(expand(specs.map((s) => resolveIn(dir, s))));
+    } catch {
+      // A manifest that does not parse names no program.
+    }
+  }
+  for (const c of configs) {
+    const dir = posix.dirname(c);
+    const text = texts.get(c) ?? "";
+    const rootDir = /\broot\s*:\s*["'`]([^"'`]+)["'`]/.exec(text)?.[1];
+    const base = rootDir === undefined ? dir : posix.normalize(posix.join(dir, rootDir));
+    out.push(expand([...[...text.matchAll(/["']([^"'\s]+\.(?:[cm]?[jt]sx?|html))["']/g)].map((m) => resolveIn(dir, m[1]!)), known.has(posix.join(base, "index.html")) ? posix.join(base, "index.html") : undefined]));
+  }
+  for (const w of wranglers) {
+    const main = /^\s*"?main"?\s*[=:]\s*"([^"]+)"/m.exec(texts.get(w) ?? "")?.[1];
+    if (main !== undefined) out.push(expand([resolveIn(posix.dirname(w), main)]));
+  }
+  return out.filter((p) => p.length > 0);
+}
+
+/** The code files a package's bin or scripts run directly, as they are at the revision: each runs its work when it is imported. */
+function scriptsRun(root: string, rev: string, paths: readonly string[]): string[] {
+  const known = new Set(paths);
+  const manifests = paths.filter((p) => posix.basename(p) === "package.json" && !p.includes("node_modules/"));
+  const out = new Set<string>();
+  for (const [m, text] of readAll(root, rev, manifests)) {
+    try {
+      const json = JSON.parse(text) as Record<string, unknown>;
+      const bin = json["bin"];
+      const specs = [...(typeof bin === "string" ? [bin] : bin !== null && typeof bin === "object" ? Object.values(bin as Record<string, unknown>).filter((v): v is string => typeof v === "string") : [])];
+      const scripts = json["scripts"];
+      if (scripts !== null && typeof scripts === "object") for (const s of Object.values(scripts as Record<string, unknown>)) if (typeof s === "string") specs.push(...s.split(/\s+/).filter((w) => /\.[A-Za-z0-9]+$/.test(w) && !w.startsWith("-") && !w.includes("://")));
+      for (const spec of specs) {
+        const file = posix.normalize(posix.join(posix.dirname(m), spec.replace(/^\.\//, "")));
+        if (known.has(file)) out.add(file);
+      }
+    } catch {
+      // A manifest that does not parse runs nothing.
+    }
+  }
+  return [...out].sort();
+}
 
 /**
  * The classes of file the reading derives and leaves out of a restatement's
@@ -1796,7 +1898,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     ...(commits === undefined ? {} : { standingOf: standingBy(commits) }),
   });
   phase("restatements");
-  const advice = adviceIndexOf({ commit, ctx, testFolders, exclusions: config, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), holds, paths });
+  const advice = adviceIndexOf({ commit, ctx, testFolders, exclusions: config, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), holds, paths, texts });
   phase("advice");
   return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, excluded, unrefuted, declared: differ, rules: RULES, holds };
 }

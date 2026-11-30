@@ -119,20 +119,49 @@ test("write-time advice says a family once a session, and nothing more once the 
   }
 });
 
-test("write-time advice speaks only for a named constant, a list within one member of a named list used as a set, a pattern that accepts what a named rule accepts, and a parser of a type a named function parses with the same checks, and never for a bare literal, prose, another party's value, a generated file, a test, or content that already imports the home", async () => {
-  const root = await warmed();
+test("write-time advice speaks only on four classes: a list with a named list's members, in its order where order is its; a pattern or chain that accepts what a named rule accepts; a structured scalar equal to a named constant; a parser written twice. Never for a list a member off, a bare word, a class string, a JSX attribute, a story, a fixture, a mock, a home a script runs, a generated file, a test, or content that already imports the home", async () => {
+  const root = await warmed({
+    "packages/other/package.json": JSON.stringify({ name: "zqother" }),
+    "package.json": JSON.stringify({ name: "zqroot", scripts: { check: "node scripts/check.ts" } }),
+    "scripts/check.ts": 'export const CHECK_PATH = "zq/checks/pocket.ts";\nconsole.log(CHECK_PATH);\n',
+    "mods/zq/answer.ts": 'export const ZQ_MOD_EVENTS = ["ZqModStart", "ZqModTool", "ZqModStop"];\nexport const isMod = (e: string): boolean => ZQ_MOD_EVENTS.includes(e);\n',
+    "src/k/ends.ts": 'export const ENDS = /\\.(zqalpha|zqbeta)$/;\n',
+    "src/k/facts.ts": 'export const DOCS_URL = "/zq/docs/data-sources";\nexport const ICON = "text-zq-gray-12";\nexport const ZQWORD = "zqrecordings";\nexport const ORDER = ["zqfirst", "zqsecond", "zqthird"];\nexport const sorted = (a: string, b: string): number => ORDER.indexOf(a) - ORDER.indexOf(b);\n',
+  });
   try {
     const say = async (file: string, content: string): Promise<string> => {
       rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
       return (await preToolUse(root, "Write", { file_path: join(root, file), content })).context;
     };
-    assert.match(await say("src/a/list.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit"];\n'), /this list is `STDIO` in src\/journal\/stores\.ts:3; it lacks "zqoverlapped"\. Reuse it: export it there as `STDIO` first, then import \{ STDIO \} from "\.\.\/journal\/stores\.ts"\./);
+    // 1. A list with a named list's members: told; one member off, never; an array in another order than an ordered list, never, though as a Set it is the same set.
+    assert.match(await say("src/a/list.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit", "zqoverlapped"];\n'), /this list is `STDIO` in src\/journal\/stores\.ts:3\. Reuse it: export it there as `STDIO` first, then import \{ STDIO \} from "\.\.\/journal\/stores\.ts"\./);
+    assert.equal(await say("src/a/short.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit"];\n'), "", "a list one member off is the reading's");
+    assert.equal(await say("src/a/order.ts", 'export const NAV = ["zqsecond", "zqfirst", "zqthird"];\n'), "", "an array in another order is another ordering");
+    assert.match(await say("src/a/set.ts", 'export const S = new Set(["zqsecond", "zqfirst", "zqthird"]);\n'), /this list is `ORDER` in src\/k\/facts\.ts:4/, "as a set, the order is not its");
+    // 2. A pattern or a chain that accepts what a named rule accepts; one that accepts more, never.
     assert.match(await say("src/a/rule.ts", 'export const isShard = (n: string): boolean => new RegExp(`^${n}\\\\.[0-9a-f]{8}\\\\.(zqjsonl|zqjsonseq)$`).test(n);\n'), /this pattern accepts what `SHARD_SUFFIX` in src\/journal\/stores\.ts:2 accepts/);
     const chain = await say("src/a/chain.ts", 'export const isLog = (n: string): boolean => n.endsWith(".zqjsonl") || n.endsWith(".zqjsonseq");\n');
     assert.match(chain, /`LINE_EXTENSION`/, "the chain's own constant is named");
     assert.doesNotMatch(chain, /SHARD_SUFFIX/, "a chain that accepts more than the rule is no copy of it");
+    assert.match(await say("src/a/ends.ts", 'export const isEnd = (n: string): boolean => n.endsWith(".zqalpha") || n.endsWith(".zqbeta");\n'), /accepts what `ENDS` in src\/k\/ends\.ts:1 accepts/);
+    assert.equal(await say("src/a/ends2.ts", 'export const isEnd = (n: string): boolean => n.endsWith(".zqalpha") || n.endsWith(".zqbeta") || n.endsWith(".zqgamma");\n'), "", "a chain that accepts more than a named rule is another rule");
+    // 3. A structured scalar: told; a bare word, a class string, a JSX attribute, a story, a fixture, a mock, a home a script runs: never.
+    assert.match(await say("src/a/url.ts", 'export const fetchDocs = (): string => "/zq/docs/data-sources";\n'), /"\/zq\/docs\/data-sources" is `DOCS_URL` in src\/k\/facts\.ts:1/);
+    for (const [file, content, why] of [
+      ["src/a/word.ts", 'export const KEY = "zqrecordings";\n', "a bare word"],
+      ["src/a/icon.tsx", 'export const Icon = (): unknown => <span className="text-zq-gray-12" />;\n', "a class string"],
+      ["src/a/cls.ts", 'export const cls = (on: boolean): string => clsx("text-zq-gray-12", on && "x");\n', "a class string built by clsx"],
+      ["src/a/icon2.tsx", 'export const Icon2 = (on: boolean): unknown => <span className={on ? "text-zq-gray-12" : "x"} />;\n', "a class string inside a className expression"],
+      ["src/a/link.tsx", 'export const Docs = (): unknown => <a href="/zq/docs/data-sources">docs</a>;\n', "a JSX attribute"],
+      ["src/a/Docs.stories.tsx", 'export const url = "/zq/docs/data-sources";\n', "a story"],
+      ["src/a/__fixtures__/docs.ts", 'export const url = "/zq/docs/data-sources";\n', "a fixture"],
+      ["src/a/__mocks__/docs.ts", 'export const url = "/zq/docs/data-sources";\n', "a mock"],
+      ["src/a/pocket.ts", 'export const guide = "zq/checks/pocket.ts";\n', "a home in a script a package script runs"],
+    ] as const) assert.equal(await say(file, content), "", why);
+    // 4. A parser written twice: told; one that checks fewer of the fields, never.
     assert.match(await say("src/a/parse.ts", 'import type { ZqTime } from "../lifecycle/times.ts";\nexport function readZq(text: string): ZqTime[] {\n  return text.split("\\n").flatMap((l) => { const t = JSON.parse(l) as Partial<ZqTime>; return typeof t.zqat === "string" && typeof t.zqevent === "string" && typeof t.zqms === "number" ? [t as ZqTime] : []; });\n}\n'), /parses ZqTime with the same zqat, zqevent, zqms checks as `parseZqTimes` in src\/lifecycle\/times\.ts:2\. Reuse it: export it there as `parseZqTimes` first, then import \{ parseZqTimes \}/);
-    assert.match(await say("src/journal/util.ts", `export const pad = (s: string): string => s.padStart(8);\n${COPY}`), /src\/journal\/stores\.ts imports src\/journal\/util\.ts, so importing back would make a cycle: move `LINE_EXTENSION` to a module both can import/, "a home whose file imports the copy's is never offered as an import");
+    assert.equal(await say("src/a/parse2.ts", 'import type { ZqTime } from "../lifecycle/times.ts";\nexport function readOne(text: string): ZqTime | undefined {\n  const t = JSON.parse(text) as Partial<ZqTime>;\n  return typeof t.zqat === "string" ? (t as ZqTime) : undefined;\n}\n'), "", "a parser checking fewer fields");
+    assert.match(await say("src/journal/util.ts", `export const pad = (s: string): string => s.padStart(8);\n${COPY}`), /Keep it here: src\/journal\/stores\.ts already imports src\/journal\/util\.ts, so name it here, export it, and have src\/journal\/stores\.ts import it in place of its own `LINE_EXTENSION`\./, "a home whose file imports the copy's stands on it: the fact stays with the copy, and the home imports it");
     for (const [file, content, why] of [
       ["src/a/bare.ts", 'export const x = (): string => "zq-no-named-home";\n', "a bare literal with no named home"],
       ["src/a/prose.ts", 'export const m = "the .zqjsonl shard went missing";\n', "prose that holds a word of a home"],
@@ -140,7 +169,23 @@ test("write-time advice speaks only for a named constant, a list within one memb
       ["src/a/client.gen.ts", COPY, "a generated file"],
       ["src/a/one.test.ts", COPY, "a test"],
       ["src/a/imports.ts", `import { LINE_EXTENSION } from "../journal/stores.ts";\n${COPY}`, "content that already imports the home"],
+      ["src/a/commented.ts", '// rotated shards end in ".zqjsonl"\n/* see ".zqjsonl" and ["zqpipe", "zqignore", "zqinherit"] */\nexport const n = 1;\n', "strings in comments"],
+      ["packages/other/src/copy.ts", COPY, "a file in another package of the repository"],
     ] as const) assert.equal(await say(file, content), "", why);
+
+    // A home in a mod, copied in the project's source: the core keeps the fact, and the mod's copy is held by a test.
+    assert.match(await say("src/a/events.ts", 'const E = ["ZqModStart", "ZqModTool", "ZqModStop"];\nexport const isE = (e: string): boolean => E.includes(e);\n'), /`ZQ_MOD_EVENTS` in mods\/zq\/answer\.ts:1\. Keep it in the core: name it in src\/a\/events\.ts, and hold mods\/zq\/answer\.ts's `ZQ_MOD_EVENTS` equal to it by a test/);
+
+    // A list equal to one named list is told that one, not also a list it is one member from.
+    const lists = await warmed({ "src/k/cols.ts": 'export const COLS = new Set(["zqid", "zqcreated", "zqupdated", "zqowner"]);\nexport const SELECTABLE = new Set(["zqid", "zqversion", "zqcreated", "zqupdated", "zqowner"]);\n' });
+    try {
+      rmSync(join(lists, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+      const told = (await preToolUse(lists, "Write", { file_path: join(lists, "src/web/app.ts"), content: 'const KEEP = new Set(["zqid", "zqversion", "zqcreated", "zqupdated", "zqowner"]);\nexport const keep = (c: string): boolean => KEEP.has(c);\n' })).context;
+      assert.match(told, /this list is `SELECTABLE` in src\/k\/cols\.ts:2\./);
+      assert.doesNotMatch(told, /`COLS`/, "the list one member from it is not told beside the equal one");
+    } finally {
+      rmSync(lists, { recursive: true, force: true });
+    }
 
     // A shell command's writes are looked up after it, by the same classes.
     rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
@@ -172,8 +217,8 @@ test("a home this session wrote is advised against later in the session: what a 
     assert.equal(await land(root, "src/journal/shards.ts", 'export const SHARD = /\\.[0-9a-f]{8}\\.(zqlogl|zqlogseq)$/;\nexport const EVENTS = ["ZqStart", "ZqPre", "ZqTool", "ZqStop"] as const;\nexport const NOTE = "a message, not a home";\n'), "", "the home itself is told nothing");
     const rule = await land(root, "src/lifecycle/status.ts", 'export const isShard = (s: string, n: string): boolean => new RegExp(`^${s}\\\\.[0-9a-f]{8}\\\\.(zqlogl|zqlogseq)$`).test(n);\n');
     assert.match(rule, /accepts what `SHARD` in src\/journal\/shards\.ts:1 accepts/, "a rule this session wrote is a home for its later copies");
-    const list = await land(root, "src/lifecycle/install.ts", 'const FLAT: ReadonlySet<string> = new Set(["ZqStart", "ZqPre", "ZqStop"]);\nexport const flat = (e: string): boolean => FLAT.has(e);\n');
-    assert.match(list, /this list is `EVENTS` in src\/journal\/shards\.ts:2; it lacks "ZqTool"/, "and so is a list");
+    const list = await land(root, "src/lifecycle/install.ts", 'const FLAT: ReadonlySet<string> = new Set(["ZqStart", "ZqPre", "ZqTool", "ZqStop"]);\nexport const flat = (e: string): boolean => FLAT.has(e);\n');
+    assert.match(list, /this list is `EVENTS` in src\/journal\/shards\.ts:2\./, "and so is a list");
     assert.equal(await land(root, "src/lifecycle/again.ts", 'export const isShard2 = (n: string): boolean => /\\.[0-9a-f]{8}\\.(zqlogl|zqlogseq)$/.test(n);\n'), "", "a family told once is declined by its next copy");
     assert.equal(await land(root, "src/lifecycle/note.ts", 'export const m = "a message, not a home";\n'), "", "prose defines no home");
 
@@ -182,6 +227,117 @@ test("a home this session wrote is advised against later in the session: what a 
     rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
     assert.equal(await land(root, "src/other/home.ts", 'export const OTHER = "zq-other-home-value";\n'), "");
     assert.equal(await land(root, "src/other/copy.ts", 'export const O = "zq-other-home-value";\n'), "", "cold: nothing folded, nothing said");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a copy in another program than its home is advised as a move, a copy in the same program as an import, and one whose programs are unknown as an import", async () => {
+  const root = await warmed({
+    "package.json": JSON.stringify({ name: "zqapp", main: "src/srv/worker.ts" }),
+    "vite.web.ts": "export default { root: 'src/web' };\n",
+    "src/web/index.html": '<script type="module" src="/main.ts"></script>\n',
+    "src/web/main.ts": 'import { app } from "./app.ts";\nexport const main = app;\n',
+    "src/web/app.ts": "export const app = (): number => 1;\n",
+    "src/shared/constants.ts": 'export const ZQ_UNIT = "zq-unit-of-kernel";\n',
+    "src/srv/worker.ts": 'import { keep } from "./data.ts";\nimport { other } from "./other.ts";\nimport { COLUMNS } from "./columns.ts";\nexport const worker = [keep, other, COLUMNS];\n',
+    "src/srv/other.ts": "export const other = (): number => 2;\n",
+    "src/srv/columns.ts": 'export const COLUMNS = new Set(["zqcolid", "zqcolname", "zqcolowner", "zqcolat"]);\n',
+    "src/srv/data.ts": 'import { ZQ_UNIT } from "../shared/constants.ts";\nexport const KEEP = new Set(["zqkid", "zqkversion", "zqkcreated", "zqkowner"]);\nexport const keep = (c: string): boolean => KEEP.has(c) && ZQ_UNIT !== c;\n',
+  });
+  try {
+    const say = async (file: string, content: string): Promise<string> => {
+      rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+      return (await preToolUse(root, "Write", { file_path: join(root, file), content })).context;
+    };
+    const copy = 'const KEPT = new Set(["zqkid", "zqkversion", "zqkcreated", "zqkowner"]);\nexport const kept = (c: string): boolean => KEPT.has(c);\n';
+    // The web build reaches app.ts and not data.ts, a module that is not facts alone: importing would bring the worker's module into the web bundle.
+    assert.match(await say("src/web/app.ts", copy), /this list is `KEEP` in src\/srv\/data\.ts:2\. Importing it from src\/srv\/data\.ts would bring into src\/web\/main\.ts's program, which reaches src\/web\/app\.ts, what it does not reach today \(src\/srv\/data\.ts\): move `KEEP` to src\/shared\/constants\.ts, a module of facts src\/srv\/data\.ts imports, and import it in both\./);
+    // The worker reaches both other.ts and data.ts: one program, so the import, however much it brings.
+    assert.match(await say("src/srv/other.ts", copy), /this list is `KEEP` in src\/srv\/data\.ts:2\. Reuse it: import \{ KEEP \} from "\.\/data\.ts"\./);
+    // A home in a module of facts alone brings nothing of the worker into the web bundle: an import.
+    assert.match(await say("src/web/app.ts", 'const C = new Set(["zqcolid", "zqcolname", "zqcolowner", "zqcolat"]);\nexport const has = (c: string): boolean => C.has(c);\n'), /this list is `COLUMNS` in src\/srv\/columns\.ts:1\. Reuse it: import \{ COLUMNS \} from "\.\.\/srv\/columns\.ts"\./);
+    // A new file belongs to its folder's programs: a new file beside app.ts is the web bundle's, so a move.
+    assert.match(await say("src/web/fresh.ts", copy), /would bring into src\/web\/main\.ts's program, which reaches src\/web, what it does not reach today \(src\/srv\/data\.ts\): move `KEEP`/);
+    // A new file in a folder no program reaches: unknown, so the import.
+    assert.match(await say("src/tools/fresh.ts", copy), /this list is `KEEP` in src\/srv\/data\.ts:2\. Reuse it: import \{ KEEP \} from "\.\.\/srv\/data\.ts"\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a fact stays where its home stands: a copy in a module of facts, or in a folder the home's file imports from, is told to keep it and have the home import it", async () => {
+  const root = await warmed({
+    "src/shared/core/constants.ts": 'export const ZQ_LIMIT = "zq-limit-of-palette";\n',
+    "src/entities/data.ts": 'import { ZQ_LIMIT } from "../shared/core/constants.ts";\nexport const AGG = new Set(["zqsum", "zqavg", "zqmin", "zqmax"]);\nexport const agg = (f: string): boolean => AGG.has(f) && ZQ_LIMIT !== f;\n',
+    "src/shared/core/palette.ts": "export const palette = (): number => 1;\n",
+    "src/feature/telemetry.ts": 'export const SUMMARY = ["ZqStart", "ZqTool", "ZqStop"];\nexport const summary = (e: string): boolean => SUMMARY.includes(e);\n',
+    "mods/zq/hooks.ts": 'export const MOD_EVENTS = ["ZqModA", "ZqModB", "ZqModC"];\nexport const isModEvent = (e: string): boolean => MOD_EVENTS.includes(e);\n',
+  });
+  try {
+    const say = async (file: string, content: string): Promise<string> => {
+      rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+      return (await preToolUse(root, "Write", { file_path: join(root, file), content })).context;
+    };
+    // The shared layer data.ts stands on copies its set: shared keeps it, and the entity imports it.
+    assert.match(await say("src/shared/core/palette.ts", 'export const AGGS = new Set(["zqsum", "zqavg", "zqmin", "zqmax"]);\nexport const palette = (f: string): boolean => AGGS.has(f);\n'), /this list is `AGG` in src\/entities\/data\.ts:2\. Keep it here: src\/entities\/data\.ts already imports from src\/shared\/core, so name it here, export it, and have src\/entities\/data\.ts import it in place of its own `AGG`\./);
+    // A module of facts copying a feature's list keeps it; the feature imports it.
+    assert.match(await say("src/feature/events.ts", 'export const EVENTS = ["ZqStart", "ZqTool", "ZqStop"];\nexport const TOOLS = new Set(["ZqTool"]);\nexport type ZqEvent = string;\n'), /this list is `SUMMARY` in src\/feature\/telemetry\.ts:1\. Keep it here: src\/feature\/events\.ts is a module of facts, so name it here, export it, and have src\/feature\/telemetry\.ts import it in place of its own `SUMMARY`\./);
+    // The core never imports from a mod: it keeps the fact, and the mod's copy is held by a test.
+    assert.match(await say("src/feature/mod-events.ts", 'const M = ["ZqModA", "ZqModB", "ZqModC"];\nexport const isM = (e: string): boolean => M.includes(e);\n'), /`MOD_EVENTS` in mods\/zq\/hooks\.ts:1\. Keep it in the core: name it in src\/feature\/mod-events\.ts, and hold mods\/zq\/hooks\.ts's `MOD_EVENTS` equal to it by a test/);
+    // A mod copying the core's list, however much its file is facts, never has the core import from it: the copy is held by a test.
+    const mod = await say("mods/zq/events.ts", 'export const EVENTS = ["ZqStart", "ZqTool", "ZqStop"];\nexport const MORE = new Set(["ZqOther"]);\n');
+    assert.match(mod, /if mods\/zq\/events\.ts cannot import from src\/feature\/telemetry\.ts, hold the copy equal by a test/);
+    assert.doesNotMatch(mod, /Keep it here/);
+    // A file that is neither tells the home's import, as ever.
+    assert.match(await say("src/feature/report.ts", 'const S = ["ZqStart", "ZqTool", "ZqStop"];\nexport const report = (e: string): boolean => S.includes(e);\n'), /Reuse it: import \{ SUMMARY \} from "\.\/telemetry\.ts"\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the same value in another role is silent: an enum member, a CSS custom property, a list member against a scalar constant, a build tool's config, and a bare word", async () => {
+  const root = await warmed({
+    "src/k/names.ts": 'export const RECORDINGS = "recordings";\nexport const MODEL = "zq-model-default-7";\nexport const GRAY = "var(--zq-gray-6)";\nexport const BATCH = "zq-batch-key";\n',
+  });
+  try {
+    const say = async (file: string, content: string): Promise<string> => {
+      rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+      return (await preToolUse(root, "Write", { file_path: join(root, file), content })).context;
+    };
+    for (const [file, content, why] of [
+      ["src/a/flags.ts", 'export enum Flag {\n  Batch = "zq-batch-key",\n  Other = "zq-other",\n}\n', "an enum member's initializer"],
+      ["src/a/bar.tsx", 'export const style = { fill: "var(--zq-gray-6)" };\n', "a CSS custom property"],
+      ["src/a/models.ts", 'export const MODELS = ["zq-model-default-7", "zq-model-other-8"];\n', "a list member against a scalar constant"],
+      ["src/a/models2.ts", 'export const MORE = [\n  "zq-model-other-9",\n  "zq-model-default-7",\n];\n', "a member of a list written over lines"],
+      ["src/a/aliases.ts", 'export const ALIASES: Record<string, string> = {\n  "zq-model-default-7": "default",\n};\n', "an object literal's key"],
+      ["vite.config.ts", 'export default { name: "zq-batch-key" };\n', "a build tool's config"],
+      ["src/a/flags2.ts", 'export const isRec = (k: string): boolean => k === "recordings";\n', "a short word the copy does not bind"],
+    ] as const) assert.equal(await say(file, content), "", why);
+    assert.equal(await say("src/a/key.ts", 'export const KEY = "recordings";\n'), "", "a bare word is the reading's, even bound to a constant of its own");
+    assert.match(await say("src/a/batch.ts", 'export const send = (b: string): string => b + "zq-batch-key";\n'), /"zq-batch-key" is `BATCH`/, "a value in an ordinary role is told");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("one home per written value: a rule two homes accept names the one the project imports most, and says once that the other is itself a copy of it", async () => {
+  const root = await warmed({
+    "src/h/events.ts": 'export const TOOLHOOKS: ReadonlySet<string> = new Set(["ZqPreTool", "ZqPostTool"]);\n',
+    "src/h/status.ts": 'export const STATUSHOOKS: ReadonlySet<string> = new Set(["ZqPreTool", "ZqPostTool"]);\n',
+    "src/h/a.ts": 'import { TOOLHOOKS } from "./events.ts";\nexport const a = TOOLHOOKS;\n',
+    "src/h/b.ts": 'import { TOOLHOOKS } from "./events.ts";\nexport const b = TOOLHOOKS;\n',
+  });
+  try {
+    rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+    const told = (await preToolUse(root, "Write", { file_path: join(root, "src/h/agent.ts"), content: 'export const isTool = (e: string): boolean => e === "ZqPreTool" || e === "ZqPostTool";\n' })).context;
+    const lines = told.split("\n").filter((l) => l.startsWith("Restatement:"));
+    assert.equal(lines.length, 1, told);
+    assert.match(lines[0]!, /accepts what `TOOLHOOKS` in src\/h\/events\.ts:1 accepts \(`STATUSHOOKS` in src\/h\/status\.ts is itself a copy of it\)/);
+    // A write that binds one home's name again is that home's move or second definition, said at the stop: the other home is told now.
+    rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+    const again = (await preToolUse(root, "Write", { file_path: join(root, "src/h/agent2.ts"), content: 'export const TOOLHOOKS = 1;\nexport const isTool = (e: string): boolean => e === "ZqPreTool" || e === "ZqPostTool";\n' })).context;
+    assert.match(again, /accepts what `STATUSHOOKS` in src\/h\/status\.ts:1 accepts \(`TOOLHOOKS` in src\/h\/events\.ts is itself a copy of it\)/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

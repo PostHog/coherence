@@ -31,6 +31,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileStemOf } from "../../journal/session-token.ts";
+import { BUILD_CONFIG } from "./model.ts";
 import { predicateOf, relate, type ChainLeaf, type PredicateSite } from "./predicates.ts";
 
 export const ADVICE_DIR = join(".coherence", "mirrors");
@@ -56,13 +57,26 @@ export interface AdviceIndex {
   testFolders: string[];
   quiet: string[];
   constants: (Home & { value: string; copies: string[] })[];
-  lists: (Home & { members: string[]; copies: string[] })[];
+  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. */
+  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean })[];
   rules: (Home & { site: PredicateSite; atoms: string[]; copies: string[] })[];
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
   /** A test that already holds a copy equal across a boundary: the precedent a file that cannot import is pointed to. */
   precedent?: string;
   /** For each home's file, the project files it imports, directly or not: a file among them importing the home back would make a cycle. */
   reaches?: Record<string, string[]>;
+  /** Each project file's own imports of project files, types left out: what importing a home brings into the file that imports it. */
+  importsOf?: Record<string, string[]>;
+  /** The files a package's bin or scripts run directly: a script that runs when imported, so never a home to import from. */
+  runs?: string[];
+  /** The project's programs, each by the files it starts from: a package's mains, bins, exports and scripts; a build config's entries; a worker's main. */
+  programs?: string[][];
+  /** The modules that are mostly facts by their text (constants and types, no class, a function at most): where a fact copied from a module of code belongs. */
+  factLike?: string[];
+  /** The modules that hold facts and nothing else (imports, types, constants bound to literals): where a moved fact belongs. */
+  factModules?: string[];
+  /** The folders holding a package.json of their own below the root: a home in another package is not one this file can import by a relative path. */
+  packageDirs?: string[];
 }
 
 function indexPath(root: string): string {
@@ -272,7 +286,9 @@ export function quietFile(loaded: Loaded, file: string, text: string): boolean {
   if (!CODE.test(file) || file.endsWith(".d.ts")) return true;
   const parts = file.split("/");
   if (TEST_NAME.test(parts[parts.length - 1] ?? "") || /fixture/.test(file) || parts.some((p) => loaded.index.testFolders.includes(p))) return true;
-  if (GENERATED_NAME.test(file) || MIGRATION.test(file)) return true;
+  // Stories, fixtures and mocks hold made-up data the way tests do.
+  if (/\.(?:stories|mocks?)\.[^/.]+$/.test(file) || parts.some((p) => p === "__fixtures__" || p === "__mocks__" || p === "mocks" || p === "mock")) return true;
+  if (GENERATED_NAME.test(file) || MIGRATION.test(file) || BUILD_CONFIG.test(file)) return true;
   if (GENERATED_HEAD.test(text.split("\n", 12).filter((l) => /^\s*(?:\/\/|\/\*|\*)/.test(l)).join("\n"))) return true;
   return loaded.quiet.some((q) => q.test(file));
 }
@@ -285,12 +301,123 @@ function importLine(loaded: Loaded, from: string, home: Home): string {
   return `import { ${home.name} } from "${rel}"`;
 }
 
-/** The steps to reuse a home: export it there first when it is private, then import it; across a part of the project that cannot import it, hold the copy by a test as the precedent does. */
-function reuse(loaded: Loaded, from: string, home: Home): string {
-  // The home's file already imports this one: importing back would make a cycle, so the value belongs in a module both can import.
-  if (loaded.index.reaches?.[home.file]?.includes(from) === true) return `${home.file} imports ${from}, so importing back would make a cycle: move \`${home.name}\` to a module both can import, and import it in both.`;
+/** Every file a start reaches through the project's own imports. */
+function closureOf(edges: Record<string, string[]>, start: readonly string[]): Set<string> {
+  const seen = new Set<string>();
+  const stack = [...start];
+  while (stack.length > 0 && seen.size < 20_000) {
+    const next = stack.pop()!;
+    if (seen.has(next)) continue;
+    seen.add(next);
+    stack.push(...(edges[next] ?? []));
+  }
+  return seen;
+}
+
+/**
+ * The fact belongs where the copy is: the writing file is a module of facts
+ * and nothing else, or the home's file already imports it, or imports from
+ * its folder (a layer the home stands on, in a folder of its own). Then the
+ * home should import the fact, never the reverse.
+ */
+function reversed(loaded: Loaded, from: string, home: Home, whole: string): string | undefined {
+  const edges = loaded.index.importsOf ?? {};
+  const homeImports = edges[home.file] ?? [];
+  const here = posix.dirname(from);
+  // A module of facts copying a module of code keeps the fact; between two modules of facts, the home keeps it.
+  const factLike = new Set([...(loaded.index.factLike ?? []), ...(loaded.index.factModules ?? [])]);
+  const facts = (factLike.has(from) || mostlyFacts(whole)) && !factLike.has(home.file);
+  const imported = homeImports.includes(from);
+  // A layer: the home's file imports from the writing file's folder, and nothing in that folder imports from the home's.
+  const there = posix.dirname(home.file);
+  // (A file the advice leaves quiet, a seed or a script the config names, says nothing of the folder's layer.)
+  const layer = here !== there && homeImports.some((m) => posix.dirname(m) === here) && !Object.entries(edges).some(([f, to]) => posix.dirname(f) === here && !loaded.quiet.some((q) => q.test(f)) && to.some((m) => posix.dirname(m) === there));
+  if (!facts && !imported && !layer) return undefined;
+  const why = facts ? `${from} is a module of facts` : imported ? `${home.file} already imports ${from}` : `${home.file} already imports from ${here}`;
+  return `Keep it here: ${why}, so name it here, export it, and have ${home.file} import it in place of its own \`${home.name}\`.`;
+}
+
+/**
+ * Importing the home would bring into a program that reaches the writing
+ * file something that program does not reach today, beyond modules of facts
+ * and nothing else: a web bundle taking a worker's module, a shared layer
+ * taking an entity's. Then the advice is a move, to a module of facts both
+ * files already import, else one the home imports, else a new leaf module
+ * beside the home. Within what the programs already reach, or when none
+ * reaches the writing file, it is an import.
+ */
+function joinsPrograms(loaded: Loaded, from: string, home: Home): string | undefined {
+  const edges = loaded.index.importsOf;
+  const starts = loaded.index.programs ?? [];
+  if (edges === undefined || starts.length === 0) return undefined;
+  const factModules = new Set(loaded.index.factModules ?? []);
+  // What the import brings: the home's file and all it imports, the modules of facts and the leaves (modules importing nothing of the project) aside.
+  const factLike = new Set(loaded.index.factLike ?? []);
+  const brought = [...closureOf(edges, [home.file])].filter((m) => !factModules.has(m) && !factLike.has(m) && (edges[m] ?? []).length > 0);
+  if (brought.length === 0) return undefined;
+  // A file no program reaches yet, a new one, belongs to the programs that reach its folder's other files.
+  const here = posix.dirname(from);
+  const known = Object.keys(edges).includes(from) || Object.values(edges).some((to) => to.includes(from));
+  const reaches = (reach: Set<string>): boolean => reach.has(from) || (!known && [...reach].some((f) => posix.dirname(f) === here));
+  const joined = starts.map((files) => ({ e: files[0]!, reach: closureOf(edges, files) })).filter((p) => reaches(p.reach) && brought.some((m) => !p.reach.has(m)));
+  if (joined.length === 0) return undefined;
+  const mine = new Set(edges[from] ?? []);
+  const homeImports = edges[home.file] ?? [];
+  const target = homeImports.find((m) => mine.has(m) && factModules.has(m)) ?? homeImports.filter((m) => factModules.has(m)).sort((x, y) => x.localeCompare(y))[0];
+  const where = target === undefined ? `a new module beside ${home.file} that imports nothing` : `${target}, a module of facts ${mine.has(target) ? "both files already import" : `${home.file} imports`}`;
+  const program = joined[0]!.e;
+  const missing = brought.filter((m) => !joined[0]!.reach.has(m)).sort().slice(0, 2).join(", ");
+  return `Importing it from ${home.file} would bring into ${program}'s program, which reaches ${known ? from : `${here}`}, what it does not reach today (${missing}): move \`${home.name}\` to ${where}, and import it in both.`;
+}
+
+/**
+ * Whether a module's text is mostly facts: of its top-level declarations,
+ * two or more are constants bound to literals (or types), with no class and
+ * one function at most, a type guard beside its list, say.
+ */
+export function mostlyFacts(text: string): boolean {
+  if (factsOf.text === text) return factsOf.value;
+  const value = factsIn(text);
+  factsOf.text = text;
+  factsOf.value = value;
+  return value;
+}
+
+/** The last text mostlyFacts read, and its answer: one write asks it once per message. */
+const factsOf = { text: "\u0000", value: false };
+
+function factsIn(text: string): boolean {
+  let facts = 0;
+  let code = 0;
+  for (const line of text.split("\n")) {
+    const decl = line.replace(/^export\s+(?:default\s+)?/, "");
+    if (/^(?:type|interface|enum)\s/.test(decl)) facts++;
+    else if (/^(?:async\s+)?(?:function|class)\b/.test(decl)) code++;
+    else if (/^(?:const|let|var)\s+[\w$]+\s*(?::[^=]+)?=\s*/.test(decl)) {
+      const value = decl.replace(/^(?:const|let|var)\s+[\w$]+\s*(?::[^=]+)?=\s*/, "");
+      if (/^(?:["'`\[{\/\d-]|new (?:Set|Map)\b|true\b|false\b|Object\.freeze\()/.test(value) && !/=>/.test(value)) facts++;
+      else code++;
+    }
+  }
+  return facts >= 2 && code <= 1 && !/^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b/m.test(text);
+}
+
+/** A plugin, a bench or a mod is built and loaded on its own: across one, either way, a copy is held by a test rather than imported. */
+const APART = new Set(["plugins", "bench", "mods"]);
+
+/** The steps to reuse a home, in order: keep it where the copy is when the home stands on the copy; core holds what a mod copies; a cycle or a joined program is a move; else export it there first when it is private, then import it, and across a part of the project that cannot import it, hold the copy by a test. */
+function reuse(loaded: Loaded, from: string, home: Home, whole = ""): string {
   const top = (f: string): string => f.split("/")[0] ?? "";
-  const across = top(from) !== top(home.file) && (top(from) === "plugins" || top(from) === "bench" || top(from) === "mods" || top(home.file) === "plugins");
+  // Core never imports from a mod, a bench or a plugin: core holds the fact, and the other copy is held equal by a test.
+  if (APART.has(top(home.file)) && !APART.has(top(from))) return `Keep it in the core: name it in ${from}, and hold ${home.file}'s \`${home.name}\` equal to it by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
+  // A mod, a bench or a plugin copying the core's fact never asks the core to import from it: its copy is held by a test.
+  const back = APART.has(top(from)) && top(from) !== top(home.file) ? undefined : reversed(loaded, from, home, whole);
+  if (back !== undefined) return back;
+  // The home's file reaches this one: importing back would make a cycle, so the value belongs in a module both can import.
+  if (loaded.index.reaches?.[home.file]?.includes(from) === true) return `${home.file} imports ${from}, so importing back would make a cycle: move \`${home.name}\` to a module both can import, and import it in both.`;
+  const move = joinsPrograms(loaded, from, home);
+  if (move !== undefined) return move;
+  const across = top(from) !== top(home.file) && (APART.has(top(from)) || APART.has(top(home.file)));
   const steps = `${home.exported ? "" : `export it there as \`${home.name}\` first, then `}${importLine(loaded, from, home)}`;
   if (!across) return `Reuse it: ${steps}.`;
   return `Reuse it: ${steps}; if ${from} cannot import from ${home.file}, hold the copy equal by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
@@ -313,55 +440,64 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     imported ??= new Set([text, existing].flatMap((t) => [...t.matchAll(/\bimport\b([^;]*?)\bfrom\b/g)].flatMap((m) => (m[1]!.match(/[\w$]+/g) ?? []) as string[])));
     return imported.has(name);
   };
-  const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name);
+  // A home in another package of the repository is another package's fact: a relative import across packages is no import at all.
+  const dirs = loaded.index.packageDirs ?? [];
+  const packageOf = (f: string): string => dirs.filter((d) => f.startsWith(`${d}/`)).sort((x, y) => y.length - x.length)[0] ?? "";
+  const mine = packageOf(file);
+  // A script a package's bin or scripts run does its work when imported: never a home to import from.
+  const runs = new Set(loaded.index.runs ?? []);
+  const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name) || packageOf(home.file) !== mine || runs.has(home.file);
+  // Strings in comments are prose about the code, never a copy in it.
+  const code = withoutComments(text);
   let bound: Set<string> | undefined;
   const add = (cls: AdviceClass, home: Home & { copies: string[] }, body: string): void => {
     const family = `${cls}:${home.file}:${home.name}`;
     if (out.has(family)) return;
     bound ??= definedNames(text);
-    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, text: `${body} ${reuse(loaded, file, home)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
+    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
   };
 
-  // Named constants: a quoted string the index names, written again.
-  for (const m of text.matchAll(QUOTED)) {
+  // Named constants: a quoted string the index names, written again in the role a constant holds.
+  for (const m of code.matchAll(QUOTED)) {
     const c = loaded.byValue.get(m[2]!);
-    if (c !== undefined && !skip(c)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`);
+    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`);
   }
 
-  // Named lists used as sets: a list of three or more strings within one member of one.
-  for (const m of text.matchAll(LIST)) {
+  // Named lists: a list of three or more strings with exactly a named list's members; where order is the list's (an array, and the copy no Set), in its order too.
+  // A list one member off, adding or lacking, is the reading's to weigh, never a write's.
+  for (const m of code.matchAll(LIST)) {
     const members = [...m[1]!.matchAll(QUOTED)].map((q) => q[2]!);
     if (new Set(members).size < 3) continue;
+    const asSet = /new\s+Set\s*(?:<[^>]*>)?\(\s*$/.test(code.slice(Math.max(0, (m.index ?? 0) - 40), m.index));
     const seen = new Set<AdviceIndex["lists"][number]>();
     for (const member of members) for (const l of loaded.byMember.get(member) ?? []) seen.add(l);
-    for (const l of seen) {
-      if (skip(l)) continue;
-      const mine = new Set(members);
-      const theirs = new Set(l.members);
-      const onlyMine = [...mine].filter((x) => !theirs.has(x));
-      const onlyTheirs = [...theirs].filter((x) => !mine.has(x));
-      if (onlyMine.length + onlyTheirs.length > 1) continue;
-      const odd = onlyMine.length === 1 ? `; it adds ${JSON.stringify(onlyMine[0])}, which ${l.name} lacks` : onlyTheirs.length === 1 ? `; it lacks ${JSON.stringify(onlyTheirs[0])}` : "";
-      add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${odd}.`);
-    }
+    const mine = new Set(members);
+    const equal = [...seen].filter((l) => !skip(l) && l.members.length === mine.size && l.members.every((x) => mine.has(x)) && (l.ordered !== true || asSet || l.members.join("\u0000") === [...mine].join("\u0000")));
+    if (equal.length === 0) continue;
+    // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
+    const { home: l, also } = oneHome(loaded, equal, (bound ??= definedNames(text)));
+    add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`);
   }
 
   // Named rules: a regular expression or a chain of string tests that accepts what one accepts.
   const incoming: PredicateSite[] = [];
   for (const m of text.matchAll(REGEX_LITERAL)) incoming.push({ file, line: 0, form: "regex", text: m[1]!, flags: m[2]! });
   for (const m of text.matchAll(/new RegExp\(\s*`((?:\\.|[^`\\])*)`/g)) incoming.push({ file, line: 0, form: "regex", text: m[1]!.replace(/\$\{[^}]*\}/g, ".*").replace(/\\\\/g, "\\"), flags: "" });
-  for (const chain of chainsIn(text)) incoming.push({ file, line: 0, form: "chain", text: "", chain });
+  for (const chain of chainsIn(code)) incoming.push({ file, line: 0, form: "chain", text: "", chain });
   for (const site of incoming) {
     const pred = predicateOf(site);
     if (pred === undefined || pred.atoms.length === 0) continue;
     const homes = new Set<AdviceIndex["rules"][number]>();
     for (const a of pred.atoms) for (const r of loaded.byAtom.get(a) ?? []) homes.add(r);
-    for (const r of homes) {
-      if (skip(r) || !r.atoms.every((a) => pred.atoms.includes(a))) continue;
+    const matched = [...homes].filter((r) => {
+      if (skip(r) || !r.atoms.every((a) => pred.atoms.includes(a))) return false;
       const home = predicateOf(r.site);
-      if (home === undefined || relate(home, pred) !== "equal") continue;
-      add("rule", r, `Restatement: this ${site.form === "chain" ? "chain of string tests" : "pattern"} accepts what \`${r.name}\` in ${r.file}:${r.line} accepts.`);
-    }
+      return home !== undefined && relate(home, pred) === "equal";
+    });
+    if (matched.length === 0) continue;
+    // One home for one written rule; any other home it matches is itself a copy, said once.
+    const { home: r, also } = oneHome(loaded, matched, (bound ??= definedNames(text)));
+    add("rule", r, `Restatement: this ${site.form === "chain" ? "chain of string tests" : "pattern"} accepts what \`${r.name}\` in ${r.file}:${r.line} accepts${also}.`);
   }
 
   // Parsers: a JSON.parse cast to a type a named function already parses, checking the same fields.
@@ -375,6 +511,110 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     }
   }
   return [...out.values()];
+}
+
+/** A text with its comments blanked, line for line: a scan that tracks strings and templates, so a // inside a string is kept. */
+export function withoutComments(text: string): string {
+  let out = "";
+  let quote: string | undefined;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote !== undefined) {
+      out += c;
+      if (c === "\\" && i + 1 < text.length) out += text[++i]!;
+      else if (c === quote || (c === "\n" && quote !== "`")) quote = undefined;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      out += c;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      const body = text.slice(i, end < 0 ? text.length : end + 2);
+      out += body.replace(/[^\n]/g, " ");
+      i += body.length - 1;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+/**
+ * Whether a quoted value plays the role its named constant holds. Not an
+ * enum member's initializer (the enum is its own name for it), not a CSS
+ * custom property (the stylesheet owns var(--…)), not a member of a list
+ * (a list holding the value is not the value), not an object literal's key
+ * (a table mapping the value to something else). A short single word, like
+ * "recordings" or "unknown", is the same fact only where the copy binds it
+ * to a constant of its own: anywhere else it is a word two facts share.
+ */
+export function sameRole(text: string, at: number, length: number, value: string): boolean {
+  if (/^var\(--/.test(value)) return false;
+  const start = text.lastIndexOf("\n", at - 1) + 1;
+  const end = text.indexOf("\n", at + length);
+  const before = text.slice(start, at);
+  const after = text.slice(at + length, end < 0 ? text.length : end);
+  if (/^\s*[A-Za-z_$][\w$]*\s*=\s*$/.test(before) && text.lastIndexOf("enum ", at) >= 0) return false;
+  // Inside a list: more brackets open than closed since the statement began (the last line that starts at the margin), the value followed by a comma or the close.
+  let statement = at;
+  while (statement > 0) {
+    const nl = text.lastIndexOf("\n", statement - 1);
+    if (nl < 0 || /\S/.test(text[nl + 1] ?? "")) {
+      statement = nl + 1;
+      break;
+    }
+    statement = nl;
+  }
+  const lead = text.slice(statement, at);
+  const open = (lead.match(/\[/g) ?? []).length - (lead.match(/\]/g) ?? []).length;
+  if (open > 0 && /^\s*[,\]]/.test(after)) return false;
+  // A key of an object literal maps the value to something: a table's row, not the constant.
+  if (/^\s*:/.test(after)) return false;
+  // Never in a class string or a JSX attribute: markup's tokens, not facts.
+  if (/\bclass(?:Name)?\b|\b(?:clsx|cn|cva|twMerge|classnames|tw)\s*[(`]/.test(lead)) return false;
+  if (/<[A-Za-z][\w.]*\s[^<>]*$/.test(lead) && /\s[A-Za-z_:][\w:.-]*\s*=\s*\{?\s*$/.test(before)) return false;
+  return true;
+}
+
+/**
+ * Whether a value is structured enough to be one fact wherever it is
+ * written: a URL, a host, a path, a file name with its extension, a hex
+ * colour, or an identifier joined by punctuation (claude-sonnet-4-6,
+ * rrweb/console@1). A word, a snake_case key or an UPPER_CASE name is a word
+ * two facts can share, and is left to the reading.
+ */
+export function structured(value: string): boolean {
+  if (/\s/.test(value)) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return true;
+  if (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) return true;
+  if (/\//.test(value) && /[A-Za-z]/.test(value)) return true;
+  if (/^(?:[\w-]+)?\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(value) || /^[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(value)) return true;
+  if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(value) && /[a-z]/i.test(value)) return true;
+  return /[A-Za-z]/.test(value) && /[-.:@]/.test(value);
+}
+
+/** Of several homes for one written value, the one the project's files import most, else the one named first (by file, then line); the rest named once as copies of it. */
+function oneHome<H extends Home>(loaded: Loaded, homes: readonly H[], bound: ReadonlySet<string> = new Set()): { home: H; also: string } {
+  const edges = loaded.index.importsOf ?? {};
+  const counted = new Map<string, number>();
+  const importers = (h: Home): number => {
+    let n = counted.get(h.file);
+    if (n === undefined) counted.set(h.file, (n = Object.values(edges).filter((to) => to.includes(h.file)).length));
+    return n;
+  };
+  // A home whose name the write binds again is the one it moves or defines twice, said at the stop: another home, when there is one, is told now.
+  const again = (h: Home): number => Number(bound.has(h.name));
+  const [home, ...rest] = [...homes].sort((x, y) => again(x) - again(y) || importers(y) - importers(x) || x.file.localeCompare(y.file) || x.line - y.line);
+  const also = rest.length === 0 ? "" : ` (${rest.slice(0, 2).map((h) => `\`${h.name}\` in ${h.file}`).join(" and ")} ${rest.length === 1 ? "is itself a copy" : "are themselves copies"} of it)`;
+  return { home: home!, also };
 }
 
 /** The chains of two or more string tests over one receiver joined by one operator, as written. */

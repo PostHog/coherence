@@ -206,3 +206,6 @@ export interface Restatement {
   /** The other forms of the same family (a list, its rule, its subset), listed under the strongest and counted once. */
   forms?: Pick<Restatement, "kind" | "value" | "sites">[];
 }
+
+/** A build tool's own config: its strings are the tool's settings, ranked last by the reading and never advised at a write. */
+export const BUILD_CONFIG = /(?:^|\/)(?:rollup|rolldown|jest|webpack|vite|vitest|tsup|babel|esbuild|eslint|prettier|postcss|tailwind|next|nuxt|svelte|astro|playwright|karma|metro|rspack|turbo|electron\.vite)\.config\.[^/.]+$|(?:^|\/)vite\.[\w-]+\.[cm]?[jt]s$/;
