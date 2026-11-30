@@ -96,9 +96,9 @@ export async function replayer(options: ReplayOptions) {
       mkdirSync(dirname(kept), { recursive: true });
       copyFileSync(cached, kept);
     } else if (options.indexCache !== undefined) {
-      // The index alone: it reads no history, so the reading that keeps it skips the history (the same index, in a third of the time on a large repository).
+      // The index alone: skips the 5,000-commit mirror-history diff, while still mining bounded migration arrows so cached indexes match --refresh.
       const mirrors = resolve(dirname(cli), "readings/mirrors/mirrors.ts");
-      const script = `const { readMirrors } = await import(${JSON.stringify(mirrors)}); const { recordAdviceIndex } = await import(${JSON.stringify(resolve(dirname(cli), "readings/mirrors/advice.ts"))}); const r = await readMirrors(process.argv[1], { history: false }); if (r.advice !== undefined) recordAdviceIndex(process.argv[1], r.advice);`;
+      const script = `const { readMirrors } = await import(${JSON.stringify(mirrors)}); const { recordAdviceIndex } = await import(${JSON.stringify(resolve(dirname(cli), "readings/mirrors/advice.ts"))}); const r = await readMirrors(process.argv[1], { history: false, migrations: true }); if (r.advice !== undefined) recordAdviceIndex(process.argv[1], r.advice);`;
       spawnSync("node", ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script, dir], { cwd: dir, env, encoding: "utf8", timeout: 600_000 });
       if (existsSync(kept)) {
         mkdirSync(options.indexCache, { recursive: true });

@@ -60,6 +60,10 @@ const MIN_RARE_BITS = 3.2;
 const MIN_SERIAL_RARE_BITS = 4.0;
 const MIN_FILES = 3;
 const MAX_FN_PRIMS = 12;
+/** Cap merged motif breadth and require tight Jaccard + seed cohesion so large repos never snowball into generic "does file I/O" buckets. */
+const MAX_MOTIF_PRIMS = 6;
+const MERGE_MIN_JACCARD = 0.6;
+const MERGE_MIN_SEED_OVERLAP = 0.6;
 
 export interface FunctionEffects {
   file: string;
@@ -243,6 +247,8 @@ export function effectMotifsOf(
   interface RawCluster {
     prims: Set<string>;
     files: Set<string>;
+    /** Immutable file set of the founding pair: prevents transitive chaining from drifting into unrelated files. */
+    seedFiles: ReadonlySet<string>;
     sitesByFile: Map<string, Map<string, EffectSite>>;
     score: number;
   }
@@ -261,25 +267,31 @@ export function effectMotifsOf(
     const fileSet = new Set(item.byFile.keys());
     let merged = false;
     for (const cl of clusters) {
+      const rareOverlap = item.prims.some((p) => cl.prims.has(p) && bitsOf(p) >= MIN_RARE_BITS && !isSerialPrim(p) && p !== "react::useEffect");
+      if (!rareOverlap) continue;
+      let addedPrims = 0;
+      for (const p of item.prims) if (!cl.prims.has(p)) addedPrims++;
+      if (cl.prims.size + addedPrims > MAX_MOTIF_PRIMS) continue;
       let inter = 0;
       for (const f of fileSet) if (cl.files.has(f)) inter++;
-      const minSz = Math.min(fileSet.size, cl.files.size);
-      const rareOverlap = item.prims.some((p) => cl.prims.has(p) && bitsOf(p) >= MIN_RARE_BITS && !isSerialPrim(p) && p !== "react::useEffect");
-      if (rareOverlap && inter / minSz >= 0.7) {
-        for (const p of item.prims) cl.prims.add(p);
-        for (const f of fileSet) cl.files.add(f);
-        for (const [f, sites] of item.byFile) {
-          let map = cl.sitesByFile.get(f);
-          if (map === undefined) {
-            map = new Map();
-            cl.sitesByFile.set(f, map);
-          }
-          for (const s of sites) map.set(`${s.fn}:${s.line}`, s);
+      const union = fileSet.size + cl.files.size - inter;
+      if (union === 0 || inter / union < MERGE_MIN_JACCARD) continue;
+      let seedInter = 0;
+      for (const f of fileSet) if (cl.seedFiles.has(f)) seedInter++;
+      if (seedInter / cl.seedFiles.size < MERGE_MIN_SEED_OVERLAP) continue;
+      for (const p of item.prims) cl.prims.add(p);
+      for (const f of fileSet) cl.files.add(f);
+      for (const [f, sites] of item.byFile) {
+        let map = cl.sitesByFile.get(f);
+        if (map === undefined) {
+          map = new Map();
+          cl.sitesByFile.set(f, map);
         }
-        cl.score = Math.max(cl.score, item.score);
-        merged = true;
-        break;
+        for (const s of sites) map.set(`${s.fn}:${s.line}`, s);
       }
+      cl.score = Math.max(cl.score, item.score);
+      merged = true;
+      break;
     }
     if (!merged) {
       const sitesByFile = new Map<string, Map<string, EffectSite>>();
@@ -288,7 +300,7 @@ export function effectMotifsOf(
         for (const s of sites) map.set(`${s.fn}:${s.line}`, s);
         sitesByFile.set(f, map);
       }
-      clusters.push({ prims: new Set(item.prims), files: fileSet, sitesByFile, score: item.score });
+      clusters.push({ prims: new Set(item.prims), files: fileSet, seedFiles: new Set(fileSet), sitesByFile, score: item.score });
     }
   }
 

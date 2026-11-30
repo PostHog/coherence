@@ -74,10 +74,10 @@ export function extractTsImports(fromFile: string, text: string): Set<string> {
   return out;
 }
 
-/** Whether TS/JS text contains at least one relative (project-internal) import. */
+/** Whether TS/JS text contains at least one relative or path-alias project import. */
 export function hasRelativeTsImport(text: string): boolean {
   const clean = text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
-  return /\bfrom\s+["']\.\.?\//.test(clean);
+  return /\bfrom\s+["'](?:\.\.?\/|~\/|@\/|#)/.test(clean);
 }
 
 const PY_FROM_OPEN = /^\s*from\s+([A-Za-z_][\w.]*)\s+import\s*\((.*)$/;
@@ -206,17 +206,13 @@ export function formatMigrationImport(
   if (arrow.language === "py") {
     return sym === "*" || sym === "" ? `import ${mod}` : `from ${mod} import ${sym}`;
   }
-  const isPkg = arrow.targetFile === undefined && (mod.startsWith("node:") || mod.startsWith("@") || !mod.includes("/"));
+  // Only relativize when `targetFile` was resolved from a relative-import canonical path (canonicalTsFile(targetFile) === mod).
+  // Path aliases (`~/...`, `@/...`, `scenes/...`, `lib/...`) and package specifiers (`node:...`, `@scope/pkg`, `lodash/fp`) stay verbatim as written.
   let spec = mod;
-  if (!isPkg) {
-    const target = arrow.targetFile ?? mod;
-    let rel = posix.relative(posix.dirname(fromFile), target);
+  if (arrow.targetFile !== undefined && canonicalTsFile(arrow.targetFile) === mod) {
+    let rel = posix.relative(posix.dirname(fromFile), arrow.targetFile);
     if (!rel.startsWith(".")) rel = `./${rel}`;
-    if (arrow.targetFile !== undefined) {
-      spec = importExtension ? rel : rel.replace(/\/index\.[cm]?[jt]sx?$/, "").replace(/\.[cm]?[jt]sx?$/, "");
-    } else {
-      spec = importExtension ? `${rel}.ts` : rel;
-    }
+    spec = importExtension ? rel : rel.replace(/\/index\.[cm]?[jt]sx?$/, "").replace(/\.[cm]?[jt]sx?$/, "");
   }
   if (sym === "default") return `import ${posix.basename(mod)} from "${spec}"`;
   if (sym === "*" || sym === "") return `import * as ${posix.basename(mod)} from "${spec}"`;

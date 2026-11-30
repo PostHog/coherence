@@ -58,6 +58,8 @@ export interface MirrorOptions {
   rev?: string;
   /** False skips the git history pass. */
   history?: boolean;
+  /** Override whether migration arrows are mined (defaults to `history !== false`). */
+  migrations?: boolean;
   /** True keeps the pairs no verdict holds (loose overlaps), for study. */
   all?: boolean;
 }
@@ -1257,7 +1259,7 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
   const specs = ["*.ts", "*.mts", "*.cts", "*.js", "*.mjs", "*.cjs", "*.tsx", "*.jsx", "*.md"].map((g) => `:(glob)**/${g}`);
   // As underIgnored reads an entry: a bare name is a folder or a file of that name anywhere, a path is from the root.
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const child = spawn("git", ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits}`, "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
+  const child = spawn("git", ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
   const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity });
   const commits: Commit[] = [];
   let commit: Commit | undefined;
@@ -1266,8 +1268,8 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
   let truncated = false;
   for await (const line of lines) {
     if (line.startsWith("@@@")) {
-      // The line bound is checked at a commit's start, so no commit is kept half read.
-      if (read >= bounds.lines) {
+      // Both bounds are checked at a commit's start, so no commit is kept half read and exact-count repos are not marked truncated.
+      if (commits.length >= bounds.commits || read >= bounds.lines) {
         truncated = true;
         break;
       }
@@ -1291,7 +1293,6 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
   }
   lines.close();
   child.kill();
-  if (commits.length >= bounds.commits) truncated = true;
   return { commits, truncated };
 }
 
@@ -1302,7 +1303,7 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
  * module's top level), in production code no exclusion leaves out, rare
  * enough to be one fact, and never prose or another party's value.
  */
-function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; exclusions: Record<string, unknown>; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[] }): AdviceIndex {
+function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[] }): AdviceIndex {
   const { ctx, derived, rarity } = a;
   const excluded = (file: string): boolean => derived(file) !== undefined;
   const live = (file: string): boolean => !ctx.isTest(file) && !excluded(file);
@@ -1890,10 +1891,12 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const liveProdFiles = [...ctx.modules.keys()].filter((f) => !isTest(f) && derived(f) === undefined);
   const liveEffects = ctx.effects.filter((e) => derived(e.file) === undefined);
   const motifs = effectMotifsOf(liveEffects, symCallerCounts, liveProdFiles.length);
-  const mig = options.history === false ? { arrows: [] } : readMigrations(root, commit, paths, { isIgnored: (file) => underIgnored(file, ignored) });
+  const wantMigrations = options.migrations ?? options.history !== false;
+  const tsconfigs = wantMigrations ? readAll(root, commit, paths.filter((p) => basename(p) === "tsconfig.json" && !isTest(p))) : undefined;
+  const mig = wantMigrations ? await readMigrations(root, commit, paths, { isIgnored: (file) => underIgnored(file, ignored), ...(tsconfigs === undefined || tsconfigs.size === 0 ? {} : { tsconfigs }) }) : { arrows: [] };
   phase("paradigms");
   const precedent = testNamed[0]?.test;
-  const advice = adviceIndexOf({ commit, ctx, testFolders, exclusions: config, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows) });
+  const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows) });
   phase("advice");
   return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, testNamed, excluded, declared: differ, rules: RULES, migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
 }

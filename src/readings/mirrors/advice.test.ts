@@ -384,7 +384,7 @@ test("a config entry silences what it names and nothing else: the restatements k
     execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qam", "a wrong entry"], { cwd: root });
     let said = "";
     assert.equal(await mirrorsCommand(root, [], { out: () => {}, err: (s: string) => void (said += s) }), 1, "and makes no reading");
-    assert.match(said, /restatements\.advice\.off has no class rules; it takes constant, list, rule, parser/);
+    assert.match(said, /restatements\.advice\.off has no class rules; it takes constant, list, rule, parser, migration/);
     assert.deepEqual(await toldUnder(root, undefined), all, "the entry gone, every class speaks again");
   } finally {
     rmSync(root, { recursive: true, force: true });

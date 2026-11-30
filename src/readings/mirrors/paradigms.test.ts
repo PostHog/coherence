@@ -7,10 +7,10 @@ import { test } from "node:test";
 import ts from "typescript";
 import type * as TS from "typescript";
 import { runHook } from "../../lifecycle/hook.ts";
-import { ADVICE_VERSION, adviceFor, loadAdvice, recordAdviceIndex, tuningOf, tuningProposals, type AdviceIndex } from "./advice.ts";
+import { ADVICE_VERSION, adviceFor, adviceStopText, loadAdvice, recordAdviceIndex, tuningOf, tuningProposals, type AdviceIndex } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";
 import { extractPyImports, extractTsImports, formatMigrationImport, isSameLogicalSymbol } from "./import-scan.ts";
-import { adviceMigrationsOf, mineMigrations, parseGitMigrationLog, readMigrations, type CommitImportDiff } from "./migrations.ts";
+import { adviceMigrationsOf, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf, type CommitImportDiff } from "./migrations.ts";
 import { effectMotifsOf, extractEffectFunctions } from "./motifs.ts";
 
 function makeRepo(commits: readonly Record<string, string | null>[]): string {
@@ -129,7 +129,7 @@ test("scoped migration arrows mine directional replacements, enforce netDelta < 
   try {
     const io = { out: (): void => {}, err: (): void => {} };
     assert.equal(await mirrorsCommand(root, [], io), 0);
-    const { arrows, note } = readMigrations(root, "HEAD", [
+    const { arrows, note } = await readMigrations(root, "HEAD", [
       "src/lifecycle/work-meter.ts", "src/adapters/util.ts", "src/plugins/api.ts",
       "src/a.ts", "src/b.ts", "plugins/one/p1.ts", "plugins/two/p2.ts", "plugins/three/p3.ts",
     ]);
@@ -137,10 +137,50 @@ test("scoped migration arrows mine directional replacements, enforce netDelta < 
     assert.ok(arrows.some((a) => a.from === "node:child_process::spawnSync" && a.to === "src/lifecycle/work-meter::spawnSync" && a.scope === "src" && a.targetFile === "src/lifecycle/work-meter.ts"));
     assert.ok(arrows.some((a) => a.from === "src/adapters/util::helper" && a.to === "src/plugins/api::helper" && a.scope === "plugins" && a.targetFile === "src/plugins/api.ts"));
 
-    // Buffer overflow is reported via `note` instead of silently looking like 0 arrows.
-    const overflow = readMigrations(root, "HEAD", ["src/a.ts"], { maxBuffer: 1 });
-    assert.deepEqual(overflow.arrows, []);
-    assert.match(overflow.note ?? "", /buffer/i, "overflow reports a note rather than silently returning 0 arrows");
+    // Diff-line bound is reported via `note` instead of silently looking like 0 arrows.
+    const bounded = await readMigrations(root, "HEAD", ["src/a.ts"], { maxLines: 1 });
+    assert.match(bounded.note ?? "", /diff-line bound/i, "hitting maxLines reports a note rather than silently truncating");
+
+    // Path aliases (~/...) and baseUrl imports (scenes/...) resolve liveness via tsconfig.json and keep their alias verbatim in suggestions.
+    const aliases = tsAliasesOf(new Map([
+      ["frontend/tsconfig.json", '// PostHog-style tsconfig\n{\n  "compilerOptions": {\n    "baseUrl": "./src",\n    "paths": {\n      "~/*": ["./src/*"],\n    },\n  }\n}\n'],
+    ]));
+    const aliasTracked = trackedModulesOf([
+      "products/bi/frontend/types.ts",
+      "frontend/src/queries/schema/schema-bi.ts",
+      "frontend/src/scenes/insights/Insight.tsx",
+    ], aliases);
+    const aliasCommits: CommitImportDiff[] = [
+      {
+        sha: "aaaa111",
+        files: [1, 2, 3].map((n) => ({
+          file: `products/bi/frontend/p${n}.tsx`,
+          language: "ts",
+          isNew: false,
+          removed: new Set(["products/bi/frontend/types::BIDataSource", "products/bi/frontend/types::DeadAlias", "products/bi/frontend/types::DeadScene"]),
+          added: new Set(["~/queries/schema/schema-bi::BIDataSource", "~/queries/schema/gone::DeadAlias", "scenes/deleted/Gone::DeadScene"]),
+        })),
+      },
+    ];
+    const aliasArrows = mineMigrations(aliasCommits, aliasTracked);
+    assert.equal(aliasArrows.length, 1, "dead ~/ and baseUrl scenes/ targets are filtered out while live ~/ target survives");
+    assert.equal(aliasArrows[0]!.to, "~/queries/schema/schema-bi::BIDataSource");
+    assert.equal(aliasArrows[0]!.targetFile, "frontend/src/queries/schema/schema-bi.ts");
+    assert.equal(
+      formatMigrationImport(aliasArrows[0]!, "products/bi/frontend/New.tsx", false),
+      'import { BIDataSource } from "~/queries/schema/schema-bi"',
+      "path alias is preserved verbatim, never turned into ../../../~/..."
+    );
+    assert.equal(
+      formatMigrationImport({ language: "ts", to: "scenes/insights/Insight::Insight", targetFile: "frontend/src/scenes/insights/Insight.tsx" }, "products/bi/frontend/New.tsx", false),
+      'import { Insight } from "scenes/insights/Insight"',
+      "baseUrl import is preserved verbatim"
+    );
+    assert.equal(
+      formatMigrationImport({ language: "ts", to: "lodash/fp::map" }, "src/pages/Home.ts", false),
+      'import { map } from "lodash/fp"',
+      "npm subpath package import is preserved verbatim"
+    );
 
     // Tie-break: a same-symbol arrow beats a non-same-symbol swap even when the weaker swap touched more files.
     const chosen = adviceMigrationsOf([
@@ -185,6 +225,28 @@ test("scoped migration arrows mine directional replacements, enforce netDelta < 
     assert.doesNotMatch(res.stdout, /permissionDecision|"decision"|"block"|"deny"/);
     const parsedOut = JSON.parse(res.stdout) as { hookSpecificOutput?: { additionalContext?: string } };
     assert.match(parsedOut.hookSpecificOutput?.additionalContext ?? "", /Migration: `node:child_process::spawnSync` was migrated to `src\/lifecycle\/work-meter::spawnSync`/);
+
+    // Declining a migration by writing it a second time proposes tuning in adviceStopText without mangling it as a restatement.
+    const resAgain = await runHook(
+      "PreToolUse",
+      {
+        session_id: "mig-session",
+        cwd: root,
+        hook_event_name: "PreToolUse",
+        tool_name: "Write",
+        tool_input: {
+          file_path: join(root, "src/d.ts"),
+          content: 'import { spawnSync } from "node:child_process";\nimport { a } from "./a.ts";\nexport const d = () => [a(), spawnSync("echo")];\n',
+        },
+      },
+      root,
+      { refresh: async () => {}, mirrors: () => {} }
+    );
+    resAgain.commit?.();
+    assert.equal(resAgain.stdout, "", "declined migration stays silent on the second write");
+    const stopAfterDecline = adviceStopText(root, "mig-session");
+    assert.match(stopAfterDecline, /^Tuning: declined advice;.*restatements\.advice\.values "\^node:child_process::spawnSync\$"/);
+    assert.doesNotMatch(stopAfterDecline, /wrote a fact more than once|child_process \(node/, "declined migrations never emit mangled restatement stop lines");
 
     // Scope isolation: src/ core file importing src/adapters/util::helper stays silent (arrow is scoped to plugins/).
     const outsideScope = await runHook(
@@ -335,4 +397,25 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
   assert.equal(motifs.some((m) => m.primitives.includes("global::JSON.parse")), false, "pure JSON.parse+JSON.stringify excluded");
   assert.equal(motifs.some((m) => m.primitives.includes("global::new Worker")), false, "imported node:worker_threads::Worker never double-counted as global::new Worker");
   assert.equal(motifs.some((m) => m.primitives.some((p) => p.includes("lemon-ui") || p.includes("useState"))), false, "UI kits and React state excluded");
+
+  // Clustering never snowballs chained overlapping primitives into a >6-primitive mega-bucket.
+  const chainPrims = [
+    "node:fs/promises::open",
+    "node:fs/promises::readFile",
+    "node:fs/promises::writeFile",
+    "node:fs/promises::rename",
+    "node:fs/promises::unlink",
+    "node:fs/promises::mkdir",
+    "node:fs/promises::rm",
+    "node:fs/promises::stat",
+    "node:os::tmpdir",
+  ];
+  const chainFns = Array.from({ length: 24 }, (_, idx) => {
+    const start = Math.floor(idx / 3);
+    const slice = chainPrims.slice(start, Math.min(chainPrims.length, start + 3));
+    return { file: `src/chain/f${idx}.ts`, fn: `fn${idx}`, line: 1, exported: false, primitives: slice };
+  });
+  const chainMotifs = effectMotifsOf(chainFns, new Map(), 200);
+  assert.ok(chainMotifs.length > 0);
+  assert.ok(chainMotifs.every((m) => m.primitives.length <= 6), `no motif snowballs past 6 primitives (saw ${Math.max(...chainMotifs.map((m) => m.primitives.length))})`);
 });

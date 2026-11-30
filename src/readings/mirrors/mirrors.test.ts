@@ -440,6 +440,9 @@ test("the history is read as a stream within bounds: newest first, stopping at a
     const all = await readCommits(root, "HEAD", []);
     assert.equal(all.commits.length, 12);
     assert.equal(all.truncated, false);
+    const exact = await readCommits(root, "HEAD", [], { commits: 12, lines: 1_000_000 });
+    assert.equal(exact.commits.length, 12);
+    assert.equal(exact.truncated, false, "a repository with exactly the commit bound is not marked truncated");
     assert.equal(all.commits[0]!.subject, "commit 11", "newest first");
     const byCount = await readCommits(root, "HEAD", [], { commits: 5, lines: 1_000_000 });
     assert.deepEqual(byCount.commits.map((c) => c.subject), ["commit 11", "commit 10", "commit 9", "commit 8", "commit 7"]);

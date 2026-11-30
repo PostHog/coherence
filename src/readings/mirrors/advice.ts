@@ -673,9 +673,10 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
           const [toMod, toSym] = splitImport(arrow.to);
           if (selfMod === fromMod || selfMod === toMod) continue;
           if (incomingImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
-          // Self-contained TS script (no project-internal imports) is never asked to import an internal helper (d-7ff83726).
+          // Self-contained TS script (no relative or alias project imports) is never asked to replace a built-in/package import with an internal helper (d-7ff83726).
+          const fromExternal = fromMod.startsWith("node:") || fromMod.startsWith("@") || !fromMod.includes("/");
           const targetInternal = lang === "ts" && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));
-          if (targetInternal && !tsHasRelative) continue;
+          if (fromExternal && targetInternal && !tsHasRelative) continue;
           const family = `migration:${arrow.from}:${arrow.to}`;
           // Tuned as every class is: off by class, or silenced by a values pattern the retired import matches.
           if (out.has(family) || tuning?.off.includes("migration") === true || tunedValues(tuning, [arrow.from])) continue;
@@ -981,7 +982,7 @@ export function adviceStopText(root: string, session: string | undefined): strin
       const [, home, name] = family.split(":");
       return `${name} is defined in both ${home} and ${file}`;
     });
-  const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined).sort((x, y) => y[1] - x[1]);
+  const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined && !family.startsWith("migration:")).sort((x, y) => y[1] - x[1]);
   const tuning = tuningText(tuningProposals(Object.values(state.declines ?? {})));
   if (twice.length === 0 && both.length === 0) return tuning;
   const named = twice.slice(0, 5).map(([family, n]) => {
