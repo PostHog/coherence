@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { mirrorsCommand } from "./cli.ts";
-import { readMirrors } from "./mirrors.ts";
+import { readCommits, readMirrors } from "./mirrors.ts";
 import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model.ts";
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
 import { Counts, Rarity } from "./rarity.ts";
@@ -430,4 +430,30 @@ test("a restatement names its one source: a module every site can import, a plug
   assert.equal(sourceOf(apart, ["src/status.ts", "src/a/one.ts"], ["src/a/one.ts"]), "one module, src/status.ts, imported by the rest", "a file kept self-contained imports nothing, so it is the home the rest import");
   assert.match(sourceOf(apart, ["src/status.ts", "src/line.ts"], []), /a test that holds the other copies equal to it: src\/(line|status)\.ts imports nothing of the project's$/, "two files kept self-contained are held by a test");
   assert.equal(sourceOf(apart, ["src/a/scene.ts", "src/a/one.ts"], []), "hold the copies equal by a test: src/a/scene.ts is not type-checked");
+});
+
+test("the history is read as a stream within bounds: newest first, stopping at a count of commits or a number of diff lines, never one string of the whole log", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-history-"));
+  try {
+    const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    for (let i = 0; i < 12; i++) {
+      writeFileSync(join(root, `f${i}.ts`), Array.from({ length: 20 }, (_, k) => `export const v${i}_${k} = ${k};`).join("\n") + "\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", `commit ${i}`);
+    }
+    const all = await readCommits(root, "HEAD", []);
+    assert.equal(all.commits.length, 12);
+    assert.equal(all.truncated, false);
+    assert.equal(all.commits[0]!.subject, "commit 11", "newest first");
+    const byCount = await readCommits(root, "HEAD", [], { commits: 5, lines: 1_000_000 });
+    assert.deepEqual(byCount.commits.map((c) => c.subject), ["commit 11", "commit 10", "commit 9", "commit 8", "commit 7"]);
+    assert.equal(byCount.truncated, true, "the oldest history is what is left out");
+    const byLines = await readCommits(root, "HEAD", [], { commits: 1000, lines: 50 });
+    assert.equal(byLines.commits.length, 3, "a commit's 20 lines at a time: stopped at the first commit to start past 50");
+    assert.ok(byLines.commits.every((c) => [...c.files.values()].every((f) => f.added.length === 20)), "no commit is kept half read");
+    assert.equal(byLines.truncated, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

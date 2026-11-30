@@ -24,7 +24,8 @@
  * the package, and a project without it gets a reading that says so.
  */
 
-import { execFileSync } from "../../lifecycle/work-meter.ts";
+import { execFileSync, spawn } from "../../lifecycle/work-meter.ts";
+import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -1292,16 +1293,33 @@ interface Commit {
 }
 
 /** One `git log -p --unified=0` pass over the code and Markdown the reading reads, up to the revision, paths relative to the root. */
-function readCommits(root: string, rev: string, ignored: readonly string[]): Commit[] {
+/**
+ * How much history the reading reads: the newest commits, up to a count and
+ * a number of diff lines, read as a stream. A repository of any size is read
+ * in bounded memory and time, and its oldest history is what is left out.
+ */
+export const HISTORY_COMMITS = 5000;
+export const HISTORY_LINES = 3_000_000;
+
+/** The history as commits, newest first: streamed from `git log -p`, line by line, never held as one string; stopped at the bounds. */
+export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<{ commits: Commit[]; truncated: boolean }> {
   const specs = ["*.ts", "*.mts", "*.cts", "*.js", "*.mjs", "*.cjs", "*.tsx", "*.jsx", "*.md"].map((g) => `:(glob)**/${g}`);
   // As underIgnored reads an entry: a bare name is a folder or a file of that name anywhere, a path is from the root.
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const log = git(root, ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes]).toString("utf8");
+  const child = spawn("git", ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits}`, "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
+  const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity });
   const commits: Commit[] = [];
   let commit: Commit | undefined;
   let file: FileDiff | undefined;
-  for (const line of log.split("\n")) {
+  let read = 0;
+  let truncated = false;
+  for await (const line of lines) {
     if (line.startsWith("@@@")) {
+      // The line bound is checked at a commit's start, so no commit is kept half read.
+      if (read >= bounds.lines) {
+        truncated = true;
+        break;
+      }
       const [sha, subject] = line.slice(3).split("\t");
       commit = { sha: sha!, subject: subject ?? "", files: new Map() };
       commits.push(commit);
@@ -1312,11 +1330,20 @@ function readCommits(root: string, rev: string, ignored: readonly string[]): Com
     } else if (file === undefined) continue;
     else if (line.startsWith("new file mode")) file.created = true;
     else if (line.startsWith("+++") || line.startsWith("---")) continue;
-    else if (line.startsWith("+")) file.added.push(line.slice(1));
-    else if (line.startsWith("-")) file.removed.push(line.slice(1));
+    else if (line.startsWith("+")) {
+      file.added.push(line.slice(1));
+      read++;
+    } else if (line.startsWith("-")) {
+      file.removed.push(line.slice(1));
+      read++;
+    }
   }
-  return commits;
+  lines.close();
+  child.kill();
+  if (commits.length >= bounds.commits) truncated = true;
+  return { commits, truncated };
 }
+
 
 /**
  * The advice index the hooks look writes up against: the project's named
@@ -1828,7 +1855,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   phase("universes");
   const { findings, find } = match(ctx, u, options.all === true);
   phase("matching");
-  const commits = options.history === false ? undefined : readCommits(root, commit, [...ignored]);
+  const commits = options.history === false ? undefined : (await readCommits(root, commit, [...ignored])).commits;
   if (commits !== undefined) {
     history(findings, commits, u);
     phase("history");

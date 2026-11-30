@@ -210,8 +210,8 @@ export function ownedOutside(value: string, packages?: ReadonlySet<string>, plat
   return ownerOf(value, packages, platform) !== undefined;
 }
 
-/** Prose: four or more spaces between words. */
-const PROSE = /(?:\S+\s+){4,}\S/;
+/** Prose: five or more words, four or more spaces between them; counted in one pass, as a pattern with nested repeats backtracks over a long value without spaces. */
+const PROSE = { test: (value: string): boolean => (value.match(/\S+/g)?.length ?? 0) >= 5 };
 /** Strings another party defines: URLs and schemes, MIME types, the language server protocol's methods, git commands, markup. */
 const VOCABULARY = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|node|data|file|mailto):|(?:application|text|image|audio|video|font|multipart)\/[\w.+-]+(?:;|$)|(?:textDocument|workspace|window|client|notebookDocument|callHierarchy|typeHierarchy|completionItem|codeAction|codeLens|documentLink|inlayHint|telemetry|\$)\/|git |--git|<svg|xmlns)/;
 /** A member that names a file extension: a language's fact. */
