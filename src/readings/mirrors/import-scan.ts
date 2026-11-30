@@ -8,15 +8,26 @@
 import { posix } from "node:path";
 
 const TS_EXT = /\.[cm]?[jt]sx?$/;
+const TS_INDEX_EXT = /\/index\.[cm]?[jt]sx?$/;
+const PY_INIT_EXT = /\/__init__\.py$/;
+const PY_EXT = /\.py$/;
 const ASSET_EXT = /\.(?:css|scss|sass|less|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|json)$/i;
-const TS_CODE = /\.[cm]?[jt]sx?$/;
 
 export function isTsCodeFile(file: string): boolean {
-  return TS_CODE.test(file) && !file.endsWith(".d.ts");
+  return TS_EXT.test(file) && !file.endsWith(".d.ts");
+}
+
+export function isTsIndexFile(file: string): boolean {
+  return TS_INDEX_EXT.test(file);
 }
 
 export function isPyCodeFile(file: string): boolean {
   return file.endsWith(".py");
+}
+
+/** Canonical dotted module path for a tracked Python file. */
+export function canonicalPyFile(file: string): string {
+  return file.replace(PY_INIT_EXT, "").replace(PY_EXT, "").replaceAll("/", ".");
 }
 
 /** Canonical module name for a TypeScript/JavaScript import specifier from `fromFile`. */
@@ -212,7 +223,7 @@ export function formatMigrationImport(
   if (arrow.targetFile !== undefined && canonicalTsFile(arrow.targetFile) === mod) {
     let rel = posix.relative(posix.dirname(fromFile), arrow.targetFile);
     if (!rel.startsWith(".")) rel = `./${rel}`;
-    spec = importExtension ? rel : rel.replace(/\/index\.[cm]?[jt]sx?$/, "").replace(/\.[cm]?[jt]sx?$/, "");
+    spec = importExtension ? rel : rel.replace(TS_INDEX_EXT, "").replace(TS_EXT, "");
   }
   if (sym === "default") return `import ${posix.basename(mod)} from "${spec}"`;
   if (sym === "*" || sym === "") return `import * as ${posix.basename(mod)} from "${spec}"`;

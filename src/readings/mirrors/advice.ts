@@ -32,7 +32,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { dirname, join, posix } from "node:path";
 import { fileStemOf } from "../../journal/session-token.ts";
 import { globPattern } from "../../enforcement/config.ts";
-import { canonicalTsFile, extractImports, formatMigrationImport, hasRelativeTsImport, inScope, isPyCodeFile, isTsCodeFile, splitImport } from "./import-scan.ts";
+import { canonicalPyFile, canonicalTsFile, extractImports, formatMigrationImport, hasRelativeTsImport, inScope, isPyCodeFile, isTsCodeFile, splitImport } from "./import-scan.ts";
 import { BUILD_CONFIG, type MigrationArrow } from "./model.ts";
 import { equalsChainsIn, exactRegexKey, regexWords, setKey } from "./predicates.ts";
 
@@ -691,7 +691,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     if (incomingImports.size > 0) {
       const priorText = priorImports ?? existing;
       const existingImports = priorText === "" ? new Set<string>() : extractImports(file, priorText);
-      const selfMod = lang === "ts" ? canonicalTsFile(file) : file.replace(/\/__init__\.py$/, "").replace(/\.py$/, "").replaceAll("/", ".");
+      const selfMod = lang === "ts" ? canonicalTsFile(file) : canonicalPyFile(file);
       const combinedText = existing === "" ? text : `${existing}\n${text}`;
       const tsHasRelative = lang === "ts" ? hasRelativeTsImport(combinedText) : true;
       for (const imp of incomingImports) {

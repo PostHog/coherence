@@ -23,7 +23,7 @@
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "../../lifecycle/work-meter.ts";
-import { canonicalTsFile, extractImports, formatMigrationImport, isPyCodeFile, isSameLogicalSymbol, isTsCodeFile, lcaFolder, splitImport } from "./import-scan.ts";
+import { canonicalPyFile, canonicalTsFile, extractImports, formatMigrationImport, isPyCodeFile, isSameLogicalSymbol, isTsCodeFile, isTsIndexFile, lcaFolder, splitImport } from "./import-scan.ts";
 import type { MigrationArrow } from "./model.ts";
 
 export { formatMigrationImport };
@@ -432,7 +432,7 @@ export function trackedModulesOf(paths: readonly string[], tsAliases?: TsAliasMa
       trackedTs.add(canon);
       // Prefer a direct file over an index file when both share a canonical stem, otherwise keep the first seen.
       const prev = trackedTsFiles.get(canon);
-      if (prev === undefined || (/\/index\.[cm]?[jt]sx?$/.test(prev) && !/\/index\.[cm]?[jt]sx?$/.test(p))) {
+      if (prev === undefined || (isTsIndexFile(prev) && !isTsIndexFile(p))) {
         trackedTsFiles.set(canon, p);
       }
       const first = canon.split("/")[0];
@@ -446,7 +446,7 @@ export function trackedModulesOf(paths: readonly string[], tsAliases?: TsAliasMa
         }
       }
     } else if (isPyCodeFile(p)) {
-      const dotted = p.replace(/\/__init__\.py$/, "").replace(/\.py$/, "").replaceAll("/", ".");
+      const dotted = canonicalPyFile(p);
       if (dotted !== "") {
         trackedPy.add(dotted);
         const first = dotted.split(".")[0];
