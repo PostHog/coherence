@@ -180,7 +180,7 @@ export interface AdviceTuning {
   off: readonly AdviceClass[];
 }
 
-export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser"];
+export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration"];
 export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
 const NO_TUNING: AdviceTuning = { files: [], values: [], off: [] };
 
@@ -293,8 +293,8 @@ const escapeValue = (v: string): string => v.replace(/[.*+?^${}()|[\]\\/]/g, "\\
 
 /**
  * The config entry that would have silenced each declined message, and why:
- * the declined value itself for a constant or a list, the written file for a
- * rule or a parser, and a class off only when three or more of its messages
+ * the declined value itself for a constant or a list, the retired import for
+ * a migration, the written file for a rule or a parser, and a class off only when three or more of its messages
  * were declined. A proposal is for the owner to confirm; nothing here writes
  * the config.
  */
@@ -307,7 +307,10 @@ export function tuningProposals(declines: readonly Decline[]): TuningProposal[] 
   for (const d of declines) {
     const told = `\`${d.home.name}\` in ${d.home.file}:${d.home.line}`;
     const how = d.how === "on purpose" ? `${d.file} says it differs on purpose from ${told}` : `${d.file} wrote it again after being told it is ${told}`;
-    if ((d.cls === "constant" || d.cls === "list") && d.values.length > 0) {
+    if (d.cls === "migration" && d.values.length > 0) {
+      const how = d.how === "on purpose" ? `${d.file} says it differs on purpose` : `${d.file} imported it again after being told it was migrated to \`${d.home.name}\``;
+      add({ key: "restatements.advice.values", entry: `^${escapeValue(d.values[0]!)}$`, why: `the import ${d.values[0]}: ${how}` });
+    } else if ((d.cls === "constant" || d.cls === "list") && d.values.length > 0) {
       const entry = d.values.length === 1 ? `^${escapeValue(d.values[0]!)}$` : `^(?:${d.values.map(escapeValue).join("|")})$`;
       add({ key: "restatements.advice.values", entry, why: `${d.cls === "list" ? "this list's members" : JSON.stringify(d.values[0])}: ${how}` });
     } else add({ key: "restatements.advice.quiet", entry: d.file, why: `the ${d.cls} copy here: ${how}` });
@@ -674,7 +677,8 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
           const targetInternal = lang === "ts" && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));
           if (targetInternal && !tsHasRelative) continue;
           const family = `migration:${arrow.from}:${arrow.to}`;
-          if (out.has(family)) continue;
+          // Tuned as every class is: off by class, or silenced by a values pattern the retired import matches.
+          if (out.has(family) || tuning?.off.includes("migration") === true || tunedValues(tuning, [arrow.from])) continue;
           const commits = arrow.commits.slice(0, 2).join(", ");
           const scopeNote = arrow.scope === "" ? "" : `, under ${arrow.scope}`;
           const suggestion = formatMigrationImport(arrow, file, loaded.index.importExtension);
@@ -683,7 +687,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
             cls: "migration",
             home: { name: toSym || posix.basename(toMod), file: arrow.targetFile ?? toMod, line: 0, exported: true },
             text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}). Use: ${suggestion}.`,
-            values: [],
+            values: [arrow.from],
           });
         }
       }

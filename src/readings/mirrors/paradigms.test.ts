@@ -7,7 +7,7 @@ import { test } from "node:test";
 import ts from "typescript";
 import type * as TS from "typescript";
 import { runHook } from "../../lifecycle/hook.ts";
-import { ADVICE_VERSION, adviceFor, loadAdvice, recordAdviceIndex, type AdviceIndex } from "./advice.ts";
+import { ADVICE_VERSION, adviceFor, loadAdvice, recordAdviceIndex, tuningOf, tuningProposals, type AdviceIndex } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";
 import { extractPyImports, extractTsImports, formatMigrationImport, isSameLogicalSymbol } from "./import-scan.ts";
 import { adviceMigrationsOf, mineMigrations, parseGitMigrationLog, readMigrations, type CommitImportDiff } from "./migrations.ts";
@@ -273,6 +273,19 @@ test("scoped migration arrows mine directional replacements, enforce netDelta < 
       assert.equal(pyHit.length, 1);
       assert.match(pyHit[0]!.text, /from products\.alerts_platform\.contracts import DestinationType/);
       assert.deepEqual(adviceFor(pyLoaded, "products/foo/test_handler.py", "from products.alerts.contracts import DestinationType\n"), [], "Python test files stay quiet");
+
+      // Tuned like every class: off by class, or a values pattern the retired import matches; anything else leaves it speaking, and a decline proposes the pattern.
+      const write = "from products.alerts.contracts import DestinationType\n";
+      const tuned = (tuning: Parameters<typeof tuningOf>[0]) => {
+        const t = tuningOf(tuning);
+        assert.notEqual(typeof t, "string");
+        return adviceFor({ ...pyLoaded, tuning: t as Exclude<typeof t, string> }, "products/foo/handler.py", write);
+      };
+      assert.equal(tuned({ restatements: { advice: { off: ["migration"] } } }).length, 0, "off: migration silences it");
+      assert.equal(tuned({ restatements: { advice: { values: ["^products\\.alerts\\.contracts::"] } } }).length, 0, "a values pattern on the retired import silences it");
+      assert.equal(tuned({ restatements: { advice: { values: ["^other::"], off: ["constant"] } } }).length, 1, "an entry naming something else leaves it speaking");
+      const [proposal] = tuningProposals([{ cls: "migration", file: "products/foo/handler.py", home: pyHit[0]!.home, values: pyHit[0]!.values, how: "again" }]);
+      assert.deepEqual([proposal?.key, proposal?.entry], ["restatements.advice.values", "^products\\.alerts\\.contracts::DestinationType$"]);
     } finally {
       rmSync(pyRoot, { recursive: true, force: true });
     }
