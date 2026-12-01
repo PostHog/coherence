@@ -25,7 +25,7 @@ import type { Io } from "../../journal/cli.ts";
 import { MirrorUnable, readMirrors, type MirrorReading } from "./mirrors.ts";
 import { keptDeclines, recordAdviceIndex, tuningAt, tuningProposals, tuningText } from "./advice.ts";
 import { alarmsOf, baseComparisonText, compareWithBase, MIRRORS_USAGE, paradigmsText, proposalsOf, readingText, restatementCounts, restatementsText, surfaced } from "./policy.ts";
-import { earlierCounts, lastMirrors, recordCounts, recordMirrors } from "./recorded.ts";
+import { earlierCounts, lastMirrors, lastMirrorsScope, recordCounts, recordMirrors } from "./recorded.ts";
 
 interface Parsed {
   all: boolean;
@@ -83,7 +83,7 @@ export async function mirrorsCommand(root: string, argv: readonly string[], io: 
   }
   if (parsed.refresh) {
     const head = headCommit(root);
-    if (head === undefined || lastMirrors(root)?.commit === head) return 0;
+    if (head === undefined || (lastMirrors(root)?.commit === head && lastMirrorsScope(root)?.commit === head)) return 0;
   }
   // Only HEAD with the default options is what orient may stand on.
   const keep = parsed.rev === undefined && parsed.history && !parsed.all;

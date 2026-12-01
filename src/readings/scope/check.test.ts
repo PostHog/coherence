@@ -217,19 +217,19 @@ function stringsIn(value: unknown): string[] {
   return [];
 }
 
-test("the render has one view strip with the eight views in order", async () => {
+test("the render has one view strip with the nine views in order", async () => {
   const { state } = await buildScopePage(options);
   const rendered = renderShell(state).text;
   const tabs = [...rendered.matchAll(/role="tab"[^>]*data-view="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(tabs, ["home", "structure", "connections", "lexicon", "components", "practices", "runs", "journal"]);
-  for (const label of ["Home", "Structure", "Connections", "Lexicon", "Components", "Practices", "Runs", "Journal"]) {
+  assert.deepEqual(tabs, ["home", "structure", "connections", "lexicon", "components", "mirrors", "practices", "runs", "journal"]);
+  for (const label of ["Home", "Structure", "Connections", "Lexicon", "Components", "Mirrors", "Practices", "Runs", "Journal"]) {
     assert.ok(rendered.includes(`>${label}</button>`), `${label} tab`);
   }
 });
 
 test("Home is the first view: the strip leads with Home, then Structure, Connections and Lexicon, and a page whose address names no view opens on it", () => {
   const state = fresh();
-  assert.deepEqual(state.views.map((v) => v.id), ["home", "structure", "connections", "lexicon", "components", "practices", "runs", "journal"], "Home, then Structure, Connections and Lexicon, then the rest in their order");
+  assert.deepEqual(state.views.map((v) => v.id), ["home", "structure", "connections", "lexicon", "components", "mirrors", "practices", "runs", "journal"], "Home, then Structure, Connections and Lexicon, then the rest in their order");
   assert.equal(state.activeView, state.views[0]!.id, "the state opens on the first view");
   assert.equal(state.activeView, "home");
   const rendered = renderShell(state).text;

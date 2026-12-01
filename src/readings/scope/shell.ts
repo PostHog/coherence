@@ -12,8 +12,9 @@ import { openEscalations, plural } from "./derive.ts";
 import { renderLexiconView } from "./lexicon-view.ts";
 import { html, type Markup } from "./html.ts";
 import { renderJournalResults, renderJournalTools } from "./journal-view.ts";
+import { renderMirrorsResults, renderMirrorsTools } from "./mirrors-view.ts";
 import { renderPracticesResults, renderPracticesTools } from "./practices-view.ts";
-import type { ComponentsFilter, JournalKind, ShellState } from "./model.ts";
+import type { ComponentsFilter, JournalKind, MirrorsSection, ShellState } from "./model.ts";
 import { renderRunsResults, renderRunsTools } from "./runs-view.ts";
 import { renderConnectionsResults, renderStructureResults } from "./structure-view.ts";
 import { CONNECTIONS_ID, CONNECTIONS_LABEL } from "./derive.ts";
@@ -29,6 +30,7 @@ export const VIEWS = [
   { id: CONNECTIONS_ID, label: CONNECTIONS_LABEL },
   { id: "lexicon", label: "Lexicon" },
   { id: "components", label: "Components" },
+  { id: "mirrors", label: "Mirrors" },
   { id: "practices", label: "Practices" },
   { id: "runs", label: "Runs" },
   { id: "journal", label: "Journal" },
@@ -128,6 +130,20 @@ const VIEW_PARTS: Record<ViewId, ViewParts> = {
     query: (state, value) => void (state.components.query = value),
     filter: (state, name, value) => {
       if (name === "show") state.components.filter = value as ComponentsFilter;
+    },
+  },
+  mirrors: {
+    results: renderMirrorsResults,
+    tools: renderMirrorsTools,
+    query: (state, value) => {
+      state.mirrorsView ??= { query: "", section: "" };
+      state.mirrorsView.query = value;
+    },
+    filter: (state, name, value) => {
+      if (name === "section") {
+        state.mirrorsView ??= { query: "", section: "" };
+        state.mirrorsView.section = value as MirrorsSection;
+      }
     },
   },
   practices: { results: renderPracticesResults, tools: renderPracticesTools, query: (state, value) => void (state.practicesView.query = value) },

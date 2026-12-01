@@ -165,6 +165,71 @@ export function makeFixture(): Fixture {
     { ...workHead("wc-00000004", "completion", "2026-09-10T11:06:00.000Z"), of: "w-00000003", state: "completed", because: "the cache is gone", cites: ["d-00000001"] },
   ];
   write(root, `.coherence/work/${SESSION}.jsonl`, work.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  write(
+    root,
+    ".coherence/mirrors/scope.json",
+    JSON.stringify({
+      version: 1,
+      commit: "def5678",
+      at: "2026-09-11T10:05:00.000Z",
+      ms: 40,
+      rules: "fixture-rules-1",
+      read: 3,
+      unread: {},
+      counts: {
+        unheld: 1,
+        held: 0,
+        testNamed: 0,
+        excluded: 0,
+        declared: 0,
+        excludedBy: [],
+        unnamed: 0,
+      },
+      restatements: [
+        {
+          kind: "constant",
+          value: "https://fixture.invalid/rows",
+          sites: [
+            { file: "src/store/write.ts", line: 1, name: "ROWS_URL" },
+            { file: "src/api/handler.ts", line: 1 },
+          ],
+          source: "import ROWS_URL from src/store/write.ts",
+          score: 3,
+          standing: 2,
+        },
+      ],
+      testNamed: [],
+      excluded: [],
+      declared: [],
+      migrations: [
+        {
+          from: "src/store/rows::writeRow",
+          to: "src/store/write::write",
+          language: "ts",
+          sameSymbol: false,
+          files: 3,
+          commits: ["def5678"],
+          directionality: 1,
+          netDelta: -3,
+          scope: "src/api",
+          liveSource: true,
+          liveTarget: true,
+          targetFile: "src/store/write.ts",
+        },
+      ],
+      motifs: [
+        {
+          primitives: ["node:fs:renameSync", "node:fs:writeFileSync"],
+          files: 2,
+          wrappers: [{ file: "src/store/write.ts", name: "write", callers: 2 }],
+          rawFiles: 1,
+          score: 5,
+          sites: [{ file: "src/store/write.ts", fn: "write", line: 1, exported: true }],
+        },
+      ],
+      alarms: [],
+    }),
+  );
 
   return {
     root,
