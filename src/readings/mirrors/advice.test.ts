@@ -127,6 +127,8 @@ test("write-time advice speaks only on four classes: a list with a named list's 
     "mods/zq/answer.ts": 'export const ZQ_MOD_EVENTS = ["ZqModStart", "ZqModTool", "ZqModStop"];\nexport const isMod = (e: string): boolean => ZQ_MOD_EVENTS.includes(e);\n',
     "src/k/ends.ts": 'export const ENDS = new Set(["zqalpha", "zqbeta"]);\n',
     "src/k/facts.ts": 'export const DOCS_URL = "/zq/docs/data-sources";\nexport const ICON = "text-zq-gray-12";\nexport const ZQWORD = "zqrecordings";\nexport const ORDER = ["zqfirst", "zqsecond", "zqthird"];\nexport const sorted = (a: string, b: string): number => ORDER.indexOf(a) - ORDER.indexOf(b);\n',
+    "src/k/inline1.ts": 'export const bare1 = (): string => "zq-no-named-home";\nexport const vis1 = (v: string): boolean => ["zqpublic", "zqunlisted", "zqprivate"].includes(v);\n',
+    "src/k/inline2.ts": 'export const bare2 = (): string => "zq-no-named-home";\nexport const vis2 = (v: string): boolean => ["zqpublic", "zqunlisted", "zqprivate"].includes(v);\n',
   });
   try {
     const say = async (file: string, content: string): Promise<string> => {
@@ -138,6 +140,7 @@ test("write-time advice speaks only on four classes: a list with a named list's 
     assert.equal(await say("src/a/short.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit"];\n'), "", "a list one member off is the reading's");
     assert.equal(await say("src/a/order.ts", 'export const NAV = ["zqsecond", "zqfirst", "zqthird"];\n'), "", "an array in another order is another ordering");
     assert.match(await say("src/a/set.ts", 'export const S = new Set(["zqsecond", "zqfirst", "zqthird"]);\n'), /this list is `ORDER` in src\/k\/facts\.ts:4/, "as a set, the order is not its");
+    assert.match(await say("src/a/unnamed-list.ts", 'export const vis = ["zqpublic", "zqunlisted", "zqprivate"];\n'), /already repeated inline in src\/k\/inline1\.ts, src\/k\/inline2\.ts\. Extract one named export/, "an unnamed inline list already repeated across 2+ same-package files is advised");
     // 2. An exact copy of a named regular expression, or a === chain matching a named set; one that accepts more, never.
     assert.match(await say("src/a/rule.ts", "export const isShard = (n: string): boolean => /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)\\b/.test(n);\n"), /this pattern is `SHARD_SUFFIX` in src\/journal\/stores\.ts:2/);
     const chain = await say("src/a/chain.ts", 'export const isLog = (n: string): boolean => n.endsWith(".zqjsonl") || n.endsWith(".zqjsonseq");\n');

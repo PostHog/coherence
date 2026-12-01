@@ -12,13 +12,13 @@
  * parser, no compiler: plain text, a few milliseconds.
  *
  * It speaks only where it is sure, and once:
- *   - only four classes: a copy of a named constant, a list within one member
- *     of a named list used as a set, a pattern that accepts what a named rule
- *     accepts, and a parser of a type a named function already parses with
- *     the same checks; never a bare literal with no named home, never prose
- *     or a UI string (anything with a space in it), never a value another
- *     party owns, a generated file, a migration, an example app, a file the
- *     config's restatements key names, or a test;
+ *   - named constants, named lists (plus unnamed inline lists of 3+ rare
+ *     non-platform strings already repeated in 2+ production files of the same
+ *     package), named rules, parsers of a type a named function already parses,
+ *     and scoped git-mined migration arrows; never a bare scalar literal with
+ *     no named home, never prose or a UI string (anything with a space in it),
+ *     never a value another party owns, a generated file, a migration, an
+ *     example app, a file the config's restatements key names, or a test;
  *   - never for content that already imports the home, nor in the home's own
  *     file, nor in a file the reading already knows as a copy;
  *   - one message per family per session, and nothing more on a family once
@@ -54,12 +54,6 @@ export type AdviceRule = Home &
     copies: string[];
   };
 
-export interface AdviceMotif {
-  primitives: string[];
-  files: number;
-  wrappers: { file: string; name: string; callers: number }[];
-}
-
 export interface AdviceIndex {
   version: number;
   commit: string;
@@ -70,15 +64,13 @@ export interface AdviceIndex {
   testFolders: string[];
   /** The example apps' folders as regular expressions: files the advice never speaks in. The config's own entries are the tuning's, read at the hook. */
   quiet: string[];
-  constants: (Home & { value: string; copies: string[]; unnamed?: true })[];
-  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. */
+  constants: (Home & { value: string; copies: string[] })[];
+  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. `unnamed`: an inline list already repeated in 2+ production files of the same package with no named export yet. */
   lists: (Home & { members: string[]; copies: string[]; ordered?: boolean; unnamed?: true })[];
   rules: AdviceRule[];
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
   /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
   migrations?: MigrationArrow[];
-  /** Repeated API / side-effect motifs across production files: PreToolUse advises reusing an existing shared helper or extracting one. */
-  motifs?: AdviceMotif[];
   /** A test that already holds a copy equal across a boundary: the precedent a file that cannot import is pointed to. */
   precedent?: string;
   /** For each home's file, the project files it imports, directly or not: a file among them importing the home back would make a cycle. */
@@ -168,7 +160,7 @@ function loadedOf(index: AdviceIndex): Loaded {
     const key = `${m.language}\u0000${m.from}`;
     byMigration.set(key, [...(byMigration.get(key) ?? []), m]);
   }
-  return { index, byValue: new Map(index.constants.map((c) => [c.value, c])), byMember, byRegex, bySet, byType, byMigration, quiet: index.quiet.map((q) => new RegExp(q)) };
+  return { index, byValue: new Map(index.constants.filter((c) => c.name !== "").map((c) => [c.value, c])), byMember, byRegex, bySet, byType, byMigration, quiet: index.quiet.map((q) => new RegExp(q)) };
 }
 
 /* ------------------------------------------------------------- the tuning */
@@ -190,7 +182,7 @@ export interface AdviceTuning {
   off: readonly AdviceClass[];
 }
 
-export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration", "motif"];
+export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration"];
 export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
 const NO_TUNING: AdviceTuning = { files: [], values: [], adviceValues: [], off: [] };
 
@@ -497,7 +489,7 @@ export function withOverlay(root: string, session: string | undefined, loaded: L
 
 /* ------------------------------------------------------------- the lookup */
 
-export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration" | "motif";
+export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration";
 
 export interface Advice {
   /** The family: one class and one home, the unit a session is told once. */
@@ -725,7 +717,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
             family,
             cls: "migration",
             home: { name: toSym || posix.basename(toMod), file: arrow.targetFile ?? toMod, line: 0, exported: true },
-            text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}). Use: ${suggestion}. Do not leave this unhandled: either switch to the migrated import now, or record both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) explaining why the old import remains so future sessions see it.`,
+            text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}). Use: ${suggestion}.`,
             values: [arrow.from],
           });
         }
@@ -746,39 +738,25 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
   const mine = packageOf(file);
   // A script a package's bin or scripts run does its work when imported: never a home to import from.
   const runs = new Set(loaded.index.runs ?? []);
-  const skip = (home: Home & { copies: string[]; unnamed?: true }): boolean => home.file === file || home.copies.includes(file) || (home.name !== "" && imports(home.name)) || packageOf(home.file) !== mine || runs.has(home.file) || tuning?.files.some((f) => f.test(home.file)) === true;
+  const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name) || packageOf(home.file) !== mine || runs.has(home.file) || tuning?.files.some((f) => f.test(home.file)) === true;
   // Strings in comments are prose about the code, never a copy in it.
   const code = withoutComments(text);
   let bound: Set<string> | undefined;
-  const add = (cls: AdviceClass, home: Home & { copies: string[]; unnamed?: true }, body: string, values: string[] = []): void => {
-    const familyKey = home.unnamed === true ? (values.length > 0 ? values.join(",") : `${home.file}:${home.line}`) : home.name;
-    const family = `${cls}:${home.file}:${familyKey}`;
+  const add = (cls: AdviceClass, home: Home & { copies: string[] }, body: string, values: string[] = []): void => {
+    const family = `${cls}:${home.file}:${home.name}`;
     if (out.has(family) || tuning?.off.includes(cls) === true || tunedValues(tuning, values)) return;
-    if (home.unnamed === true) {
-      const others = [`${home.file}${home.line > 0 ? `:${home.line}` : ""}`, ...home.copies].slice(0, 3).join(", ");
-      const noun = cls === "list" ? "shared constant" : "named constant";
-      out.set(family, {
-        family,
-        cls,
-        home: { name: home.name || "inline copy", file: home.file, line: home.line, exported: false },
-        values,
-        text: `${body} is already repeated inline in ${others} with no ${noun} yet. Do not leave this unhandled: either extract one named export (e.g. in ${home.file}) and import it here, or log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) so future sessions see it.`,
-      });
-      return;
-    }
     bound ??= definedNames(text);
-    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)} Do not leave this unhandled: either resolve it now, mark an intentional behavioral difference (\`// differs on purpose from ${home.file}: <why>\`), or log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) so future sessions see it.`, ...(bound.has(home.name) ? { second: true as const } : {}) });
+    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
   };
 
-  // Named constants (and structured bare literals already repeated inline in 2+ files): a quoted string in the role a constant holds.
+  // Named constants: a quoted string the index names, written again in the role a constant holds.
   for (const m of code.matchAll(QUOTED)) {
     const c = loaded.byValue.get(m[2]!);
-    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) {
-      add("constant", c, c.unnamed === true ? `Restatement: ${JSON.stringify(c.value)}` : `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
-    }
+    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
   }
 
-  // Named lists (and unnamed lists already repeated inline in 2+ files): three or more strings with exact members; where order is the list's (an array, and the copy no Set), in its order too.
+  // Named lists (and unnamed inline lists already repeated in 2+ production files of the same package):
+  // a list of three or more strings with exactly a kept list's members; where order is a named array's (and the copy no Set), in its order too.
   // A list one member off, adding or lacking, is the reading's to weigh, never a write's.
   for (const m of code.matchAll(LIST)) {
     const members = [...m[1]!.matchAll(QUOTED)].map((q) => q[2]!);
@@ -789,11 +767,26 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     const mine = new Set(members);
     const equal = [...seen].filter((l) => !skip(l) && l.members.length === mine.size && l.members.every((x) => mine.has(x)) && (l.ordered !== true || asSet || l.members.join("\u0000") === [...mine].join("\u0000")));
     if (equal.length === 0) continue;
-    // Prefer named homes over unnamed inline repeats; among named homes, the one imported most.
-    const namedEqual = equal.filter((l) => l.unnamed !== true);
-    const pool = namedEqual.length > 0 ? namedEqual : equal;
-    const { home: l, also } = oneHome(loaded, pool, (bound ??= definedNames(text)));
-    add("list", l, l.unnamed === true ? "Restatement: this list" : `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
+    const named = equal.filter((l) => l.unnamed !== true);
+    if (named.length > 0) {
+      // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
+      const { home: l, also } = oneHome(loaded, named, (bound ??= definedNames(text)));
+      add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
+    } else {
+      const l = equal[0]!;
+      const family = `list:${l.file}:${l.name}`;
+      if (out.has(family) || tuning?.off.includes("list") === true || tunedValues(tuning, l.members)) continue;
+      const others = [l.file, ...l.copies];
+      const listed = others.slice(0, 3).join(", ");
+      const more = others.length > 3 ? ` (+${others.length - 3} more)` : "";
+      out.set(family, {
+        family,
+        cls: "list",
+        home: { name: l.name, file: l.file, line: l.line, exported: false },
+        values: [...l.members],
+        text: `Restatement: this list is already repeated inline in ${listed}${more}. Extract one named export instead of adding another inline copy.`,
+      });
+    }
   }
 
   // Named rules: an exact copy of a named regular expression, or a `===` chain matching a named set.
@@ -817,62 +810,6 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
       for (const p of loaded.byType.get(m[1]!) ?? []) {
         if (skip(p) || p.fields.length < 2 || !p.fields.every((f) => fields.has(f))) continue;
         add("parser", p, `Restatement: this parses ${p.type} with the same ${p.fields.join(", ")} checks as \`${p.name}\` in ${p.file}:${p.line}.`);
-      }
-    }
-  }
-
-  // Repeated API / side-effect motifs: advise reusing an existing shared helper (or extracting one) when a write newly introduces all primitives of a tracked motif.
-  const motifs = loaded.index.motifs;
-  if (motifs !== undefined && motifs.length > 0 && tuning?.off.includes("motif") !== true) {
-    const combined = existing === "" ? text : `${existing}\n${text}`;
-    const combinedImports = extractImports(file, combined);
-    const existingCode = existing === "" ? "" : withoutComments(existing);
-    const existingImports = existing === "" ? new Set<string>() : extractImports(file, existing);
-    const hasPrim = (srcCode: string, srcImports: ReadonlySet<string>, prim: string): boolean => {
-      const [mod, sym] = splitImport(prim);
-      if (sym === "") return false;
-      if (mod === "global") {
-        if (sym.startsWith("new ")) return new RegExp(`\\bnew\\s+${escapeValue(sym.slice(4))}\\b`).test(srcCode);
-        if (sym.includes(".")) return srcCode.includes(sym);
-        return new RegExp(`\\b${escapeValue(sym)}\\b`).test(srcCode);
-      }
-      const altMod = mod.startsWith("node:") ? mod.slice(5) : `node:${mod}`;
-      const importedPrim = srcImports.has(prim) || srcImports.has(`${altMod}::${sym}`) || srcImports.has(`${mod}::*`) || srcImports.has(`${altMod}::*`);
-      if (!importedPrim) return false;
-      return new RegExp(`\\b${escapeValue(sym)}\\b`).test(srcCode);
-    };
-    const shortPrim = (p: string): string => {
-      const [, sym] = splitImport(p);
-      return sym || p;
-    };
-    for (const motif of motifs) {
-      if (motif.primitives.length < 2) continue;
-      if (!motif.primitives.every((p) => hasPrim(code, combinedImports, p))) continue;
-      // Delta-only: an existing file that already implemented this motif stays quiet on unrelated edits.
-      if (existingCode !== "" && motif.primitives.every((p) => hasPrim(existingCode, existingImports, p))) continue;
-      if (motif.wrappers.some((w) => w.file === file || imports(w.name))) continue;
-      const family = `motif:${[...motif.primitives].sort().join("+")}`;
-      if (out.has(family) || tunedMigrationValues(tuning, motif.primitives)) continue;
-      const samePkgWrappers = motif.wrappers.filter((w) => packageOf(w.file) === mine && !runs.has(w.file) && tuning?.files.some((f) => f.test(w.file)) !== true);
-      const label = motif.primitives.map(shortPrim).join(" + ");
-      const best = samePkgWrappers[0];
-      if (best !== undefined) {
-        const home: Home = { name: best.name, file: best.file, line: 0, exported: true };
-        out.set(family, {
-          family,
-          cls: "motif",
-          home,
-          values: [...motif.primitives],
-          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already do; \`${best.name}\` in ${best.file} (${best.callers} callers) already wraps it. Reuse it: ${importLine(loaded, file, home)}. Do not leave this unhandled: either reuse \`${best.name}\` now, or log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) explaining why this site stays separate so future sessions see it.`,
-        });
-      } else if (motif.files >= 3) {
-        out.set(family, {
-          family,
-          cls: "motif",
-          home: { name: label, file, line: 0, exported: false },
-          values: [...motif.primitives],
-          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already hand-roll with no shared helper yet. Do not leave this unhandled: either (1) extract a shared helper or hook now and use it here, or (2) log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) explaining why you left another inline copy so future sessions see it as a defect.`,
-        });
       }
     }
   }
@@ -1107,7 +1044,7 @@ export function adviceStopText(root: string, session: string | undefined): strin
       const [, home, name] = family.split(":");
       return `${name} is defined in both ${home} and ${file}`;
     });
-  const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined && !family.startsWith("migration:") && !family.startsWith("motif:")).sort((x, y) => y[1] - x[1]);
+  const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined && !family.startsWith("migration:")).sort((x, y) => y[1] - x[1]);
   const current = tuningAt(root);
   const tuning = tuningText(tuningProposals(Object.values(state.declines ?? {}), typeof current === "string" ? undefined : current));
   if (twice.length === 0 && both.length === 0) return tuning;

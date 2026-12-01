@@ -43,7 +43,7 @@ import { MANIFEST } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords, wordsIn } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN, wordsOf } from "./rarity.ts";
-import { ADVICE_VERSION, mostlyFacts, pathEntry, structured, tuningOf, type AdviceIndex } from "./advice.ts";
+import { ADVICE_VERSION, mostlyFacts, pathEntry, tuningOf, type AdviceIndex } from "./advice.ts";
 import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, extractEffectFunctions, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, DIFFERS, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
@@ -1326,10 +1326,14 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
  * module's top level), in production code no exclusion leaves out, rare
  * enough to be one fact, and never prose or another party's value.
  */
-function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[]; motifs: readonly { primitives: string[]; files: number; wrappers: { file: string; name: string; callers: number }[] }[]; restatements: readonly Restatement[]; unnamed: readonly Restatement[] }): AdviceIndex {
+const STORY_OR_MOCK = /\.(?:stories|mocks?)\.[cm]?[jt]sx?$/i;
+
+function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[]; restatements: readonly Restatement[] }): AdviceIndex {
   const { ctx, derived, rarity } = a;
   const excluded = (file: string): boolean => derived(file) !== undefined;
   const live = (file: string): boolean => !ctx.isTest(file) && !excluded(file);
+  const packageDirs = [...new Set(a.paths.filter((p) => posix.basename(p) === "package.json" && p.includes("/") && !p.includes("node_modules/")).map((p) => posix.dirname(p)))];
+  const packageOf = (file: string): string => packageDirs.filter((d) => file.startsWith(`${d}/`)).sort((x, y) => y.length - x.length)[0] ?? "";
   const constants: AdviceIndex["constants"] = [];
   const rules: AdviceIndex["rules"] = [];
   for (const [value, sites] of ctx.values) {
@@ -1370,26 +1374,41 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     const copies = (byMembers.get(key) ?? []).filter((f) => f !== s.file);
     lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)], ...(s.form === "array" ? { ordered: true } : {}) });
   }
-  // Already-confirmed unnamed inline copy lists (3+ rare members in 2+ live files) and structured bare scalars repeated across 2+ live files.
-  const indexedListKeys = new Set(lists.map((l) => [...l.members].sort().join("\u0000")));
-  for (const r of a.restatements) {
-    if (r.kind !== "copy" || r.members === undefined || r.members.length < 3 || r.sites.length < 2) continue;
-    const key = [...r.members].sort().join("\u0000");
-    if (indexedListKeys.has(key)) continue;
-    const liveSites = r.sites.filter((s) => live(s.file));
-    if (liveSites.length < 2) continue;
-    indexedListKeys.add(key);
-    const home = liveSites[0]!;
-    lists.push({ name: "", file: home.file, line: home.line, exported: false, members: [...r.members], copies: [...new Set(liveSites.slice(1).map((s) => s.file))], unnamed: true });
-  }
-  const indexedConstValues = new Set(constants.map((c) => c.value));
-  for (const r of a.unnamed) {
-    if (indexedConstValues.has(r.value) || !structured(r.value)) continue;
-    const liveSites = r.sites.filter((s) => live(s.file));
-    if (liveSites.length < 2) continue;
-    indexedConstValues.add(r.value);
-    const home = liveSites[0]!;
-    constants.push({ name: "", file: home.file, line: home.line, exported: false, value: r.value, copies: [...new Set(liveSites.slice(1).map((s) => s.file))], unnamed: true });
+  // Unnamed inline lists already repeated in 2+ live non-story production files of the same package (no named list covering those members yet).
+  const namedListKeys = new Set(lists.map((l) => [...l.members].sort().join("\u0000")));
+  const seenUnnamed = new Set<string>();
+  for (const rs of a.restatements) {
+    if (rs.members === undefined || rs.members.length < 3) continue;
+    const key = [...rs.members].sort().join("\u0000");
+    if (namedListKeys.has(key)) continue;
+    const byPkg = new Map<string, Map<string, number>>();
+    for (const site of rs.sites) {
+      if (!live(site.file) || STORY_OR_MOCK.test(site.file)) continue;
+      const pkg = packageOf(site.file);
+      let files = byPkg.get(pkg);
+      if (files === undefined) {
+        files = new Map();
+        byPkg.set(pkg, files);
+      }
+      if (!files.has(site.file)) files.set(site.file, site.line);
+    }
+    for (const [pkg, files] of byPkg) {
+      if (files.size < 2) continue;
+      const dedupeKey = `${pkg}\u0000${key}`;
+      if (seenUnnamed.has(dedupeKey)) continue;
+      seenUnnamed.add(dedupeKey);
+      const sorted = [...files.entries()].sort((x, y) => x[0].localeCompare(y[0]));
+      const [firstFile, firstLine] = sorted[0]!;
+      lists.push({
+        members: [...rs.members],
+        name: `inline list (line ${firstLine})`,
+        file: firstFile,
+        line: firstLine,
+        exported: false,
+        copies: sorted.slice(1).map(([f]) => f),
+        unnamed: true,
+      });
+    }
   }
   const parsers: AdviceIndex["parsers"] = [];
   for (const p of ctx.parsers) {
@@ -1437,7 +1456,7 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     runs: scriptsRun(ctx.root, ctx.rev, a.paths),
     factLike: [...a.texts].filter(([file, text]) => ctx.modules.has(file) && live(file) && mostlyFacts(text)).map(([file]) => file),
     factModules: [...ctx.modules].filter(([file, facts]) => facts.factsOnly === true && live(file)).map(([file]) => file),
-    packageDirs: [...new Set(a.paths.filter((p) => posix.basename(p) === "package.json" && p.includes("/") && !p.includes("node_modules/")).map((p) => posix.dirname(p)))],
+    packageDirs,
     at: new Date().toISOString(),
     importExtension: withExtension >= without,
     testFolders: [...a.testFolders],
@@ -1447,7 +1466,6 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     rules,
     parsers,
     ...(a.migrations.length === 0 ? {} : { migrations: [...a.migrations] }),
-    ...(a.motifs.length === 0 ? {} : { motifs: [...a.motifs] }),
     ...(a.precedent === undefined ? {} : { precedent: a.precedent }),
   };
 }
@@ -1948,7 +1966,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const mig = wantMigrations ? await readMigrations(root, commit, paths, { isIgnored: (file) => underIgnored(file, ignored), ...(tsconfigs === undefined || tsconfigs.size === 0 ? {} : { tsconfigs }) }) : { arrows: [] };
   phase("paradigms");
   const precedent = testNamed[0]?.test;
-  const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows), motifs: motifs.map((m) => ({ primitives: m.primitives, files: m.files, wrappers: m.wrappers })), restatements, unnamed });
+  const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows), restatements });
   phase("advice");
   return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: RULES, migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
 }

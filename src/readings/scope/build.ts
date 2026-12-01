@@ -262,6 +262,12 @@ async function pluginLexiconLayers(root: string): Promise<Layer[]> {
   return layers;
 }
 
+/** Read live tuning proposals from declined advice sessions against the project's current config. */
+export function loadMirrorsTuning(root: string): import("../mirrors/advice.ts").TuningProposal[] {
+  const current = tuningAt(root);
+  return tuningProposals(keptDeclines(root), typeof current === "string" ? undefined : current);
+}
+
 /** Read the kept Scope mirror reading and live tuning proposals from disk; never runs the full mirror reading synchronously. */
 export function loadMirrorsData(root: string): import("./model.ts").MirrorsData {
   const reading = lastMirrorsScope(root);
@@ -271,9 +277,7 @@ export function loadMirrorsData(root: string): import("./model.ts").MirrorsData 
       because: "No mirror reading has been kept yet. Run `coherence query mirrors --refresh` to detect restatements, migration arrows, and side-effect motifs.",
     };
   }
-  const current = tuningAt(root);
-  const tuning = tuningProposals(keptDeclines(root), typeof current === "string" ? undefined : current);
-  return { kind: "present", reading, tuning };
+  return { kind: "present", reading, tuning: loadMirrorsTuning(root) };
 }
 
 /** Load every truth into the shell's state. Absence of the domain layer is a rendered fact. */

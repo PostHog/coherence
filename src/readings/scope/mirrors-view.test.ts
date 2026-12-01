@@ -271,12 +271,37 @@ test("recordMirrors writes a bounded Scope snapshot beside reading.json without 
   const dir = mkdtempSync(join(tmpdir(), "coherence-mirrors-scope-"));
   try {
     const manyRestatements = Array.from({ length: 215 }, (_, i) => ({
-      kind: "constant" as const,
+      kind: (i < 5 || i >= 210 ? "drift" : "constant") as "drift" | "constant",
       value: `https://service.example/endpoint-${i}`,
       sites: [{ file: `src/a${i}.ts`, line: 1 }, { file: `src/b${i}.ts`, line: 1 }],
       source: `src/a${i}.ts`,
       score: 3,
     }));
+    const overlappingMotifs = [
+      {
+        primitives: ["node:fs::renameSync", "node:fs::writeFileSync"],
+        files: 3,
+        wrappers: [{ file: "src/fs.ts", name: "writeAtomically", callers: 4 }],
+        rawFiles: 2,
+        score: 10,
+        sites: [
+          { file: "src/fs.ts", fn: "writeAtomically", line: 1, exported: true },
+          { file: "src/shared-raw.ts", fn: "save", line: 10, exported: false },
+          { file: "src/only-a.ts", fn: "saveA", line: 10, exported: false },
+        ],
+      },
+      {
+        primitives: ["node:fs::rmSync", "node:fs::mkdirSync"],
+        files: 2,
+        wrappers: [],
+        rawFiles: 2,
+        score: 8,
+        sites: [
+          { file: "src/shared-raw.ts", fn: "clean", line: 20, exported: false },
+          { file: "src/only-b.ts", fn: "cleanB", line: 20, exported: false },
+        ],
+      },
+    ];
     const reading: MirrorReading = {
       rev: "HEAD",
       commit: "1234567890abcdef",
@@ -294,7 +319,7 @@ test("recordMirrors writes a bounded Scope snapshot beside reading.json without 
       declared: [],
       rules: "rules-digest-1",
       migrations: [],
-      motifs: [],
+      motifs: overlappingMotifs,
     };
     recordMirrors(dir, reading);
     const hookRecord = lastMirrors(dir);
@@ -302,10 +327,21 @@ test("recordMirrors writes a bounded Scope snapshot beside reading.json without 
     assert.ok(hookRecord !== undefined && scopeRecord !== undefined);
     assert.equal("restatements" in hookRecord, false, "reading.json stays tiny for hooks");
     assert.equal(scopeRecord.counts.unheld, 215, "scope.json preserves authoritative unheld count");
+    assert.equal(scopeRecord.counts.drifted, 10, "scope.json preserves authoritative drifted count past the 200 cap");
     assert.equal(scopeRecord.counts.unnamed, 1, "scope.json preserves unnamed count");
+    assert.equal(scopeRecord.rawMotifFiles, 3, "rawMotifFiles deduplicates files appearing in multiple motifs");
     assert.equal(scopeRecord.unnamed?.length, 1, "scope.json keeps inspectable unnamed literals");
     assert.equal(scopeRecord.restatements.length, 200, "scope.json caps restatements at 200");
     assert.equal(scopeRecord.omittedRestatements, 15, "scope.json records omitted count");
+
+    // Drifted filter shows authoritative total and omitted-drifted notice when drifted entries fall past the 200 cap.
+    const capped = fresh();
+    capped.mirrors = { kind: "present", reading: scopeRecord, tuning: [] };
+    capped.activeView = "mirrors";
+    setViewFilter(capped, "section", "drifted");
+    const driftedHtml = renderView(capped, "mirrors").text;
+    assert.match(driftedHtml, /Drifted definitions \(10\)/);
+    assert.match(driftedHtml, /data-field="omitted-drifted"[\s\S]*5 more drifted definitions are omitted/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

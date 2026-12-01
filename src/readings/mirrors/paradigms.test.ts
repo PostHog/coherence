@@ -455,60 +455,37 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
   assert.equal(predMotifs.length, 1, "subsumed 2-primitive subset is deduplicated against its 3-primitive cluster");
   assert.deepEqual(predMotifs[0]!.wrappers, [], "boolean predicate isProjectTree is not suggested as an I/O wrapper");
 
-  // PreToolUse motif write-time advice: suggests existing wrapper, suggests extracting when none exists, and stays silent on unrelated edits to files that already had the motif.
-  const motifDir = mkdtempSync(join(tmpdir(), "coherence-motif-advice-"));
+  // Unnamed inline lists already repeated across 2+ production files in the same package trigger clean advisory guidance on a 3rd file;
+  // bare scalar literals and motifs remain off-loop (Scope / query mirrors) and never emit decide/defect mandates.
+  const adviceDir = mkdtempSync(join(tmpdir(), "coherence-unnamed-list-advice-"));
   try {
-    recordAdviceIndex(motifDir, {
-      version: ADVICE_VERSION,
-      commit: "aaa",
-      at: new Date().toISOString(),
-      importExtension: true,
-      testFolders: [],
-      quiet: [],
-      constants: [],
-      lists: [],
-      rules: [],
-      parsers: [],
-      motifs: [
-        { primitives: ["node:fs::renameSync", "node:fs::mkdirSync", "node:fs::writeFileSync"], files: 5, wrappers: [{ file: "src/shared/atomic.ts", name: "writeAtomically", callers: 4 }] },
-        { primitives: ["react::useEffect", "global::fetch"], files: 4, wrappers: [] },
-      ],
-    });
-    const loaded = loadAdvice(motifDir)!;
-    const withWrapper = adviceFor(loaded, "src/feature/save.ts", 'import { mkdirSync, renameSync, writeFileSync } from "node:fs";\nexport function save(p: string) { mkdirSync(p); writeFileSync(p, "x"); renameSync(p, p); }\n');
-    assert.equal(withWrapper.length, 1);
-    assert.equal(withWrapper[0]!.cls, "motif");
-    assert.match(withWrapper[0]!.text, /writeAtomically[\s\S]*import \{ writeAtomically \} from "\.\.\/shared\/atomic\.ts"/);
-
-    // Editing a file that ALREADY implemented the motif stays quiet (delta-only).
-    const existingRaw = 'import { mkdirSync, renameSync, writeFileSync } from "node:fs";\nexport function save(p: string) { mkdirSync(p); writeFileSync(p, "x"); renameSync(p, p); }\n';
-    assert.equal(adviceFor(loaded, "src/feature/save.ts", `${existingRaw}export const v = 1;\n`, existingRaw).length, 0);
-
-    // Unwrapped repeated pattern (files >= 3) forces a decision: extract a shared helper/hook now or log a decision + defect.
-    const noWrapper = adviceFor(loaded, "src/web/Widget.tsx", 'import { useEffect } from "react";\nexport function Widget() { useEffect(() => { void fetch("/api/pinned"); }, []); return null; }\n');
-    assert.equal(noWrapper.length, 1);
-    assert.match(noWrapper[0]!.text, /useEffect \+ fetch[\s\S]*4 files already hand-roll[\s\S]*extract a shared helper or hook now[\s\S]*decide[\s\S]*defect --file src\/web\/Widget\.tsx/);
-
-    // Unnamed inline lists and structured bare scalars already repeated across 2+ files trigger resolve-or-record advice on a 3rd file.
-    recordAdviceIndex(motifDir, {
+    recordAdviceIndex(adviceDir, {
       version: ADVICE_VERSION,
       commit: "bbb",
       at: new Date().toISOString(),
       importExtension: true,
       testFolders: [],
       quiet: [],
-      constants: [{ name: "", file: "src/a.ts", line: 4, exported: false, value: "#8b867b", copies: ["src/b.ts"], unnamed: true }],
-      lists: [{ name: "", file: "src/a.ts", line: 10, exported: false, members: ["public", "unlisted", "private"], copies: ["src/b.ts"], unnamed: true }],
+      packageDirs: ["packages/web"],
+      constants: [],
+      lists: [{ name: "inline list (line 10)", file: "src/a.ts", line: 10, exported: false, members: ["public", "unlisted", "private"], copies: ["src/b.ts"], unnamed: true }],
       rules: [],
       parsers: [],
     });
-    const unnamedLoaded = loadAdvice(motifDir)!;
-    const inlineAdvice = adviceFor(unnamedLoaded, "src/c.ts", 'export const vis = ["public", "unlisted", "private"];\nexport const ink = "#8b867b";\n');
-    assert.equal(inlineAdvice.length, 2, "both unnamed inline list and structured bare constant fire");
-    assert.match(inlineAdvice.find((a) => a.cls === "list")!.text, /already repeated inline in src\/a\.ts:10, src\/b\.ts[\s\S]*decide[\s\S]*defect --file src\/c\.ts/);
-    assert.match(inlineAdvice.find((a) => a.cls === "constant")!.text, /"#8b867b" is already repeated inline in src\/a\.ts:4, src\/b\.ts[\s\S]*decide[\s\S]*defect --file src\/c\.ts/);
+    const unnamedLoaded = loadAdvice(adviceDir)!;
+    const inlineAdvice = adviceFor(unnamedLoaded, "src/c.ts", 'export const vis = ["public", "unlisted", "private"];\n');
+    assert.equal(inlineAdvice.length, 1, "unnamed inline list fires on a 3rd same-package file");
+    assert.equal(inlineAdvice[0]!.cls, "list");
+    assert.match(inlineAdvice[0]!.text, /already repeated inline in src\/a\.ts, src\/b\.ts\. Extract one named export instead of adding another inline copy\./);
+    assert.doesNotMatch(inlineAdvice[0]!.text, /decide|defect|differs on purpose/);
     assert.equal(adviceFor(unnamedLoaded, "src/b.ts", 'export const vis = ["public", "unlisted", "private"];\n').length, 0, "known inline site is not re-advised");
+    assert.equal(adviceFor(unnamedLoaded, "packages/web/c.ts", 'export const vis = ["public", "unlisted", "private"];\n').length, 0, "another package stays quiet");
+
+    // Ordinary files using common bare literals or stdlib I/O motifs stay quiet.
+    assert.equal(adviceFor(unnamedLoaded, "src/ordinary1.ts", 'import { join } from "node:path";\nexport const pkg = (r: string) => join(r, "package.json");\n').length, 0);
+    assert.equal(adviceFor(unnamedLoaded, "src/ordinary2.ts", 'import { appendFileSync, mkdirSync } from "node:fs";\nexport function log(p: string, r: unknown) { mkdirSync(p); appendFileSync(p, JSON.stringify(r)); }\n').length, 0);
+    assert.equal(adviceFor(unnamedLoaded, "src/ordinary3.ts", 'import { spawnSync } from "node:child_process";\nexport function run() { return JSON.stringify(spawnSync("git", ["status"])); }\n').length, 0);
   } finally {
-    rmSync(motifDir, { recursive: true, force: true });
+    rmSync(adviceDir, { recursive: true, force: true });
   }
 });

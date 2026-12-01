@@ -77,7 +77,7 @@ export interface ScopeMirrorsReading {
   rules: string;
   read: number;
   unread: Record<string, number>;
-  counts: RestatementCounts & { unnamed: number };
+  counts: RestatementCounts & { unnamed: number; drifted?: number };
   restatements: Restatement[];
   omittedRestatements?: number;
   testNamed: Restatement[];
@@ -92,6 +92,8 @@ export interface ScopeMirrorsReading {
   migrationsNote?: string;
   motifs: EffectMotif[];
   omittedMotifs?: number;
+  /** Unique non-wrapper files across all motifs (before capping), so a file in multiple motifs is never counted twice. */
+  rawMotifFiles?: number;
   alarms: Finding[];
 }
 
@@ -126,7 +128,14 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
   const excluded = cap(reading.excluded, SCOPE_APART_CAP);
   const declared = cap(reading.declared, SCOPE_APART_CAP);
   const unnamed = cap(reading.unnamed ?? [], SCOPE_APART_CAP);
-  const motifs = cap(reading.motifs ?? [], SCOPE_MOTIFS_CAP);
+  const allMotifs = reading.motifs ?? [];
+  const motifs = cap(allMotifs, SCOPE_MOTIFS_CAP);
+  const drifted = reading.restatements.filter((r) => r.kind === "drift" || (r.kind === "subset" && r.odd !== undefined)).length;
+  const rawMotifFileSet = new Set<string>();
+  for (const m of allMotifs) {
+    const wrapperFiles = new Set(m.wrappers.map((w) => w.file));
+    for (const s of m.sites) if (!wrapperFiles.has(s.file)) rawMotifFileSet.add(s.file);
+  }
   const scope: ScopeMirrorsReading = {
     version: SCOPE_VERSION,
     commit: reading.commit,
@@ -135,7 +144,7 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
     rules: reading.rules,
     read: reading.read,
     unread: reading.unread,
-    counts: { ...restatementCounts(reading), unnamed: reading.unnamed?.length ?? 0 },
+    counts: { ...restatementCounts(reading), unnamed: reading.unnamed?.length ?? 0, drifted },
     restatements: rest.kept,
     ...(rest.omitted > 0 ? { omittedRestatements: rest.omitted } : {}),
     testNamed: testNamed.kept,
@@ -150,6 +159,7 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
     ...(reading.migrationsNote === undefined ? {} : { migrationsNote: reading.migrationsNote }),
     motifs: motifs.kept,
     ...(motifs.omitted > 0 ? { omittedMotifs: motifs.omitted } : {}),
+    ...(allMotifs.length > 0 ? { rawMotifFiles: rawMotifFileSet.size } : {}),
     alarms,
   };
   writeAtomically(scopePath(root), JSON.stringify(scope));
@@ -317,19 +327,20 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
   if (scope !== undefined) {
     const parts: string[] = [];
     if (scope.counts.unheld > 0) {
-      const drifted = scope.restatements.filter((r) => r.kind === "drift" || (r.kind === "subset" && r.odd !== undefined)).length;
-      parts.push(`${scope.counts.unheld} duplicated definitions${drifted > 0 ? ` (${drifted} drifted)` : ""}`);
+      const drifted = scope.counts.drifted ?? scope.restatements.filter((r) => r.kind === "drift" || (r.kind === "subset" && r.odd !== undefined)).length;
+      parts.push(`${scope.counts.unheld} unheld restatement${scope.counts.unheld === 1 ? "" : "s"}${drifted > 0 ? ` (${drifted} drifted)` : ""}`);
     }
-    if (scope.motifs.length > 0) {
-      const topMotif = scope.motifs[0]!;
-      const label = topMotif.primitives.map((p) => p.split("::").pop() ?? p).join(" + ");
-      parts.push(`${scope.motifs.length} repeated API pattern${scope.motifs.length === 1 ? "" : "s"} (top: ${label} in ${topMotif.files} files)`);
+    const totalMotifs = scope.motifs.length + (scope.omittedMotifs ?? 0);
+    if (totalMotifs > 0) {
+      const topMotif = scope.motifs[0];
+      const topNote = topMotif === undefined ? "" : ` (top: ${topMotif.primitives.map((p) => p.split("::").pop() ?? p).join(" + ")} in ${topMotif.files} files)`;
+      parts.push(`${totalMotifs} motif${totalMotifs === 1 ? "" : "s"}${topNote}`);
     }
     if (scope.migrations.length > 0) {
-      parts.push(`${scope.migrations.length} active import migration${scope.migrations.length === 1 ? "" : "s"}`);
+      parts.push(`${scope.migrations.length} migration arrow${scope.migrations.length === 1 ? "" : "s"}`);
     }
     if (parts.length > 0) {
-      lines.push(cut(`Mirrors (${asOf}; advisory): ${parts.join(", ")}. When PreToolUse flags a duplicate, migrated import, or repeated API pattern, resolve it now or log a \`decide\` and \`defect\` so future sessions see it; ${cli} query mirrors lists all.`));
+      lines.push(cut(`Mirrors (${asOf}; advisory, never blocking): ${parts.join(", ")}. ${cli} query mirrors lists them.`));
     }
   }
   return lines.join("\n");

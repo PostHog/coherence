@@ -223,12 +223,25 @@ function renderValuePreview(restatement: Restatement): Markup {
   return html`<p class="definition mirror-value"><code>${text}</code></p>`;
 }
 
+function uniqueRawMotifFiles(motifs: readonly EffectMotif[]): number {
+  const files = new Set<string>();
+  for (const m of motifs) {
+    const wrapperFiles = new Set(m.wrappers.map((w) => w.file));
+    for (const s of m.sites) if (!wrapperFiles.has(s.file)) files.add(s.file);
+  }
+  return files.size;
+}
+
+function driftedCountOf(reading: ScopeMirrorsReading): number {
+  return reading.counts.drifted ?? reading.restatements.filter(isDrifted).length;
+}
+
 function renderSummary(reading: ScopeMirrorsReading, tuning: readonly TuningProposal[]): Markup | null {
   const { counts } = reading;
-  const driftedCount = reading.restatements.filter(isDrifted).length;
+  const driftedCount = driftedCountOf(reading);
   const totalMotifs = reading.motifs.length + (reading.omittedMotifs ?? 0);
   const withWrappers = reading.motifs.filter((m) => m.wrappers.length > 0).length;
-  const rawFiles = reading.motifs.reduce((sum, m) => sum + m.rawFiles, 0);
+  const rawFiles = reading.rawMotifFiles ?? uniqueRawMotifFiles(reading.motifs);
   const groupedMigrations = groupMigrations(reading.migrations);
   const tsArrows = reading.migrations.filter((a) => a.language === "ts").length;
   const pyArrows = reading.migrations.filter((a) => a.language === "py").length;
@@ -366,11 +379,13 @@ function renderRestatement(r: Restatement, index: number, components: readonly S
 
 function renderRestatements(reading: ScopeMirrorsReading, components: readonly SpecComponent[], query: string, onlyDrifted: boolean): Markup | null {
   const pool = onlyDrifted ? reading.restatements.filter(isDrifted) : reading.restatements;
-  if (pool.length === 0) return null;
+  const driftedTotal = driftedCountOf(reading);
+  if (pool.length === 0 && (!onlyDrifted || driftedTotal === 0)) return null;
   const shown = pool.filter((r) => restatementMatches(r, query));
   const primary = query === "" && !onlyDrifted ? shown.filter((r) => !isLowPriority(r)) : shown;
   const lowPriority = query === "" && !onlyDrifted ? shown.filter(isLowPriority) : [];
-  const total = onlyDrifted ? pool.length : reading.counts.unheld;
+  const total = onlyDrifted ? driftedTotal : reading.counts.unheld;
+  const omittedDrifted = onlyDrifted ? Math.max(0, driftedTotal - pool.length) : 0;
   const heading = onlyDrifted ? "Drifted definitions" : "Duplicated definitions";
   const sublead = onlyDrifted
     ? "Copies that have already diverged — one site has a member another site lacks."
@@ -387,6 +402,9 @@ function renderRestatements(reading: ScopeMirrorsReading, components: readonly S
           <summary>Low-priority generic regexes &amp; build configs (${lowPriority.length})</summary>
           ${lowPriority.map((r, i) => renderRestatement(r, primary.length + i, components))}
         </details>`
+      : null}
+    ${omittedDrifted > 0
+      ? html`<p class="quiet" data-field="omitted-drifted">${plural(omittedDrifted, "more drifted definition is", "more drifted definitions are")} omitted from this page's cap; run <code>coherence query mirrors --restatements</code> to list every one.</p>`
       : null}
     ${!onlyDrifted && reading.omittedRestatements !== undefined && reading.omittedRestatements > 0
       ? html`<p class="quiet" data-field="omitted-restatements">${plural(reading.omittedRestatements, "more duplicated definition is", "more duplicated definitions are")} omitted from this page; run <code>coherence query mirrors --restatements</code> to list every one.</p>`
@@ -545,7 +563,7 @@ function availableSections(state: ShellState): { value: MirrorsSection; label: s
   const options: { value: MirrorsSection; label: string }[] = [{ value: "", label: "all sections" }];
   if (state.mirrors?.kind !== "present") return options;
   const r = state.mirrors.reading;
-  if (r.restatements.some(isDrifted)) options.push({ value: "drifted", label: "drifted only" });
+  if (driftedCountOf(r) > 0) options.push({ value: "drifted", label: "drifted only" });
   if (r.restatements.length > 0) options.push({ value: "restatements", label: "duplicated definitions" });
   if (r.motifs.length > 0) options.push({ value: "motifs", label: "repeated API patterns" });
   if (r.migrations.length > 0 || r.migrationsNote !== undefined) options.push({ value: "migrations", label: "import migrations" });

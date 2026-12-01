@@ -64,7 +64,7 @@ import { REVISION, TraceTail, WORKTREE, folderName, gitRecords, movesRelief, rea
 import { LayoutKeeper } from "./relief/layout-store.ts";
 import { foldOrders, loadWork as loadWorkRecords } from "../../journal/work.ts";
 import { STORE_NAMES, storeOfPath, type RecordStore } from "../../journal/stores.ts";
-import { FROM_SOURCES, SOURCE_FOLDER, buildShell, forgetPageBundle, isPageSource, loadMirrorsData, rootOptions, windowState, type BuildOptions, type Shell } from "./build.ts";
+import { FROM_SOURCES, SOURCE_FOLDER, buildShell, forgetPageBundle, isPageSource, loadMirrorsData, loadMirrorsTuning, rootOptions, windowState, type BuildOptions, type Shell } from "./build.ts";
 import { MIRRORS_DIR } from "../mirrors/recorded.ts";
 import { coverageOffLoop, type CoverageAsk } from "./coverage-reading.ts";
 import { interfaceAdapter, interfaceBounds, readingAdapters } from "./component-interfaces.ts";
@@ -101,8 +101,8 @@ export interface LiveOptions {
   coverage?: (root: string) => CoverageAsk;
 }
 
-/** A record store, the kept mirror reading, or the model: the specs, the config and the lexicons. */
-type Store = RecordStore | "model" | "mirrors";
+/** A record store, the kept mirror reading or its tuning proposals, or the model: the specs, the config and the lexicons. */
+type Store = RecordStore | "model" | "mirrors" | "mirrors-tuning";
 
 interface Cursor {
   at: string;
@@ -506,7 +506,8 @@ class LiveReading implements HttpApp {
         if (name === null) return this.traceChanged(undefined);
         const path = String(name).split(sep).join("/");
         if (path.startsWith(traces)) return this.traceChanged(path.slice(traces.length));
-        if (path.startsWith(mirrors) && (path.endsWith("/scope.json") || path.includes("/advised/"))) return this.changed("mirrors");
+        if (path.startsWith(mirrors) && path.endsWith("/scope.json")) return this.changed("mirrors");
+        if (path.startsWith(mirrors) && path.includes("/advised/")) return this.changed("mirrors-tuning");
         if (git !== undefined && movesRelief(git, join(realRoot, String(name)))) return this.gitMoved();
         const store = storeOf(String(name), this.lexicons);
         if (store !== undefined) this.changed(store);
@@ -626,13 +627,21 @@ class LiveReading implements HttpApp {
     this.send("snapshot", { state: this.sent(state), version: this.versionId });
   }
 
-  /** Read one record store (or kept mirrors) again and send what is new. Serialized, so two refreshes never interleave. */
-  private async refresh(store: RecordStore | "mirrors"): Promise<void> {
+  /** Read one record store (or kept mirrors / tuning) again and send what is new. Serialized, so two refreshes never interleave. */
+  private async refresh(store: RecordStore | "mirrors" | "mirrors-tuning"): Promise<void> {
     const base = this.base;
     if (base === undefined || this.closed) return;
     if (store === "mirrors") {
       const mirrors = loadMirrorsData(this.root);
       if (JSON.stringify(mirrors) === JSON.stringify(base.mirrors)) return;
+      base.mirrors = mirrors;
+      this.version += 1;
+      this.send("mirrors", { mirrors, version: this.versionId });
+    } else if (store === "mirrors-tuning") {
+      if (base.mirrors?.kind !== "present") return;
+      const tuning = loadMirrorsTuning(this.root);
+      if (JSON.stringify(tuning) === JSON.stringify(base.mirrors.tuning)) return;
+      const mirrors = { ...base.mirrors, tuning };
       base.mirrors = mirrors;
       this.version += 1;
       this.send("mirrors", { mirrors, version: this.versionId });
