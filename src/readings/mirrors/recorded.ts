@@ -86,6 +86,8 @@ export interface ScopeMirrorsReading {
   omittedExcluded?: number;
   declared: Restatement[];
   omittedDeclared?: number;
+  unnamed?: Restatement[];
+  omittedUnnamed?: number;
   migrations: MigrationArrow[];
   migrationsNote?: string;
   motifs: EffectMotif[];
@@ -123,6 +125,7 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
   const testNamed = cap(reading.testNamed, SCOPE_APART_CAP);
   const excluded = cap(reading.excluded, SCOPE_APART_CAP);
   const declared = cap(reading.declared, SCOPE_APART_CAP);
+  const unnamed = cap(reading.unnamed ?? [], SCOPE_APART_CAP);
   const motifs = cap(reading.motifs ?? [], SCOPE_MOTIFS_CAP);
   const scope: ScopeMirrorsReading = {
     version: SCOPE_VERSION,
@@ -141,6 +144,8 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
     ...(excluded.omitted > 0 ? { omittedExcluded: excluded.omitted } : {}),
     declared: declared.kept,
     ...(declared.omitted > 0 ? { omittedDeclared: declared.omitted } : {}),
+    ...(unnamed.kept.length > 0 ? { unnamed: unnamed.kept } : {}),
+    ...(unnamed.omitted > 0 ? { omittedUnnamed: unnamed.omitted } : {}),
     migrations: [...(reading.migrations ?? [])],
     ...(reading.migrationsNote === undefined ? {} : { migrationsNote: reading.migrationsNote }),
     motifs: motifs.kept,

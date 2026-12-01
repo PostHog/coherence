@@ -488,6 +488,26 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
     const noWrapper = adviceFor(loaded, "src/web/Widget.tsx", 'import { useEffect } from "react";\nexport function Widget() { useEffect(() => { void fetch("/api/pinned"); }, []); return null; }\n');
     assert.equal(noWrapper.length, 1);
     assert.match(noWrapper[0]!.text, /useEffect \+ fetch[\s\S]*4 files already hand-roll[\s\S]*extract a shared helper or hook now[\s\S]*decide[\s\S]*defect --file src\/web\/Widget\.tsx/);
+
+    // Unnamed inline lists and structured bare scalars already repeated across 2+ files trigger resolve-or-record advice on a 3rd file.
+    recordAdviceIndex(motifDir, {
+      version: ADVICE_VERSION,
+      commit: "bbb",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      constants: [{ name: "", file: "src/a.ts", line: 4, exported: false, value: "#8b867b", copies: ["src/b.ts"], unnamed: true }],
+      lists: [{ name: "", file: "src/a.ts", line: 10, exported: false, members: ["public", "unlisted", "private"], copies: ["src/b.ts"], unnamed: true }],
+      rules: [],
+      parsers: [],
+    });
+    const unnamedLoaded = loadAdvice(motifDir)!;
+    const inlineAdvice = adviceFor(unnamedLoaded, "src/c.ts", 'export const vis = ["public", "unlisted", "private"];\nexport const ink = "#8b867b";\n');
+    assert.equal(inlineAdvice.length, 2, "both unnamed inline list and structured bare constant fire");
+    assert.match(inlineAdvice.find((a) => a.cls === "list")!.text, /already repeated inline in src\/a\.ts:10, src\/b\.ts[\s\S]*decide[\s\S]*defect --file src\/c\.ts/);
+    assert.match(inlineAdvice.find((a) => a.cls === "constant")!.text, /"#8b867b" is already repeated inline in src\/a\.ts:4, src\/b\.ts[\s\S]*decide[\s\S]*defect --file src\/c\.ts/);
+    assert.equal(adviceFor(unnamedLoaded, "src/b.ts", 'export const vis = ["public", "unlisted", "private"];\n').length, 0, "known inline site is not re-advised");
   } finally {
     rmSync(motifDir, { recursive: true, force: true });
   }

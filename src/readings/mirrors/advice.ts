@@ -70,9 +70,9 @@ export interface AdviceIndex {
   testFolders: string[];
   /** The example apps' folders as regular expressions: files the advice never speaks in. The config's own entries are the tuning's, read at the hook. */
   quiet: string[];
-  constants: (Home & { value: string; copies: string[] })[];
+  constants: (Home & { value: string; copies: string[]; unnamed?: true })[];
   /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. */
-  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean })[];
+  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean; unnamed?: true })[];
   rules: AdviceRule[];
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
   /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
@@ -746,24 +746,39 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
   const mine = packageOf(file);
   // A script a package's bin or scripts run does its work when imported: never a home to import from.
   const runs = new Set(loaded.index.runs ?? []);
-  const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name) || packageOf(home.file) !== mine || runs.has(home.file) || tuning?.files.some((f) => f.test(home.file)) === true;
+  const skip = (home: Home & { copies: string[]; unnamed?: true }): boolean => home.file === file || home.copies.includes(file) || (home.name !== "" && imports(home.name)) || packageOf(home.file) !== mine || runs.has(home.file) || tuning?.files.some((f) => f.test(home.file)) === true;
   // Strings in comments are prose about the code, never a copy in it.
   const code = withoutComments(text);
   let bound: Set<string> | undefined;
-  const add = (cls: AdviceClass, home: Home & { copies: string[] }, body: string, values: string[] = []): void => {
-    const family = `${cls}:${home.file}:${home.name}`;
+  const add = (cls: AdviceClass, home: Home & { copies: string[]; unnamed?: true }, body: string, values: string[] = []): void => {
+    const familyKey = home.unnamed === true ? (values.length > 0 ? values.join(",") : `${home.file}:${home.line}`) : home.name;
+    const family = `${cls}:${home.file}:${familyKey}`;
     if (out.has(family) || tuning?.off.includes(cls) === true || tunedValues(tuning, values)) return;
+    if (home.unnamed === true) {
+      const others = [`${home.file}${home.line > 0 ? `:${home.line}` : ""}`, ...home.copies].slice(0, 3).join(", ");
+      const noun = cls === "list" ? "shared constant" : "named constant";
+      out.set(family, {
+        family,
+        cls,
+        home: { name: home.name || "inline copy", file: home.file, line: home.line, exported: false },
+        values,
+        text: `${body} is already repeated inline in ${others} with no ${noun} yet. Do not leave this unhandled: either extract one named export (e.g. in ${home.file}) and import it here, or log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) so future sessions see it.`,
+      });
+      return;
+    }
     bound ??= definedNames(text);
     out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)} Do not leave this unhandled: either resolve it now, mark an intentional behavioral difference (\`// differs on purpose from ${home.file}: <why>\`), or log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) so future sessions see it.`, ...(bound.has(home.name) ? { second: true as const } : {}) });
   };
 
-  // Named constants: a quoted string the index names, written again in the role a constant holds.
+  // Named constants (and structured bare literals already repeated inline in 2+ files): a quoted string in the role a constant holds.
   for (const m of code.matchAll(QUOTED)) {
     const c = loaded.byValue.get(m[2]!);
-    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
+    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) {
+      add("constant", c, c.unnamed === true ? `Restatement: ${JSON.stringify(c.value)}` : `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
+    }
   }
 
-  // Named lists: a list of three or more strings with exactly a named list's members; where order is the list's (an array, and the copy no Set), in its order too.
+  // Named lists (and unnamed lists already repeated inline in 2+ files): three or more strings with exact members; where order is the list's (an array, and the copy no Set), in its order too.
   // A list one member off, adding or lacking, is the reading's to weigh, never a write's.
   for (const m of code.matchAll(LIST)) {
     const members = [...m[1]!.matchAll(QUOTED)].map((q) => q[2]!);
@@ -774,9 +789,11 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     const mine = new Set(members);
     const equal = [...seen].filter((l) => !skip(l) && l.members.length === mine.size && l.members.every((x) => mine.has(x)) && (l.ordered !== true || asSet || l.members.join("\u0000") === [...mine].join("\u0000")));
     if (equal.length === 0) continue;
-    // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
-    const { home: l, also } = oneHome(loaded, equal, (bound ??= definedNames(text)));
-    add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
+    // Prefer named homes over unnamed inline repeats; among named homes, the one imported most.
+    const namedEqual = equal.filter((l) => l.unnamed !== true);
+    const pool = namedEqual.length > 0 ? namedEqual : equal;
+    const { home: l, also } = oneHome(loaded, pool, (bound ??= definedNames(text)));
+    add("list", l, l.unnamed === true ? "Restatement: this list" : `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
   }
 
   // Named rules: an exact copy of a named regular expression, or a `===` chain matching a named set.

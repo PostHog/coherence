@@ -303,6 +303,7 @@ test("recordMirrors writes a bounded Scope snapshot beside reading.json without 
     assert.equal("restatements" in hookRecord, false, "reading.json stays tiny for hooks");
     assert.equal(scopeRecord.counts.unheld, 215, "scope.json preserves authoritative unheld count");
     assert.equal(scopeRecord.counts.unnamed, 1, "scope.json preserves unnamed count");
+    assert.equal(scopeRecord.unnamed?.length, 1, "scope.json keeps inspectable unnamed literals");
     assert.equal(scopeRecord.restatements.length, 200, "scope.json caps restatements at 200");
     assert.equal(scopeRecord.omittedRestatements, 15, "scope.json records omitted count");
   } finally {

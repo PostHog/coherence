@@ -332,7 +332,7 @@ function renderTuning(tuning: readonly TuningProposal[], query: string): Markup 
   </section>`;
 }
 
-function renderRestatement(r: Restatement, index: number, components: readonly SpecComponent[], bucket?: "testNamed" | "excluded" | "declared"): Markup {
+function renderRestatement(r: Restatement, index: number, components: readonly SpecComponent[], bucket?: "testNamed" | "excluded" | "declared" | "unnamed"): Markup {
   const id = bucket === undefined ? mirrorRestatementId(r, index) : `mirror-${bucket}-${index + 1}-${slug(r.kind)}`;
   const drifted = isDrifted(r);
   const headline = restatementHeadline(r);
@@ -493,7 +493,7 @@ function renderApartBucket(
   items: readonly Restatement[],
   omitted: number | undefined,
   components: readonly SpecComponent[],
-  bucket: "testNamed" | "excluded" | "declared",
+  bucket: "testNamed" | "excluded" | "declared" | "unnamed",
 ): Markup | null {
   if (items.length === 0 && (omitted ?? 0) === 0) return null;
   return html`<div class="mirrors-apart-group" data-bucket="${bucket}">
@@ -507,9 +507,10 @@ function renderApart(reading: ScopeMirrorsReading, components: readonly SpecComp
   const testNamed = dedupeApart(reading.testNamed).filter((r) => restatementMatches(r, query));
   const excluded = dedupeApart(reading.excluded).filter((r) => restatementMatches(r, query));
   const declared = dedupeApart(reading.declared).filter((r) => restatementMatches(r, query));
+  const unnamed = (reading.unnamed ?? []).filter((r) => restatementMatches(r, query));
   const totalApart = reading.counts.testNamed + reading.counts.excluded + reading.counts.declared + reading.counts.unnamed;
   if (totalApart === 0 && reading.counts.held === 0) return null;
-  const matched = testNamed.length + excluded.length + declared.length;
+  const matched = testNamed.length + excluded.length + declared.length + unnamed.length;
   if (query !== "" && matched === 0 && !forceOpen) return null;
   const open = forceOpen || query !== "";
 
@@ -531,9 +532,11 @@ function renderApart(reading: ScopeMirrorsReading, components: readonly SpecComp
       ${renderApartBucket("Named in a test", testNamed, query === "" ? reading.omittedTestNamed : undefined, components, "testNamed")}
       ${renderApartBucket("Excluded by config or external ownership", excluded, query === "" ? reading.omittedExcluded : undefined, components, "excluded")}
       ${renderApartBucket("Marked intentional", declared, query === "" ? reading.omittedDeclared : undefined, components, "declared")}
-      ${reading.counts.unnamed > 0 && query === ""
-        ? html`<p class="quiet" data-field="mirrors-unnamed">${plural(reading.counts.unnamed, "bare unnamed literal is", "bare unnamed literals are")} repeated across files and tracked apart from named constants.</p>`
-        : null}
+      ${unnamed.length > 0
+        ? renderApartBucket("Bare unnamed literals", unnamed, query === "" ? reading.omittedUnnamed : undefined, components, "unnamed")
+        : reading.counts.unnamed > 0 && query === ""
+          ? html`<p class="quiet" data-field="mirrors-unnamed">${plural(reading.counts.unnamed, "bare unnamed literal is", "bare unnamed literals are")} repeated across files and tracked apart from named constants.</p>`
+          : null}
     </details>
   </section>`;
 }
