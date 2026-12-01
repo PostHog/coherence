@@ -119,7 +119,8 @@ export async function mirrorsCommand(root: string, argv: readonly string[], io: 
   if (parsed.base !== undefined) {
     let base;
     try {
-      base = await readMirrors(root, { rev: parsed.base, history: false });
+      // Family clustering is history-independent, so base can skip git history and migration scanning while staying exact.
+      base = await readMirrors(root, { rev: parsed.base, history: false, migrations: false });
     } catch (error) {
       if (!(error instanceof MirrorUnable)) throw error;
       io.err(`query mirrors: ${error.message}`);

@@ -644,7 +644,10 @@ export function restatementsOf(input: RestatementInput): Restatements {
   const importedBy = new Map<string, number>();
   for (const imports of input.imports.values()) for (const i of imports) if (i.to !== undefined) importedBy.set(i.to, (importedBy.get(i.to) ?? 0) + 1);
   const reachOf = (p: SetPair): number => Math.max(importedBy.get(p.a.file) ?? 0, importedBy.get(p.b.file) ?? 0);
-  const pairs = [...input.pairs].sort((x, y) => input.rarity.shared(y.shared) - input.rarity.shared(x.shared) || reachOf(y) - reachOf(x));
+  const pairKey = (p: SetPair): string => `${p.a.file}:${p.a.line}:${p.a.name}\u0000${p.b.file}:${p.b.line}:${p.b.name}`;
+  const pairs = [...input.pairs].sort(
+    (x, y) => input.rarity.shared(y.shared) - input.rarity.shared(x.shared) || reachOf(y) - reachOf(x) || y.jaccard - x.jaccard || pairKey(x).localeCompare(pairKey(y)),
+  );
   for (const f of pairs) {
     const { a, b } = f;
     if (a.file === b.file || !sideOk(input, a) || !sideOk(input, b)) continue;
@@ -783,9 +786,21 @@ export function restatementsOf(input: RestatementInput): Restatements {
     weigh({ kind: isRegex ? "rule" : "constant", value, sites: shown, bits, preferred, needles: [value], ...(hold === undefined ? {} : { hold }), ...(owner === undefined ? {} : { by: { key: "owned" as const, entry: owner } }), ...(idiom ? { idiom } : {}) });
   }
 
-  out.sort(byRank);
+  // Cluster families in a history-independent structural order so unheld counts and family centers never shift when git history windows move; rank by history standing after clustering.
+  const byStructure = (x: Restatement, y: Restatement): number =>
+    Number(x.buildConfig === true) - Number(y.buildConfig === true) ||
+    Number(x.idiom === true) - Number(y.idiom === true) ||
+    Number(!(x.kind === "drift" || (x.kind === "subset" && x.odd !== undefined))) - Number(!(y.kind === "drift" || (y.kind === "subset" && y.odd !== undefined))) ||
+    Number(y.crossPackage === true) - Number(x.crossPackage === true) ||
+    y.score - x.score ||
+    (x.sites[0]?.file ?? "").localeCompare(y.sites[0]?.file ?? "") ||
+    x.value.localeCompare(y.value);
+
+  out.sort(byStructure);
+  const clustered = families(out);
+  clustered.sort(byRank);
+  out.splice(0, out.length, ...clustered);
   excluded.sort(byRank);
-  out.splice(0, out.length, ...families(out));
   testNamed.sort(byRank);
   unnamed.sort(byRank);
   declared.sort(byRank);
@@ -818,6 +833,7 @@ function families(input: readonly Restatement[]): Restatement[] {
     }
     for (const site of r.sites) if (!into.sites.some((s) => s.file === site.file && s.line === site.line)) into.sites.push(site);
     into.score = Math.max(into.score, r.score);
+    if (r.standing !== undefined) into.standing = Math.min(into.standing ?? 4, r.standing);
   }
   const wordsOf = (r: Restatement): Set<string> => new Set(r.members ?? wordsIn([r.value]));
   const centers: { r: Restatement; files: Set<string>; words: Set<string>; forms: Restatement[] }[] = [];
@@ -832,7 +848,10 @@ function families(input: readonly Restatement[]): Restatement[] {
       return shared >= 2 && shared >= 0.5 * Math.min(words.size, c.words.size);
     });
     if (center === undefined) centers.push({ r, files, words, forms: [] });
-    else center.forms.push(r);
+    else {
+      center.forms.push(r);
+      if (r.standing !== undefined) center.r.standing = Math.min(center.r.standing ?? 4, r.standing);
+    }
   }
   return centers.map((c) => (c.forms.length === 0 ? c.r : { ...c.r, forms: c.forms.map((f) => ({ kind: f.kind, value: f.value, sites: f.sites })) }));
 }

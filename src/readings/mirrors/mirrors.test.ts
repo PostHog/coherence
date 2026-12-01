@@ -440,6 +440,8 @@ test("a restatement names its one source: a module every site can import, a plug
     const r = await readMirrors(specRoot, { history: false });
     assert.equal(r.testNamed.length, 0, "a .spec.md file is never counted as a test naming copies");
     assert.equal(r.restatements.length, 1, "the unheld copy stays in restatements");
+    const rHist = await readMirrors(specRoot, { history: true });
+    assert.equal(rHist.restatements.length, r.restatements.length, "unheld count is invariant to history: true vs false");
   } finally {
     rmSync(specRoot, { recursive: true, force: true });
   }
