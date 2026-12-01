@@ -83,7 +83,8 @@ function importsOf(text: string): Map<string, string> {
   }
   return out;
 }
-const DEFINES = (n: string): RegExp => new RegExp(`^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:const|let|var|function\\*?|async\\s+function|class|enum)\\s+${n.replace(/\$/g, "\\$")}\\b`);
+const escapeRe = (s: string): string => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+const DEFINES = (n: string): RegExp => new RegExp(`^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:const|let|var|function\\*?|async\\s+function|class|enum)\\s+${escapeRe(n)}\\b`);
 
 /** The definition of a name in one file at a commit: its first line and the block it opens. */
 function definitionIn(commit: string, file: string, n: string): { line: number; block: string } | undefined {
@@ -107,7 +108,7 @@ function homeOf(commit: string, from: string, n: string, spec: string | undefine
       if (def !== undefined) return { file: candidate, ...def };
     }
   }
-  const grep = tryGit(repo, "grep", "-l", "-E", `^\\s*export\\s+(const|let|var|function|async function|class|enum)\\s+${n.replace(/\$/g, "\\$")}\\b`, commit, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.mts");
+  const grep = tryGit(repo, "grep", "-l", "-E", `^\\s*export\\s+(const|let|var|function|async function|class|enum)\\s+${escapeRe(n)}\\b`, commit, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.mts");
   const files = (grep ?? "").split("\n").filter(Boolean).map((l) => l.replace(`${commit}:`, "")).filter((f) => !TEST.test(f));
   if (files.length !== 1) return undefined;
   const def = definitionIn(commit, files[0]!, n);
@@ -163,7 +164,7 @@ function mine(limit: number): Case[] {
         const hit = moved ?? literal;
         if (hit === undefined) continue;
         // The file now uses the name where it wrote the thing: the name appears in what the commit added beyond its imports.
-        if (!d.added.some((l) => !/^\s*(?:import\b|[\w$]+,?\s*$|\}\s*from\b)/.test(l) && new RegExp(`(?:^|[^\\w$.])${n.replace(/\$/g, "\\$")}\\b`).test(l))) continue;
+        if (!d.added.some((l) => !/^\s*(?:import\b|[\w$]+,?\s*$|\}\s*from\b)/.test(l) && new RegExp(`(?:^|[^\\w$.])${escapeRe(n)}\\b`).test(l))) continue;
         // A consolidation, not a move: before it, the thing was written in two places, the home (or another file this commit also emptied) and here.
         const lit = literal === undefined ? undefined : literalsOf(hit.text).find((l) => quotes(home.block, l));
         const before = definitionIn(`${commit}^`, home.file, n);

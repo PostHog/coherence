@@ -225,7 +225,8 @@ export function formatMigrationImport(
     if (!rel.startsWith(".")) rel = `./${rel}`;
     spec = importExtension ? rel : rel.replace(TS_INDEX_EXT, "").replace(TS_EXT, "");
   }
-  if (sym === "default") return `import ${posix.basename(mod)} from "${spec}"`;
-  if (sym === "*" || sym === "") return `import * as ${posix.basename(mod)} from "${spec}"`;
+  const ident = posix.basename(mod).replace(/[^A-Za-z0-9_$]+([A-Za-z0-9_$]?)/g, (_, c: string) => c.toUpperCase()).replace(/^(\d)/, "_$1") || "mod";
+  if (sym === "default") return `import ${ident} from "${spec}"`;
+  if (sym === "*" || sym === "") return `import * as ${ident} from "${spec}"`;
   return `import { ${sym} } from "${spec}"`;
 }

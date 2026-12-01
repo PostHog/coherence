@@ -200,6 +200,11 @@ test("scoped migration arrows mine directional replacements, enforce netDelta < 
       'import { map } from "lodash/fp"',
       "npm subpath package import is preserved verbatim"
     );
+    assert.equal(
+      formatMigrationImport({ language: "ts", to: "posthog-js::default" }, "src/pages/Home.ts", false),
+      'import posthogJs from "posthog-js"',
+      "hyphenated package default import formats as a valid JS identifier"
+    );
 
     // Tie-break: a same-symbol arrow beats a non-same-symbol swap even when the weaker swap touched more files.
     const chosen = adviceMigrationsOf([
