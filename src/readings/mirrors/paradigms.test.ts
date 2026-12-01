@@ -454,4 +454,41 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
   const predMotifs = effectMotifsOf(predFns, new Map([["src/shared/check.ts::isProjectTree", 5]]), 50);
   assert.equal(predMotifs.length, 1, "subsumed 2-primitive subset is deduplicated against its 3-primitive cluster");
   assert.deepEqual(predMotifs[0]!.wrappers, [], "boolean predicate isProjectTree is not suggested as an I/O wrapper");
+
+  // PreToolUse motif write-time advice: suggests existing wrapper, suggests extracting when none exists, and stays silent on unrelated edits to files that already had the motif.
+  const motifDir = mkdtempSync(join(tmpdir(), "coherence-motif-advice-"));
+  try {
+    recordAdviceIndex(motifDir, {
+      version: ADVICE_VERSION,
+      commit: "aaa",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      constants: [],
+      lists: [],
+      rules: [],
+      parsers: [],
+      motifs: [
+        { primitives: ["node:fs::renameSync", "node:fs::mkdirSync", "node:fs::writeFileSync"], files: 5, wrappers: [{ file: "src/shared/atomic.ts", name: "writeAtomically", callers: 4 }] },
+        { primitives: ["react::useEffect", "global::fetch"], files: 4, wrappers: [] },
+      ],
+    });
+    const loaded = loadAdvice(motifDir)!;
+    const withWrapper = adviceFor(loaded, "src/feature/save.ts", 'import { mkdirSync, renameSync, writeFileSync } from "node:fs";\nexport function save(p: string) { mkdirSync(p); writeFileSync(p, "x"); renameSync(p, p); }\n');
+    assert.equal(withWrapper.length, 1);
+    assert.equal(withWrapper[0]!.cls, "motif");
+    assert.match(withWrapper[0]!.text, /writeAtomically[\s\S]*import \{ writeAtomically \} from "\.\.\/shared\/atomic\.ts"/);
+
+    // Editing a file that ALREADY implemented the motif stays quiet (delta-only).
+    const existingRaw = 'import { mkdirSync, renameSync, writeFileSync } from "node:fs";\nexport function save(p: string) { mkdirSync(p); writeFileSync(p, "x"); renameSync(p, p); }\n';
+    assert.equal(adviceFor(loaded, "src/feature/save.ts", `${existingRaw}export const v = 1;\n`, existingRaw).length, 0);
+
+    // Unwrapped repeated pattern (files >= 3) advises extracting a shared helper/hook.
+    const noWrapper = adviceFor(loaded, "src/web/Widget.tsx", 'import { useEffect } from "react";\nexport function Widget() { useEffect(() => { void fetch("/api/pinned"); }, []); return null; }\n');
+    assert.equal(noWrapper.length, 1);
+    assert.match(noWrapper[0]!.text, /useEffect \+ fetch[\s\S]*4 files already hand-roll[\s\S]*extracting a shared helper or hook/);
+  } finally {
+    rmSync(motifDir, { recursive: true, force: true });
+  }
 });

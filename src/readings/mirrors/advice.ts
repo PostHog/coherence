@@ -54,6 +54,12 @@ export type AdviceRule = Home &
     copies: string[];
   };
 
+export interface AdviceMotif {
+  primitives: string[];
+  files: number;
+  wrappers: { file: string; name: string; callers: number }[];
+}
+
 export interface AdviceIndex {
   version: number;
   commit: string;
@@ -71,6 +77,8 @@ export interface AdviceIndex {
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
   /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
   migrations?: MigrationArrow[];
+  /** Repeated API / side-effect motifs across production files: PreToolUse advises reusing an existing shared helper or extracting one. */
+  motifs?: AdviceMotif[];
   /** A test that already holds a copy equal across a boundary: the precedent a file that cannot import is pointed to. */
   precedent?: string;
   /** For each home's file, the project files it imports, directly or not: a file among them importing the home back would make a cycle. */
@@ -182,7 +190,7 @@ export interface AdviceTuning {
   off: readonly AdviceClass[];
 }
 
-export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration"];
+export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration", "motif"];
 export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
 const NO_TUNING: AdviceTuning = { files: [], values: [], adviceValues: [], off: [] };
 
@@ -489,7 +497,7 @@ export function withOverlay(root: string, session: string | undefined, loaded: L
 
 /* ------------------------------------------------------------- the lookup */
 
-export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration";
+export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration" | "motif";
 
 export interface Advice {
   /** The family: one class and one home, the unit a session is told once. */
@@ -795,6 +803,62 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
       }
     }
   }
+
+  // Repeated API / side-effect motifs: advise reusing an existing shared helper (or extracting one) when a write newly introduces all primitives of a tracked motif.
+  const motifs = loaded.index.motifs;
+  if (motifs !== undefined && motifs.length > 0 && tuning?.off.includes("motif") !== true) {
+    const combined = existing === "" ? text : `${existing}\n${text}`;
+    const combinedImports = extractImports(file, combined);
+    const existingCode = existing === "" ? "" : withoutComments(existing);
+    const existingImports = existing === "" ? new Set<string>() : extractImports(file, existing);
+    const hasPrim = (srcCode: string, srcImports: ReadonlySet<string>, prim: string): boolean => {
+      const [mod, sym] = splitImport(prim);
+      if (sym === "") return false;
+      if (mod === "global") {
+        if (sym.startsWith("new ")) return new RegExp(`\\bnew\\s+${escapeValue(sym.slice(4))}\\b`).test(srcCode);
+        if (sym.includes(".")) return srcCode.includes(sym);
+        return new RegExp(`\\b${escapeValue(sym)}\\b`).test(srcCode);
+      }
+      const altMod = mod.startsWith("node:") ? mod.slice(5) : `node:${mod}`;
+      const importedPrim = srcImports.has(prim) || srcImports.has(`${altMod}::${sym}`) || srcImports.has(`${mod}::*`) || srcImports.has(`${altMod}::*`);
+      if (!importedPrim) return false;
+      return new RegExp(`\\b${escapeValue(sym)}\\b`).test(srcCode);
+    };
+    const shortPrim = (p: string): string => {
+      const [, sym] = splitImport(p);
+      return sym || p;
+    };
+    for (const motif of motifs) {
+      if (motif.primitives.length < 2) continue;
+      if (!motif.primitives.every((p) => hasPrim(code, combinedImports, p))) continue;
+      // Delta-only: an existing file that already implemented this motif stays quiet on unrelated edits.
+      if (existingCode !== "" && motif.primitives.every((p) => hasPrim(existingCode, existingImports, p))) continue;
+      if (motif.wrappers.some((w) => w.file === file || imports(w.name))) continue;
+      const family = `motif:${[...motif.primitives].sort().join("+")}`;
+      if (out.has(family) || tunedMigrationValues(tuning, motif.primitives)) continue;
+      const samePkgWrappers = motif.wrappers.filter((w) => packageOf(w.file) === mine && !runs.has(w.file) && tuning?.files.some((f) => f.test(w.file)) !== true);
+      const label = motif.primitives.map(shortPrim).join(" + ");
+      const best = samePkgWrappers[0];
+      if (best !== undefined) {
+        const home: Home = { name: best.name, file: best.file, line: 0, exported: true };
+        out.set(family, {
+          family,
+          cls: "motif",
+          home,
+          values: [...motif.primitives],
+          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already do; \`${best.name}\` in ${best.file} (${best.callers} callers) already wraps it. Reuse it: ${importLine(loaded, file, home)}.`,
+        });
+      } else if (motif.files >= 3) {
+        out.set(family, {
+          family,
+          cls: "motif",
+          home: { name: label, file, line: 0, exported: false },
+          values: [...motif.primitives],
+          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already hand-roll with no shared helper yet. Consider extracting a shared helper or hook instead of adding another inline copy.`,
+        });
+      }
+    }
+  }
   return [...out.values()];
 }
 
@@ -1026,7 +1090,7 @@ export function adviceStopText(root: string, session: string | undefined): strin
       const [, home, name] = family.split(":");
       return `${name} is defined in both ${home} and ${file}`;
     });
-  const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined && !family.startsWith("migration:")).sort((x, y) => y[1] - x[1]);
+  const twice = Object.entries(state.writes).filter(([family, n]) => n >= 2 && state.second?.[family] === undefined && !family.startsWith("migration:") && !family.startsWith("motif:")).sort((x, y) => y[1] - x[1]);
   const current = tuningAt(root);
   const tuning = tuningText(tuningProposals(Object.values(state.declines ?? {}), typeof current === "string" ? undefined : current));
   if (twice.length === 0 && both.length === 0) return tuning;

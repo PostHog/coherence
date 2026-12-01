@@ -297,7 +297,7 @@ function cut(line: string): string {
  * two, the rest counted), and one when it left the project's code unread.
  * Nothing when no reading was kept or it surfaces nothing. Advisory, labeled with the commit and time it read.
  */
-export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: string): string {
+export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: string, scope?: ScopeMirrorsReading): string {
   if (recorded === undefined) return "";
   const lines: string[] = [];
   const asOf = `the mirror reading at ${recorded.commit.slice(0, 7)}, ${recorded.at.slice(0, 16).replace("T", " ")} UTC`;
@@ -309,11 +309,29 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
   }
   for (const f of recorded.alarms.slice(0, ORIENT_ALARMS)) lines.push(cut(`Hand list drifted (${asOf}): ${alarmText(f)}.`));
   if (recorded.alarms.length > ORIENT_ALARMS) lines.push(`and ${recorded.alarms.length - ORIENT_ALARMS} more drifted lists of files: ${cli} query mirrors`);
+  if (scope !== undefined) {
+    const parts: string[] = [];
+    if (scope.counts.unheld > 0) {
+      const drifted = scope.restatements.filter((r) => r.kind === "drift" || (r.kind === "subset" && r.odd !== undefined)).length;
+      parts.push(`${scope.counts.unheld} duplicated definitions${drifted > 0 ? ` (${drifted} drifted)` : ""}`);
+    }
+    if (scope.motifs.length > 0) {
+      const topMotif = scope.motifs[0]!;
+      const label = topMotif.primitives.map((p) => p.split("::").pop() ?? p).join(" + ");
+      parts.push(`${scope.motifs.length} repeated API pattern${scope.motifs.length === 1 ? "" : "s"} (top: ${label} in ${topMotif.files} files)`);
+    }
+    if (scope.migrations.length > 0) {
+      parts.push(`${scope.migrations.length} active import migration${scope.migrations.length === 1 ? "" : "s"}`);
+    }
+    if (parts.length > 0) {
+      lines.push(cut(`Mirrors (${asOf}; advisory): ${parts.join(", ")}. PreToolUse advises before duplicates, migrated imports, or repeated API patterns land; ${cli} query mirrors lists all.`));
+    }
+  }
   return lines.join("\n");
 }
 
 /** Orient's block: the lines above from the last kept reading, followed by a blank line, or nothing. */
 export function mirrorBlock(root: string, cli: string): string {
-  const text = orientMirrorText(lastMirrors(root), cli);
+  const text = orientMirrorText(lastMirrors(root), cli, lastMirrorsScope(root));
   return text === "" ? "" : `${text}\n\n`;
 }
