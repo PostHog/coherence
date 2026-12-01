@@ -443,4 +443,15 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
   const chainMotifs = effectMotifsOf(chainFns, new Map(), 200);
   assert.ok(chainMotifs.length > 0);
   assert.ok(chainMotifs.every((m) => m.primitives.length <= 6), `no motif snowballs past 6 primitives (saw ${Math.max(...chainMotifs.map((m) => m.primitives.length))})`);
+
+  // Domain predicates (is*, has*) are never suggested as reusable wrappers, and subsumed 2-prim subsets are deduplicated.
+  const predFns = [
+    { file: "src/shared/check.ts", fn: "isProjectTree", line: 1, exported: true, primitives: ["node:fs::mkdirSync", "node:fs::renameSync", "node:fs::writeFileSync"] },
+    { file: "src/x1.ts", fn: "save1", line: 1, exported: false, primitives: ["node:fs::mkdirSync", "node:fs::renameSync", "node:fs::writeFileSync"] },
+    { file: "src/x2.ts", fn: "save2", line: 1, exported: false, primitives: ["node:fs::mkdirSync", "node:fs::renameSync", "node:fs::writeFileSync"] },
+    { file: "src/x3.ts", fn: "save3", line: 1, exported: false, primitives: ["node:fs::mkdirSync", "node:fs::renameSync"] },
+  ];
+  const predMotifs = effectMotifsOf(predFns, new Map([["src/shared/check.ts::isProjectTree", 5]]), 50);
+  assert.equal(predMotifs.length, 1, "subsumed 2-primitive subset is deduplicated against its 3-primitive cluster");
+  assert.deepEqual(predMotifs[0]!.wrappers, [], "boolean predicate isProjectTree is not suggested as an I/O wrapper");
 });

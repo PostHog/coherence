@@ -1881,8 +1881,8 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     pairs,
     values: ctx.values,
     typed: ctx.typed,
-    // The tests themselves, without the fixtures they build from: what can name copies.
-    tests: new Map([...texts].filter(([file]) => isTest(file) && !FIXTURE.test(file))),
+    // The tests themselves, without Markdown specs/docs or fixtures: what can name copies.
+    tests: new Map([...texts].filter(([file]) => !DOC_FILE.test(file) && isTest(file) && !FIXTURE.test(file))),
     imports,
     untyped: ctx.untyped,
     plugins: manifests.map((m) => dirname(m)),

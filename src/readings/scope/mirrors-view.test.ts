@@ -184,7 +184,7 @@ test("Mirrors view renders kept detections: restatements, migration arrows, side
   state.mirrors = sampleMirrors();
   const full = renderView(state, "mirrors").text;
   assert.match(full, /commit <code>abc1234<\/code>/);
-  assert.match(full, /42 code files read · unread: 3 \.rs/);
+  assert.match(full, /42 code files read · 3 \.rs skipped \(not parsed\)/);
   assert.match(full, /data-field="mirrors-alarms"/);
   assert.match(full, /ALL_FILES/);
   assert.match(full, /data-field="mirrors-tuning"/);
@@ -192,14 +192,27 @@ test("Mirrors view renders kept detections: restatements, migration arrows, side
   assert.match(full, /node:child_process::spawnSync/);
   assert.match(full, /posthog\.models\.team::Team/);
   assert.match(full, /data-field="migrations-note"/);
-  assert.match(full, /STORE_MODES/);
+  assert.match(full, /STORE_MODES \/ DOOR_MODES/);
   assert.match(full, /data-field="drift-odd"[\s\S]*delta[\s\S]*src\/api\/door\.ts:12/);
   assert.match(full, /node:fs:renameSync/);
   assert.match(full, /writeAtomically/);
+  assert.match(full, /Raw call sites \(1 in 3 files\)/);
   assert.match(full, /data-field="mirrors-apart"/);
   assert.match(full, /parity\.test\.ts/);
   assert.match(full, /intentionally distinct timeout budgets/);
   assert.match(full, /2 bare unnamed literals/);
+
+  // Empty mirror classes are omitted from body, summary tiles, and Show dropdown
+  const emptyMigrations = fresh();
+  const sampleNoMig = sampleMirrors();
+  assert.ok(sampleNoMig.kind === "present");
+  sampleNoMig.reading.migrations = [];
+  delete sampleNoMig.reading.migrationsNote;
+  emptyMigrations.mirrors = sampleNoMig;
+  const noMigHtml = renderView(emptyMigrations, "mirrors").text;
+  assert.doesNotMatch(noMigHtml, /data-field="mirrors-migrations"/);
+  assert.doesNotMatch(noMigHtml, /data-stat="migrations"/);
+  assert.doesNotMatch(noMigHtml, /<option value="migrations"/);
 
   // Deep links on every rendered mirror card resolve to "mirrors"
   const mirrorIds = [...full.matchAll(/id="(mirror-[^"]+)"/g)].map((m) => m[1]!);
@@ -210,6 +223,11 @@ test("Mirrors view renders kept detections: restatements, migration arrows, side
 
   // Section filter narrows to one category at a time
   state.activeView = "mirrors";
+  setViewFilter(state, "section", "drifted");
+  const onlyDrifted = renderView(state, "mirrors").text;
+  assert.match(onlyDrifted, /STORE_MODES \/ DOOR_MODES/);
+  assert.doesNotMatch(onlyDrifted, /INGEST_URL/);
+
   setViewFilter(state, "section", "migrations");
   const onlyMigrations = renderView(state, "mirrors").text;
   assert.match(onlyMigrations, /data-field="mirrors-migrations"/);
@@ -231,8 +249,8 @@ test("Mirrors view renders kept detections: restatements, migration arrows, side
   const searched = renderView(state, "mirrors").text;
   assert.match(searched, /posthog\.models\.team::Team/);
   assert.doesNotMatch(searched, /node:child_process::spawnSync/);
-  assert.match(searched, /No unheld restatement matches/);
-  assert.match(searched, /No side-effect motif matches/);
+  assert.match(searched, /No entry matches/);
+  assert.match(searched, /No repeated API pattern matches/);
 
   // Live SSE update & snapshot merge keep mirrors in sync
   const nextMirrors = sampleMirrors();

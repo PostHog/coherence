@@ -410,7 +410,7 @@ function sourceInput(imports: Record<string, string[]>, extra: Partial<Restateme
   };
 }
 
-test("a restatement names its one source: a module every site can import, a plugin's manifest for a language's fact, or a test where a site cannot import it", () => {
+test("a restatement names its one source: a module every site can import, a plugin's manifest for a language's fact, or a test where a site cannot import it", async () => {
   const core = { "src/a/one.ts": ["src/a/util.ts"], "src/b/two.ts": ["src/a/util.ts"], "src/a/util.ts": [] };
   assert.equal(sourceOf(sourceInput(core), ["src/a/one.ts", "src/b/two.ts"], ["src/b/two.ts"]), "one module, src/b/two.ts, imported by the rest", "the site that binds the value to a name, when every other site can import it");
 
@@ -425,6 +425,24 @@ test("a restatement names its one source: a module every site can import, a plug
   assert.equal(sourceOf(apart, ["src/status.ts", "src/a/one.ts"], ["src/a/one.ts"]), "one module, src/status.ts, imported by the rest", "a file kept self-contained imports nothing, so it is the home the rest import");
   assert.match(sourceOf(apart, ["src/status.ts", "src/line.ts"], []), /a test that holds the other copies equal to it: src\/(line|status)\.ts imports nothing of the project's$/, "two files kept self-contained are held by a test");
   assert.equal(sourceOf(apart, ["src/a/scene.ts", "src/a/one.ts"], []), "hold the copies equal by a test: src/a/scene.ts is not type-checked");
+
+  // Markdown specs (*.spec.md) are never counted as tests naming copies, and manifest/test sources never append an export step.
+  const specRoot = mkdtempSync(join(tmpdir(), "coherence-spec-not-test-"));
+  try {
+    const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: specRoot, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(specRoot, "src"), { recursive: true });
+    writeFileSync(join(specRoot, "src/a.ts"), 'const MODES = ["alpha_mode", "beta_mode", "gamma_mode", "delta_mode"];\nexport const x = MODES;\n');
+    writeFileSync(join(specRoot, "src/b.ts"), 'const MODES = ["alpha_mode", "beta_mode", "gamma_mode", "delta_mode"];\nexport const y = MODES;\n');
+    writeFileSync(join(specRoot, "src/App.spec.md"), "# App\nMentions src/a.ts and src/b.ts and MODES in prose.\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "init");
+    const r = await readMirrors(specRoot, { history: false });
+    assert.equal(r.testNamed.length, 0, "a .spec.md file is never counted as a test naming copies");
+    assert.equal(r.restatements.length, 1, "the unheld copy stays in restatements");
+  } finally {
+    rmSync(specRoot, { recursive: true, force: true });
+  }
 });
 
 test("the history is read as a stream within bounds: newest first, stopping at a count of commits or a number of diff lines, never one string of the whole log", async () => {

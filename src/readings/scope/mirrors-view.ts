@@ -1,7 +1,7 @@
 /**
- * The Mirrors view: what the mirror reading detected in this repository.
- * Unheld restatements, git-mined migration arrows, bounded side-effect motifs,
- * closure alarms, counted-apart buckets, and live tuning proposals.
+ * The Mirrors view: duplicated definitions, repeated API patterns, active
+ * import migrations, drifted file lists, and tuning proposals from the mirror
+ * reading. Empty classes are omitted so the page leads with active findings.
  *
  * Pure function from `ShellState` to markup, bundled for the browser with zero
  * Node imports.
@@ -14,15 +14,11 @@ import type { TuningProposal } from "../mirrors/advice.ts";
 import type { EffectMotif, Finding, MigrationArrow, Restatement, RestatementKind } from "../mirrors/model.ts";
 import type { ScopeMirrorsReading } from "../mirrors/recorded.ts";
 
-const STANDING_LABEL: Record<number, string> = {
-  1: "already diverged",
-  2: "changed apart",
-  3: "changed together",
-  4: "unchanged",
-};
+const MIRRORS_LEAD =
+  "As a project develops, the same lists, rules, and ways of doing work tend to proliferate across files and components. That makes change harder and invites silent drift, where one copy moves forward while the others fall behind. Each entry here is advisory — use it to decide what belongs in one shared home, what a type or test should hold together, and what differs on purpose.";
 
 const KIND_LABEL: Record<RestatementKind, string> = {
-  drift: "drift",
+  drift: "drifted list",
   subset: "subset",
   rule: "rule",
   parser: "parser",
@@ -30,17 +26,111 @@ const KIND_LABEL: Record<RestatementKind, string> = {
   copy: "copy",
 };
 
-const SECTIONS: readonly { value: MirrorsSection; label: string }[] = [
-  { value: "", label: "all sections" },
-  { value: "restatements", label: "restatements" },
-  { value: "migrations", label: "migration arrows" },
-  { value: "motifs", label: "side-effect motifs" },
-  { value: "apart", label: "counted apart" },
-];
+interface MigrationGroup {
+  toModule: string;
+  scope: string;
+  language: "ts" | "py";
+  arrows: MigrationArrow[];
+  maxFiles: number;
+  commits: string[];
+  minDirectionality: number;
+  targetFile: string | undefined;
+}
 
-export function mirrorArrowId(arrow: MigrationArrow, index: number): string {
-  const tail = arrow.from.split("::").pop() ?? arrow.from;
-  return `mirror-arrow-${index + 1}-${slug(tail) || "import"}`;
+function splitImport(spec: string): { mod: string; sym: string } {
+  const idx = spec.lastIndexOf("::");
+  return idx < 0 ? { mod: spec, sym: "" } : { mod: spec.slice(0, idx), sym: spec.slice(idx + 2) };
+}
+
+function shortPrim(prim: string): string {
+  const idx = prim.lastIndexOf("::");
+  if (idx >= 0) return prim.slice(idx + 2);
+  const colon = prim.lastIndexOf(":");
+  return colon >= 0 ? prim.slice(colon + 1) : prim;
+}
+
+function isDrifted(r: Restatement): boolean {
+  return r.kind === "drift" || (r.kind === "subset" && r.odd !== undefined);
+}
+
+function isLowPriority(r: Restatement): boolean {
+  return r.idiom === true || r.buildConfig === true;
+}
+
+function restatementHeadline(r: Restatement): string {
+  const names = [...new Set(r.sites.map((s) => s.name).filter((n): n is string => n !== undefined && n !== ""))];
+  if (names.length === 1) return names[0]!;
+  if (names.length === 2) return `${names[0]} / ${names[1]}`;
+  if (names.length > 2) return `${names[0]}, ${names[1]} (+${names.length - 2})`;
+  if (r.members !== undefined && r.members.length > 0) {
+    const head = r.members.slice(0, 4).join(", ");
+    return r.members.length > 4 ? `${head}, …` : head;
+  }
+  return r.value.length > 64 ? `${r.value.slice(0, 63)}…` : r.value;
+}
+
+function motifHeadline(motif: EffectMotif): string {
+  return motif.primitives.map(shortPrim).join(" + ");
+}
+
+function groupMigrations(arrows: readonly MigrationArrow[]): MigrationGroup[] {
+  const byKey = new Map<string, MigrationGroup>();
+  for (const arrow of arrows) {
+    const { mod: toModule } = splitImport(arrow.to);
+    const key = `${arrow.language}\u0000${arrow.scope}\u0000${toModule}`;
+    const existing = byKey.get(key);
+    if (existing === undefined) {
+      byKey.set(key, {
+        toModule,
+        scope: arrow.scope,
+        language: arrow.language,
+        arrows: [arrow],
+        maxFiles: arrow.files,
+        commits: [...arrow.commits],
+        minDirectionality: arrow.directionality,
+        targetFile: arrow.targetFile,
+      });
+    } else {
+      existing.arrows.push(arrow);
+      existing.maxFiles = Math.max(existing.maxFiles, arrow.files);
+      for (const sha of arrow.commits) if (!existing.commits.includes(sha)) existing.commits.push(sha);
+      existing.minDirectionality = Math.min(existing.minDirectionality, arrow.directionality);
+      existing.targetFile ??= arrow.targetFile;
+    }
+  }
+  return [...byKey.values()].sort((a, b) => b.maxFiles - a.maxFiles || b.arrows.length - a.arrows.length || a.toModule.localeCompare(b.toModule));
+}
+
+/** Merge pairwise excluded copies that share the exact same member list and exclusion rule into one card. */
+function dedupeApart(items: readonly Restatement[]): Restatement[] {
+  const out: Restatement[] = [];
+  const byKey = new Map<string, Restatement>();
+  for (const r of items) {
+    const key =
+      r.kind === "copy" && r.members !== undefined
+        ? `${r.by?.key ?? ""}\u0000${r.by?.entry ?? ""}\u0000${r.test ?? ""}\u0000${[...r.members].sort().join("\u0000")}`
+        : undefined;
+    const into = key === undefined ? undefined : byKey.get(key);
+    if (into === undefined) {
+      const copy: Restatement = { ...r, sites: [...r.sites] };
+      out.push(copy);
+      if (key !== undefined) byKey.set(key, copy);
+    } else {
+      const seen = new Set(into.sites.map((s) => `${s.file}:${s.line}`));
+      for (const s of r.sites) {
+        if (!seen.has(`${s.file}:${s.line}`)) {
+          into.sites.push(s);
+          seen.add(`${s.file}:${s.line}`);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export function mirrorArrowId(group: Pick<MigrationGroup, "toModule" | "scope">, index: number): string {
+  const tail = group.toModule.split("/").pop() ?? group.toModule;
+  return `mirror-migration-${index + 1}-${slug(tail) || "import"}`;
 }
 
 export function mirrorRestatementId(restatement: Restatement, index: number): string {
@@ -48,7 +138,7 @@ export function mirrorRestatementId(restatement: Restatement, index: number): st
 }
 
 export function mirrorMotifId(motif: EffectMotif, index: number): string {
-  return `mirror-motif-${index + 1}-${slug(motif.primitives[0] ?? "motif") || "motif"}`;
+  return `mirror-motif-${index + 1}-${slug(shortPrim(motif.primitives[0] ?? "pattern")) || "pattern"}`;
 }
 
 function mirrorAlarmId(finding: Finding, index: number): string {
@@ -68,7 +158,7 @@ function unreadSummary(unread: Record<string, number>): string | null {
     .filter(([, n]) => n > 0)
     .sort((a, b) => b[1] - a[1]);
   if (entries.length === 0) return null;
-  return entries.map(([ext, n]) => `${n} ${ext}`).join(", ");
+  return `${entries.map(([ext, n]) => `${n} ${ext}`).join(", ")} skipped (not parsed)`;
 }
 
 function arrowMatches(arrow: MigrationArrow, query: string): boolean {
@@ -79,7 +169,6 @@ function arrowMatches(arrow: MigrationArrow, query: string): boolean {
     arrow.language === "ts" ? "typescript ts" : "python py",
     arrow.scope || "root",
     arrow.targetFile,
-    arrow.sameSymbol ? "same symbol" : "swap",
     arrow.commits,
   );
 }
@@ -88,6 +177,7 @@ function restatementMatches(r: Restatement, query: string): boolean {
   return textMatches(
     query,
     r.kind,
+    KIND_LABEL[r.kind],
     r.value,
     r.members,
     r.source,
@@ -98,7 +188,6 @@ function restatementMatches(r: Restatement, query: string): boolean {
     r.by?.key,
     r.by?.entry,
     r.sites.map((s) => `${s.file}:${s.line} ${s.name ?? ""}`),
-    r.forms?.map((f) => `${f.kind} ${f.value}`),
   );
 }
 
@@ -106,6 +195,7 @@ function motifMatches(m: EffectMotif, query: string): boolean {
   return textMatches(
     query,
     m.primitives,
+    m.primitives.map(shortPrim),
     m.wrappers.map((w) => `${w.name} ${w.file}`),
     m.sites.map((s) => `${s.file}:${s.line} ${s.fn}`),
   );
@@ -123,7 +213,7 @@ function renderComponentTag(file: string, components: readonly SpecComponent[]):
 
 function renderValuePreview(restatement: Restatement): Markup {
   if (restatement.members !== undefined && restatement.members.length > 0) {
-    const shown = restatement.members.slice(0, 12);
+    const shown = restatement.members.slice(0, 14);
     const extra = restatement.members.length - shown.length;
     return html`<p class="definition mirror-members">${shown.map(
       (m) => html`<code class="mirror-chip">${m}</code>`,
@@ -133,51 +223,84 @@ function renderValuePreview(restatement: Restatement): Markup {
   return html`<p class="definition mirror-value"><code>${text}</code></p>`;
 }
 
-function renderSummary(reading: ScopeMirrorsReading, tuning: readonly TuningProposal[]): Markup {
+function renderSummary(reading: ScopeMirrorsReading, tuning: readonly TuningProposal[]): Markup | null {
   const { counts } = reading;
-  const tsArrows = reading.migrations.filter((a) => a.language === "ts").length;
-  const pyArrows = reading.migrations.filter((a) => a.language === "py").length;
-  const arrowParts = [
-    pyArrows > 0 ? `${pyArrows} Python` : null,
-    tsArrows > 0 ? `${tsArrows} TypeScript` : null,
-  ].filter((p): p is string => p !== null);
-
+  const driftedCount = reading.restatements.filter(isDrifted).length;
   const totalMotifs = reading.motifs.length + (reading.omittedMotifs ?? 0);
   const withWrappers = reading.motifs.filter((m) => m.wrappers.length > 0).length;
-  const rawSites = reading.motifs.reduce((sum, m) => sum + m.rawFiles, 0);
+  const rawFiles = reading.motifs.reduce((sum, m) => sum + m.rawFiles, 0);
+  const groupedMigrations = groupMigrations(reading.migrations);
+  const tsArrows = reading.migrations.filter((a) => a.language === "ts").length;
+  const pyArrows = reading.migrations.filter((a) => a.language === "py").length;
+  const langParts = [pyArrows > 0 ? `${pyArrows} Python` : null, tsArrows > 0 ? `${tsArrows} TypeScript` : null].filter((p): p is string => p !== null);
 
-  return html`<div class="mirrors-summary" data-field="mirrors-summary">
-    <div class="mirror-stat" data-stat="restatements">
-      <p class="mirror-stat-label">Unheld restatements</p>
+  const dupSub = [
+    driftedCount > 0 ? `${driftedCount} drifted` : null,
+    counts.held > 0 ? `${counts.held} already held by code` : null,
+    counts.testNamed > 0 ? `${counts.testNamed} named in tests` : null,
+    counts.excluded > 0 ? `${counts.excluded} excluded` : null,
+    counts.declared > 0 ? `${counts.declared} marked intentional` : null,
+  ].filter((p): p is string => p !== null);
+
+  const tiles: Markup[] = [];
+  if (counts.unheld > 0) {
+    tiles.push(html`<div class="mirror-stat" data-stat="restatements">
+      <p class="mirror-stat-label">Duplicated definitions</p>
       <p class="mirror-stat-value">${counts.unheld}</p>
-      <p class="mirror-stat-sub quiet">${counts.held} held · ${counts.testNamed} test-named · ${counts.excluded} excluded · ${counts.declared} declared${counts.unnamed > 0 ? ` · ${counts.unnamed} unnamed` : ""}</p>
-    </div>
-    <div class="mirror-stat" data-stat="migrations">
-      <p class="mirror-stat-label">Migration arrows</p>
-      <p class="mirror-stat-value">${reading.migrations.length}</p>
-      <p class="mirror-stat-sub quiet">${arrowParts.length > 0 ? arrowParts.join(" · ") : "no live scoped migrations"}</p>
-    </div>
-    <div class="mirror-stat" data-stat="motifs">
-      <p class="mirror-stat-label">Side-effect motifs</p>
+      <p class="mirror-stat-sub quiet">${dupSub.length > 0 ? dupSub.join(" · ") : "values, lists, rules, and parsers"}</p>
+    </div>`);
+  }
+  if (totalMotifs > 0) {
+    tiles.push(html`<div class="mirror-stat" data-stat="motifs">
+      <p class="mirror-stat-label">Repeated API patterns</p>
       <p class="mirror-stat-value">${totalMotifs}</p>
-      <p class="mirror-stat-sub quiet">${plural(withWrappers, "motif with wrapper", "motifs with wrappers")} · ${plural(rawSites, "raw file site", "raw file sites")}</p>
-    </div>
-    ${reading.alarms.length > 0 || tuning.length > 0
-      ? html`<div class="mirror-stat" data-stat="advisories">
-          <p class="mirror-stat-label">Alarms &amp; tuning</p>
-          <p class="mirror-stat-value">${reading.alarms.length + tuning.length}</p>
-          <p class="mirror-stat-sub quiet">${plural(reading.alarms.length, "closure alarm", "closure alarms")} · ${plural(tuning.length, "tuning proposal", "tuning proposals")}</p>
-        </div>`
-      : null}
-  </div>`;
+      <p class="mirror-stat-sub quiet">${withWrappers > 0 ? `${plural(withWrappers, "has a shared helper", "have shared helpers")} · ` : ""}${plural(rawFiles, "file to review", "files to review")}</p>
+    </div>`);
+  }
+  if (reading.migrations.length > 0) {
+    tiles.push(html`<div class="mirror-stat" data-stat="migrations">
+      <p class="mirror-stat-label">Import migrations</p>
+      <p class="mirror-stat-value">${groupedMigrations.length}</p>
+      <p class="mirror-stat-sub quiet">${plural(reading.migrations.length, "symbol", "symbols")}${langParts.length > 0 ? ` (${langParts.join(", ")})` : ""}</p>
+    </div>`);
+  }
+  if (reading.alarms.length > 0) {
+    tiles.push(html`<div class="mirror-stat" data-stat="alarms">
+      <p class="mirror-stat-label">Drifted file lists</p>
+      <p class="mirror-stat-value">${reading.alarms.length}</p>
+      <p class="mirror-stat-sub quiet">hand-kept lists behind their import closure</p>
+    </div>`);
+  }
+  if (tuning.length > 0) {
+    tiles.push(html`<div class="mirror-stat" data-stat="tuning">
+      <p class="mirror-stat-label">Tuning proposals</p>
+      <p class="mirror-stat-value">${tuning.length}</p>
+      <p class="mirror-stat-sub quiet">from repeated declined hook advice</p>
+    </div>`);
+  }
+
+  if (tiles.length === 0) return null;
+  return html`<div class="mirrors-summary" data-field="mirrors-summary">${tiles}</div>`;
+}
+
+function renderHowTo(): Markup {
+  return html`<details class="record mirror-how-to" data-field="mirrors-how-to">
+    <summary>How to act on an entry (consolidate, mark intentional, or silence)</summary>
+    <ul class="mirror-howto-list">
+      <li><strong>Share one home:</strong> export the list, constant, or helper from one module and import it, or type a subset against the parent list so the compiler holds them together.</li>
+      <li><strong>Mark an intentional difference:</strong> add <code>// differs on purpose from &lt;file&gt;: &lt;reason&gt;</code> on the line above a diverged copy so it moves to <em>Tracked separately</em>.</li>
+      <li><strong>Silence deliberate patterns or standalone scripts:</strong> add file globs or regexes under <code>"restatements"</code> (<code>data</code>, <code>scripts</code>, <code>values</code>) in <code>coherence.config.json</code>.</li>
+    </ul>
+  </details>`;
 }
 
 function renderAlarms(alarms: readonly Finding[], query: string): Markup | null {
+  if (alarms.length === 0) return null;
   const shown = alarms.filter((f) => alarmMatches(f, query));
-  if (shown.length === 0) return null;
+  if (query !== "" && shown.length === 0) return null;
   return html`<section class="mirrors-section mirrors-alarms" data-field="mirrors-alarms" aria-labelledby="mirrors-alarms-heading">
-    <h3 class="mirrors-subhead" id="mirrors-alarms-heading">Closure alarms (${shown.length})</h3>
-    <p class="quiet mirrors-sublead">Hand-kept lists of files that drifted from the import closure they mirror.</p>
+    <h3 class="mirrors-subhead" id="mirrors-alarms-heading">Drifted file lists (${shown.length})</h3>
+    <p class="quiet mirrors-sublead">Hand-kept lists of files that fell behind the files actually imported.</p>
     ${shown.map((f, i) => {
       const id = mirrorAlarmId(f, i);
       return html`<article class="entry mirror-card mirror-alarm" id="${id}" data-verdict="${f.verdict}">
@@ -197,146 +320,171 @@ function renderAlarms(alarms: readonly Finding[], query: string): Markup | null 
 }
 
 function renderTuning(tuning: readonly TuningProposal[], query: string): Markup | null {
+  if (tuning.length === 0) return null;
   const shown = tuning.filter((p) => textMatches(query, p.key, p.entry, p.why));
   if (shown.length === 0) return null;
   return html`<section class="mirrors-section mirrors-tuning" data-field="mirrors-tuning" aria-labelledby="mirrors-tuning-heading">
     <h3 class="mirrors-subhead" id="mirrors-tuning-heading">Tuning proposals (${shown.length})</h3>
-    <p class="quiet mirrors-sublead">Proposed from repeated declined write-time advice. Never written to config automatically; add to <code>restatements</code> in <code>.coherence/config.json</code> if deliberate.</p>
+    <p class="quiet mirrors-sublead">Proposed from repeated declined hook advice. Never written automatically; copy into <code>coherence.config.json</code> if deliberate.</p>
     <ul class="mirror-tuning-list">${shown.map(
       (p) => html`<li><span class="mirror-badge">${p.key}</span> <code>${p.entry}</code> <span class="quiet">— ${p.why}</span></li>`,
     )}</ul>
   </section>`;
 }
 
-function renderArrow(arrow: MigrationArrow, index: number): Markup {
-  const id = mirrorArrowId(arrow, index);
-  const langLabel = arrow.language === "ts" ? "TypeScript" : "Python";
-  const pct = Math.round(arrow.directionality * 100);
-  const delta = arrow.netDelta > 0 ? `+${arrow.netDelta}` : String(arrow.netDelta);
-  return html`<article class="entry mirror-card mirror-arrow" id="${id}" data-language="${arrow.language}" data-same-symbol="${arrow.sameSymbol ? "true" : "false"}">
-    <div class="margin">
-      <h4 class="headword"><a href="#${id}">${arrow.scope === "" ? "root" : arrow.scope}</a></h4>
-      <p class="status">
-        <span class="mirror-badge" data-lang="${arrow.language}">${langLabel}</span>
-        <span class="mirror-badge">${arrow.sameSymbol ? "same symbol" : "swap"}</span>
-      </p>
-      <p class="defined-by">${plural(arrow.files, "file", "files")} · ${plural(arrow.commits.length, "commit", "commits")}</p>
-      <p class="defined-by">${pct}% forward · net ${delta}</p>
-    </div>
-    <div class="body">
-      <p class="mirror-migration-line">
-        <code class="mirror-from">${arrow.from}</code>
-        <span class="mirror-arrow-glyph" aria-hidden="true">⇒</span>
-        <code class="mirror-to">${arrow.to}</code>
-      </p>
-      ${arrow.targetFile !== undefined ? html`<p class="mirror-detail quiet"><span class="label">target file</span> <code>${arrow.targetFile}</code></p>` : null}
-      <p class="mirror-detail quiet"><span class="label">commits</span> ${arrow.commits.slice(0, 8).map((sha, idx) => html`${idx > 0 ? " " : ""}<code>${sha}</code>`)}${arrow.commits.length > 8 ? html` +${arrow.commits.length - 8} more` : null}</p>
-    </div>
-  </article>`;
-}
-
-function renderMigrations(reading: ScopeMirrorsReading, query: string): Markup {
-  const total = reading.migrations.length;
-  const shown = reading.migrations.filter((a) => arrowMatches(a, query));
-  return html`<section class="mirrors-section" data-field="mirrors-migrations" aria-labelledby="mirrors-migrations-heading">
-    <h3 class="mirrors-subhead" id="mirrors-migrations-heading">Migration arrows (${query === "" ? total : `${shown.length} of ${total}`})</h3>
-    <p class="quiet mirrors-sublead">Directional import replacements mined from git history, scoped to the folder that migrated. New imports of the old symbol inside that scope trigger write-time advice.</p>
-    ${reading.migrationsNote !== undefined ? html`<p class="mirror-note" data-field="migrations-note">${reading.migrationsNote}</p>` : null}
-    ${total === 0
-      ? html`<p class="quiet">No live scoped migration arrows detected in recent history.</p>`
-      : shown.length === 0
-        ? html`<p class="quiet">No migration arrow matches “${query}”.</p>`
-        : shown.map((arrow, i) => renderArrow(arrow, i))}
-  </section>`;
-}
-
 function renderRestatement(r: Restatement, index: number, components: readonly SpecComponent[], bucket?: "testNamed" | "excluded" | "declared"): Markup {
   const id = bucket === undefined ? mirrorRestatementId(r, index) : `mirror-${bucket}-${index + 1}-${slug(r.kind)}`;
-  const standing = r.standing === undefined ? undefined : STANDING_LABEL[r.standing];
+  const drifted = isDrifted(r);
+  const headline = restatementHeadline(r);
+  const historyBadge = r.standing === 2 ? "edited separately" : r.standing === 3 ? "edited together" : undefined;
   return html`<article class="entry mirror-card mirror-restatement" id="${id}" data-kind="${r.kind}"${r.standing !== undefined ? html` data-standing="${r.standing}"` : null}>
     <div class="margin">
-      <h4 class="headword"><a href="#${id}">${KIND_LABEL[r.kind]}</a></h4>
+      <h4 class="headword"><a href="#${id}">${headline}</a></h4>
       <p class="status">
-        ${standing !== undefined ? html`<span class="mirror-badge" data-tone="${r.standing === 1 ? "warn" : "neutral"}">${standing}</span>` : null}
+        <span class="mirror-badge">${KIND_LABEL[r.kind]}</span>
+        ${drifted ? html`<span class="mirror-badge" data-tone="warn">drifted</span>` : null}
+        ${historyBadge !== undefined ? html`<span class="mirror-badge">${historyBadge}</span>` : null}
         ${r.crossPackage ? html`<span class="mirror-badge">cross-package</span>` : null}
         ${r.buildConfig ? html`<span class="mirror-badge">build config</span>` : null}
-        ${r.idiom ? html`<span class="mirror-badge">idiom</span>` : null}
+        ${r.idiom ? html`<span class="mirror-badge" title="Generic regex with no project-specific words">generic regex</span>` : null}
       </p>
       <p class="defined-by">${plural(r.sites.length, "site", "sites")}</p>
     </div>
     <div class="body">
       ${renderValuePreview(r)}
-      ${r.odd !== undefined ? html`<p class="mirror-odd" data-field="drift-odd"><span class="label">drifted</span> <code>${r.odd.member}</code> missing at <code>${r.odd.lacks}</code></p>` : null}
+      ${r.odd !== undefined ? html`<p class="mirror-odd" data-field="drift-odd"><span class="label">missing</span> <code>${r.odd.member}</code> is absent at <code>${r.odd.lacks}</code></p>` : null}
       <ul class="mirror-sites">${r.sites.map(
         (site) => html`<li><code>${site.file}${site.line > 0 ? `:${site.line}` : ""}</code>${site.name !== undefined ? html` <span class="quiet">as</span> <code>${site.name}</code>` : null}${renderComponentTag(site.file, components)}</li>`,
       )}</ul>
-      ${r.forms !== undefined && r.forms.length > 0
-        ? html`<p class="mirror-detail quiet"><span class="label">also as</span> ${r.forms.map((f, idx) => html`${idx > 0 ? " · " : ""}${f.kind} (${plural(f.sites.length, "site", "sites")})`)}</p>`
-        : null}
-      ${r.test !== undefined ? html`<p class="mirror-detail quiet"><span class="label">named by test</span> <code>${r.test}</code></p>` : null}
+      ${r.test !== undefined ? html`<p class="mirror-detail quiet"><span class="label">named in test</span> <code>${r.test}</code></p>` : null}
       ${r.by !== undefined ? html`<p class="mirror-detail quiet"><span class="label">excluded by</span> <code>${r.by.key}: ${r.by.entry}</code></p>` : null}
-      ${r.declared !== undefined ? html`<p class="mirror-detail quiet"><span class="label">declared</span> ${r.declared}</p>` : null}
-      ${r.source !== "" ? html`<p class="mirror-source"><span class="label">single home</span> ${r.source}</p>` : null}
+      ${r.declared !== undefined ? html`<p class="mirror-detail quiet"><span class="label">intentional</span> ${r.declared}</p>` : null}
+      ${bucket === undefined && r.source !== "" ? html`<p class="mirror-source"><span class="label">suggested fix</span> ${r.source}</p>` : null}
     </div>
   </article>`;
 }
 
-function renderRestatements(reading: ScopeMirrorsReading, components: readonly SpecComponent[], query: string): Markup {
-  const shown = reading.restatements.filter((r) => restatementMatches(r, query));
-  const total = reading.counts.unheld;
+function renderRestatements(reading: ScopeMirrorsReading, components: readonly SpecComponent[], query: string, onlyDrifted: boolean): Markup | null {
+  const pool = onlyDrifted ? reading.restatements.filter(isDrifted) : reading.restatements;
+  if (pool.length === 0) return null;
+  const shown = pool.filter((r) => restatementMatches(r, query));
+  const primary = query === "" && !onlyDrifted ? shown.filter((r) => !isLowPriority(r)) : shown;
+  const lowPriority = query === "" && !onlyDrifted ? shown.filter(isLowPriority) : [];
+  const total = onlyDrifted ? pool.length : reading.counts.unheld;
+  const heading = onlyDrifted ? "Drifted definitions" : "Duplicated definitions";
+  const sublead = onlyDrifted
+    ? "Copies that have already diverged — one site has a member another site lacks."
+    : "Lists, constants, regexes, and parsers repeated across files with no import, type, or test keeping them in sync.";
+
   return html`<section class="mirrors-section" data-field="mirrors-restatements" aria-labelledby="mirrors-restatements-heading">
-    <h3 class="mirrors-subhead" id="mirrors-restatements-heading">Unheld restatements (${query === "" ? total : `${shown.length} of ${reading.restatements.length}`})</h3>
-    <p class="quiet mirrors-sublead">Values, sets, regexes, and parsers repeated across files with no import, type, or test holding them equal.</p>
-    ${reading.restatements.length === 0
-      ? html`<p class="quiet">No unheld restatements detected.</p>`
-      : shown.length === 0
-        ? html`<p class="quiet">No unheld restatement matches “${query}”.</p>`
-        : shown.map((r, i) => renderRestatement(r, i, components))}
-    ${reading.omittedRestatements !== undefined && reading.omittedRestatements > 0
-      ? html`<p class="quiet" data-field="omitted-restatements">${plural(reading.omittedRestatements, "more unheld restatement is", "more unheld restatements are")} omitted from this page; run <code>coherence query mirrors</code> to list every one.</p>`
+    <h3 class="mirrors-subhead" id="mirrors-restatements-heading">${heading} (${query === "" ? total : `${shown.length} of ${pool.length}`})</h3>
+    <p class="quiet mirrors-sublead">${sublead}</p>
+    ${shown.length === 0
+      ? html`<p class="quiet">No entry matches “${query}”.</p>`
+      : primary.map((r, i) => renderRestatement(r, i, components))}
+    ${lowPriority.length > 0
+      ? html`<details class="record mirrors-low-priority" data-field="mirrors-low-priority">
+          <summary>Low-priority generic regexes &amp; build configs (${lowPriority.length})</summary>
+          ${lowPriority.map((r, i) => renderRestatement(r, primary.length + i, components))}
+        </details>`
+      : null}
+    ${!onlyDrifted && reading.omittedRestatements !== undefined && reading.omittedRestatements > 0
+      ? html`<p class="quiet" data-field="omitted-restatements">${plural(reading.omittedRestatements, "more duplicated definition is", "more duplicated definitions are")} omitted from this page; run <code>coherence query mirrors --restatements</code> to list every one.</p>`
       : null}
   </section>`;
 }
 
 function renderMotif(motif: EffectMotif, index: number, components: readonly SpecComponent[]): Markup {
   const id = mirrorMotifId(motif, index);
+  const wrapperKeys = new Set(motif.wrappers.map((w) => `${w.file}\u0000${w.name}`));
+  const rawSites = motif.sites.filter((s) => !wrapperKeys.has(`${s.file}\u0000${s.fn}`));
+  const headline = motifHeadline(motif);
   return html`<article class="entry mirror-card mirror-motif" id="${id}">
     <div class="margin">
-      <h4 class="headword"><a href="#${id}">${plural(motif.rawFiles, "raw file", "raw files")}</a></h4>
-      <p class="status">of ${plural(motif.files, "file", "files")}</p>
-      ${motif.wrappers.length > 0 ? html`<p class="defined-by">${plural(motif.wrappers.length, "existing wrapper", "existing wrappers")}</p>` : html`<p class="defined-by quiet">no shared wrapper yet</p>`}
+      <h4 class="headword"><a href="#${id}">${headline}</a></h4>
+      <p class="status">${plural(motif.rawFiles, "raw file", "raw files")}${motif.files !== motif.rawFiles ? ` of ${motif.files}` : ""}</p>
+      ${motif.wrappers.length > 0
+        ? html`<p class="defined-by">${plural(motif.wrappers.length, "shared helper", "shared helpers")}</p>`
+        : html`<p class="defined-by quiet">no shared helper yet</p>`}
     </div>
     <div class="body">
       <p class="definition mirror-primitives">${motif.primitives.map((p) => html`<code class="mirror-chip">${p}</code>`)}</p>
       ${motif.wrappers.length > 0
-        ? html`<p class="mirror-detail"><span class="label">wrappers</span> ${motif.wrappers.map(
+        ? html`<p class="mirror-detail"><span class="label">existing helpers</span> ${motif.wrappers.map(
             (w, idx) => html`${idx > 0 ? ", " : ""}<code>${w.name}</code> <span class="quiet">(${w.file} · ${plural(w.callers, "caller", "callers")})</span>${renderComponentTag(w.file, components)}`,
           )}</p>`
         : null}
-      <details class="record mirror-sites-fold">
-        <summary>Function sites (${motif.sites.length})</summary>
-        <ul class="mirror-sites">${motif.sites.map(
-          (site) => html`<li><code>${site.file}:${site.line}</code> <code>${site.fn}</code>${site.exported ? html` <span class="mirror-badge">exported</span>` : null}${renderComponentTag(site.file, components)}</li>`,
-        )}</ul>
-      </details>
+      ${rawSites.length > 0
+        ? html`<details class="record mirror-sites-fold">
+            <summary>Raw call sites (${rawSites.length} in ${plural(motif.rawFiles, "file", "files")})</summary>
+            <ul class="mirror-sites">${rawSites.map(
+              (site) => html`<li><code>${site.file}:${site.line}</code> <code>${site.fn}</code>${site.exported ? html` <span class="mirror-badge">exported</span>` : null}${renderComponentTag(site.file, components)}</li>`,
+            )}</ul>
+          </details>`
+        : null}
     </div>
   </article>`;
 }
 
-function renderMotifs(reading: ScopeMirrorsReading, components: readonly SpecComponent[], query: string): Markup {
+function renderMotifs(reading: ScopeMirrorsReading, components: readonly SpecComponent[], query: string): Markup | null {
+  if (reading.motifs.length === 0) return null;
   const shown = reading.motifs.filter((m) => motifMatches(m, query));
   const total = reading.motifs.length + (reading.omittedMotifs ?? 0);
   return html`<section class="mirrors-section" data-field="mirrors-motifs" aria-labelledby="mirrors-motifs-heading">
-    <h3 class="mirrors-subhead" id="mirrors-motifs-heading">Side-effect motifs (${query === "" ? total : `${shown.length} of ${reading.motifs.length}`})</h3>
-    <p class="quiet mirrors-sublead">Bounded clusters of side-effect primitives repeated across production files, highlighting existing wrappers where callers can consolidate.</p>
-    ${reading.motifs.length === 0
-      ? html`<p class="quiet">No repeated side-effect motifs detected.</p>`
-      : shown.length === 0
-        ? html`<p class="quiet">No side-effect motif matches “${query}”.</p>`
-        : shown.map((m, i) => renderMotif(m, i, components))}
+    <h3 class="mirrors-subhead" id="mirrors-motifs-heading">Repeated API patterns (${query === "" ? total : `${shown.length} of ${reading.motifs.length}`})</h3>
+    <p class="quiet mirrors-sublead">External, I/O, or lifecycle calls repeated together across production files, highlighting shared helpers where callers can consolidate.</p>
+    ${shown.length === 0
+      ? html`<p class="quiet">No repeated API pattern matches “${query}”.</p>`
+      : shown.map((m, i) => renderMotif(m, i, components))}
     ${reading.omittedMotifs !== undefined && reading.omittedMotifs > 0
-      ? html`<p class="quiet" data-field="omitted-motifs">${plural(reading.omittedMotifs, "more motif is", "more motifs are")} omitted from this page; run <code>coherence query mirrors</code> to list every one.</p>`
+      ? html`<p class="quiet" data-field="omitted-motifs">${plural(reading.omittedMotifs, "more pattern is", "more patterns are")} omitted from this page; run <code>coherence query mirrors --paradigms</code> to list every one.</p>`
       : null}
+  </section>`;
+}
+
+function renderMigrationGroup(group: MigrationGroup, index: number): Markup {
+  const id = mirrorArrowId(group, index);
+  const langLabel = group.language === "ts" ? "TypeScript" : "Python";
+  const pct = Math.round(group.minDirectionality * 100);
+  const fromModules = [...new Set(group.arrows.map((a) => splitImport(a.from).mod))];
+  const headline = fromModules.length === 1 ? `${fromModules[0]} → ${group.toModule}` : `→ ${group.toModule}`;
+  return html`<article class="entry mirror-card mirror-arrow" id="${id}" data-language="${group.language}">
+    <div class="margin">
+      <h4 class="headword"><a href="#${id}">${headline}</a></h4>
+      <p class="status">
+        <span class="mirror-badge" data-lang="${group.language}">${langLabel}</span>
+        <span class="mirror-badge">scope: ${group.scope === "" ? "root" : group.scope}</span>
+      </p>
+      <p class="defined-by">up to ${plural(group.maxFiles, "file", "files")} · ${plural(group.commits.length, "commit", "commits")}</p>
+      <p class="defined-by">${pct === 100 ? "all forward" : `${pct}% forward`}</p>
+    </div>
+    <div class="body">
+      <ul class="mirror-migration-list">${group.arrows.map((arrow) => html`<li>
+        <code class="mirror-from">${arrow.from}</code>
+        <span class="mirror-arrow-glyph" aria-hidden="true">→</span>
+        <code class="mirror-to">${arrow.to}</code>
+        <span class="quiet">(${plural(arrow.files, "file", "files")})</span>
+      </li>`)}</ul>
+      ${group.targetFile !== undefined ? html`<p class="mirror-detail quiet"><span class="label">target file</span> <code>${group.targetFile}</code></p>` : null}
+      <p class="mirror-detail quiet"><span class="label">commits</span> ${group.commits.slice(0, 8).map((sha, idx) => html`${idx > 0 ? " " : ""}<code>${sha}</code>`)}${group.commits.length > 8 ? html` +${group.commits.length - 8} more` : null}</p>
+    </div>
+  </article>`;
+}
+
+function renderMigrations(reading: ScopeMirrorsReading, query: string): Markup | null {
+  if (reading.migrations.length === 0 && reading.migrationsNote === undefined) return null;
+  const matched = reading.migrations.filter((a) => arrowMatches(a, query));
+  const groups = groupMigrations(matched);
+  const totalGroups = groupMigrations(reading.migrations).length;
+  return html`<section class="mirrors-section" data-field="mirrors-migrations" aria-labelledby="mirrors-migrations-heading">
+    <h3 class="mirrors-subhead" id="mirrors-migrations-heading">Import migrations (${query === "" ? totalGroups : `${groups.length} of ${totalGroups}`})</h3>
+    <p class="quiet mirrors-sublead">Directional import replacements mined from git history. Adding a new import of the old path inside its scope triggers an advisory hook.</p>
+    ${reading.migrationsNote !== undefined ? html`<p class="mirror-note" data-field="migrations-note">${reading.migrationsNote}</p>` : null}
+    ${reading.migrations.length === 0
+      ? null
+      : groups.length === 0
+        ? html`<p class="quiet">No import migration matches “${query}”.</p>`
+        : groups.map((group, i) => renderMigrationGroup(group, i))}
   </section>`;
 }
 
@@ -351,46 +499,75 @@ function renderApartBucket(
   return html`<div class="mirrors-apart-group" data-bucket="${bucket}">
     <h4 class="mirrors-bucket-head">${title} (${items.length + (omitted ?? 0)})</h4>
     ${items.map((r, i) => renderRestatement(r, i, components, bucket))}
-    ${omitted !== undefined && omitted > 0 ? html`<p class="quiet">and ${omitted} more in this bucket.</p>` : null}
+    ${omitted !== undefined && omitted > 0 ? html`<p class="quiet">and ${omitted} more in this group.</p>` : null}
   </div>`;
 }
 
 function renderApart(reading: ScopeMirrorsReading, components: readonly SpecComponent[], query: string, forceOpen: boolean): Markup | null {
-  const testNamed = reading.testNamed.filter((r) => restatementMatches(r, query));
-  const excluded = reading.excluded.filter((r) => restatementMatches(r, query));
-  const declared = reading.declared.filter((r) => restatementMatches(r, query));
-  const totalCount = reading.counts.testNamed + reading.counts.excluded + reading.counts.declared + reading.counts.unnamed;
-  if (totalCount === 0) return null;
+  const testNamed = dedupeApart(reading.testNamed).filter((r) => restatementMatches(r, query));
+  const excluded = dedupeApart(reading.excluded).filter((r) => restatementMatches(r, query));
+  const declared = dedupeApart(reading.declared).filter((r) => restatementMatches(r, query));
+  const totalApart = reading.counts.testNamed + reading.counts.excluded + reading.counts.declared + reading.counts.unnamed;
+  if (totalApart === 0 && reading.counts.held === 0) return null;
   const matched = testNamed.length + excluded.length + declared.length;
   if (query !== "" && matched === 0 && !forceOpen) return null;
   const open = forceOpen || query !== "";
+
+  const parts = [
+    reading.counts.held > 0 ? `${reading.counts.held} held by code` : null,
+    reading.counts.testNamed > 0 ? `${reading.counts.testNamed} named in tests` : null,
+    reading.counts.excluded > 0 ? `${reading.counts.excluded} excluded` : null,
+    reading.counts.declared > 0 ? `${reading.counts.declared} intentional` : null,
+    reading.counts.unnamed > 0 ? `${reading.counts.unnamed} unnamed literals` : null,
+  ].filter((p): p is string => p !== null);
+
   return html`<section class="mirrors-section" data-field="mirrors-apart" aria-labelledby="mirrors-apart-heading">
     <details class="record mirrors-apart" ${open ? "open" : ""}>
-      <summary id="mirrors-apart-heading">Counted apart (${totalCount}): ${reading.counts.testNamed} test-named · ${reading.counts.excluded} excluded · ${reading.counts.declared} declared${reading.counts.unnamed > 0 ? ` · ${reading.counts.unnamed} unnamed` : ""}</summary>
-      <p class="quiet mirrors-sublead">Kept visible and counted separately from unheld restatements so exclusions, test mentions, and unnamed literals never read as removed copies.</p>
-      ${renderApartBucket("Named by a test", testNamed, query === "" ? reading.omittedTestNamed : undefined, components, "testNamed")}
-      ${renderApartBucket("Excluded by config or rule", excluded, query === "" ? reading.omittedExcluded : undefined, components, "excluded")}
-      ${renderApartBucket("Declared different on purpose", declared, query === "" ? reading.omittedDeclared : undefined, components, "declared")}
+      <summary id="mirrors-apart-heading">Tracked separately (${totalApart + reading.counts.held}): ${parts.join(" · ")}</summary>
+      <p class="quiet mirrors-sublead">Kept out of the main list because code already links them, a test names them, config excludes them, or a comment marks them intentional.</p>
+      ${reading.counts.held > 0 && query === ""
+        ? html`<p class="quiet" data-field="mirrors-held">${plural(reading.counts.held, "copy is", "copies are")} already held equal by an import, shared type, or declared mirror.</p>`
+        : null}
+      ${renderApartBucket("Named in a test", testNamed, query === "" ? reading.omittedTestNamed : undefined, components, "testNamed")}
+      ${renderApartBucket("Excluded by config or external ownership", excluded, query === "" ? reading.omittedExcluded : undefined, components, "excluded")}
+      ${renderApartBucket("Marked intentional", declared, query === "" ? reading.omittedDeclared : undefined, components, "declared")}
       ${reading.counts.unnamed > 0 && query === ""
-        ? html`<p class="quiet" data-field="mirrors-unnamed">${plural(reading.counts.unnamed, "bare unnamed literal is", "bare unnamed literals are")} repeated across files and counted apart from named constants.</p>`
+        ? html`<p class="quiet" data-field="mirrors-unnamed">${plural(reading.counts.unnamed, "bare unnamed literal is", "bare unnamed literals are")} repeated across files and tracked apart from named constants.</p>`
         : null}
     </details>
   </section>`;
 }
 
+function availableSections(state: ShellState): { value: MirrorsSection; label: string }[] {
+  const options: { value: MirrorsSection; label: string }[] = [{ value: "", label: "all sections" }];
+  if (state.mirrors?.kind !== "present") return options;
+  const r = state.mirrors.reading;
+  if (r.restatements.some(isDrifted)) options.push({ value: "drifted", label: "drifted only" });
+  if (r.restatements.length > 0) options.push({ value: "restatements", label: "duplicated definitions" });
+  if (r.motifs.length > 0) options.push({ value: "motifs", label: "repeated API patterns" });
+  if (r.migrations.length > 0 || r.migrationsNote !== undefined) options.push({ value: "migrations", label: "import migrations" });
+  if (r.counts.held + r.counts.testNamed + r.counts.excluded + r.counts.declared + r.counts.unnamed > 0) {
+    options.push({ value: "apart", label: "tracked separately" });
+  }
+  return options;
+}
+
 export function renderMirrorsTools(state: ShellState): Markup {
   const view = viewOf(state);
+  const sections = availableSections(state);
   return html`<div class="view-tools">
     <label class="search">
       <span class="label">Search</span>
-      <input type="search" data-search value="${view.query}" placeholder="restatement, file, migration arrow, primitive, or wrapper" autocomplete="off" spellcheck="false">
+      <input type="search" data-search value="${view.query}" placeholder="symbol, file, value, API call, or helper" autocomplete="off" spellcheck="false">
     </label>
-    <div class="filters">
-      <label class="filter"><span class="label">Section</span>
-        <select data-filter="section">
-          ${SECTIONS.map((s) => html`<option value="${s.value}" ${view.section === s.value ? "selected" : ""}>${s.label}</option>`)}
-        </select></label>
-    </div>
+    ${sections.length > 1
+      ? html`<div class="filters">
+          <label class="filter"><span class="label">Show</span>
+            <select data-filter="section">
+              ${sections.map((s) => html`<option value="${s.value}" ${view.section === s.value ? "selected" : ""}>${s.label}</option>`)}
+            </select></label>
+        </div>`
+      : null}
   </div>`;
 }
 
@@ -403,7 +580,7 @@ export function renderMirrorsResults(state: ShellState): Markup {
   if (mirrors === undefined || mirrors.kind === "absent") {
     return html`<section class="mirrors" aria-labelledby="mirrors-heading">
       <h2 class="section-heading" id="mirrors-heading">Mirrors</h2>
-      <p class="section-lead">Detections from the mirror reading: unheld restatements, git-mined migration arrows, bounded side-effect motifs, and closure alarms.</p>
+      <p class="section-lead">${MIRRORS_LEAD}</p>
       <p class="absence" data-field="mirrors-absent">No mirror reading is kept yet${mirrors?.kind === "absent" ? `: ${mirrors.because}` : ""}. Run <code>coherence query mirrors --refresh</code> to write one.</p>
     </section>`;
   }
@@ -411,19 +588,27 @@ export function renderMirrorsResults(state: ShellState): Markup {
   const { reading, tuning } = mirrors;
   const unread = unreadSummary(reading.unread);
   const components = state.spec.components;
+  const anyActive =
+    reading.alarms.length > 0 ||
+    tuning.length > 0 ||
+    reading.restatements.length > 0 ||
+    reading.motifs.length > 0 ||
+    reading.migrations.length > 0 ||
+    reading.migrationsNote !== undefined;
 
   return html`<section class="mirrors" aria-labelledby="mirrors-heading">
     <h2 class="section-heading" id="mirrors-heading">Mirrors</h2>
-    <p class="section-lead">Detections from the mirror reading: unheld restatements, git-mined migration arrows, bounded side-effect motifs, and closure alarms. Advisory, never blocking.</p>
-    <p class="mirrors-meta quiet" data-field="mirrors-meta">
-      commit <code>${reading.commit.slice(0, 7)}</code> · ${stamp(reading.at)} · ${plural(reading.read, "code file", "code files")} read${unread !== null ? ` · unread: ${unread}` : ""} · ${ms(reading.ms)} · rules <code>${reading.rules.slice(0, 12)}</code>
+    <p class="section-lead">${MIRRORS_LEAD}</p>
+    <p class="mirrors-meta quiet" data-field="mirrors-meta" title="Reading took ${ms(reading.ms)} · rules digest ${reading.rules}">
+      commit <code>${reading.commit.slice(0, 7)}</code> · ${stamp(reading.at)} · ${plural(reading.read, "code file", "code files")} read${unread !== null ? ` · ${unread}` : ""}
     </p>
     ${renderSummary(reading, tuning)}
-    ${section === "" || section === "restatements" ? renderAlarms(reading.alarms, query) : null}
+    ${anyActive ? renderHowTo() : html`<p class="quiet" data-field="mirrors-clear">No duplicated definitions, repeated API patterns, or active import migrations were detected at this commit.</p>`}
+    ${section === "" || section === "drifted" ? renderAlarms(reading.alarms, query) : null}
     ${section === "" ? renderTuning(tuning, query) : null}
-    ${section === "" || section === "migrations" ? renderMigrations(reading, query) : null}
-    ${section === "" || section === "restatements" ? renderRestatements(reading, components, query) : null}
+    ${section === "" || section === "restatements" || section === "drifted" ? renderRestatements(reading, components, query, section === "drifted") : null}
     ${section === "" || section === "motifs" ? renderMotifs(reading, components, query) : null}
+    ${section === "" || section === "migrations" ? renderMigrations(reading, query) : null}
     ${section === "" || section === "apart" ? renderApart(reading, components, query, section === "apart") : null}
   </section>`;
 }

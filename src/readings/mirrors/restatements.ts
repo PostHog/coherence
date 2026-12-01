@@ -604,14 +604,17 @@ export function restatementsOf(input: RestatementInput): Restatements {
       return key === "scripts" ? `${file} is a standalone script, which runs alone, so its copy is left as it is` : key === "generated" ? `${file} is generated, so its generator holds its copy` : `${file} is ${key === "data" ? "data" : key === "migrations" ? "a migration" : "an example app"}, so its copy is left as it is`;
     });
     const refused = declaration !== undefined ? ["a copy written the same cannot differ on purpose: import it, or hold it by a test"] : [];
-    const source = `${c.source ?? ""}${sourceOf(input, live, c.preferred, c.members ?? [])}${exportStep(c, live)}`;
+    const baseSource = sourceOf(input, live, c.preferred, c.members ?? []);
+    const source = `${c.source ?? ""}${baseSource}${exportStep(c, live, baseSource)}`;
     out.push(shape(c, live, [source, ...note, ...refused].join("; ")));
   };
 
-  /** The step that makes a private home importable: its name exported there, then imported by the rest. */
-  const exportStep = (c: Candidate, files: readonly string[]): string => {
+  /** The step that makes a private home importable: only appended when the chosen source actually recommends importing from that home module. */
+  const exportStep = (c: Candidate, files: readonly string[], baseSource: string): string => {
+    if (!baseSource.startsWith("one module, ") && !baseSource.startsWith("one source, ")) return "";
     const home = c.sites.find((s) => s.file === c.preferred.find((f) => files.includes(f)));
     if (home === undefined || home.exported !== false || home.name === undefined) return "";
+    if (!baseSource.includes(home.file)) return "";
     return `; ${home.name} is not exported: export it in ${home.file} first, then import { ${home.name} } from it`;
   };
 

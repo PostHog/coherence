@@ -723,7 +723,7 @@ export type MirrorsData =
   | { kind: "present"; reading: ScopeMirrorsReading; tuning: TuningProposal[] }
   | { kind: "absent"; because: string };
 
-export type MirrorsSection = "" | "restatements" | "migrations" | "motifs" | "apart";
+export type MirrorsSection = "" | "drifted" | "restatements" | "motifs" | "migrations" | "apart";
 
 export interface MirrorsViewState {
   query: string;
