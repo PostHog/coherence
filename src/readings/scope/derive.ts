@@ -113,6 +113,7 @@ const ID_PREFIXES: [string, string][] = [
   ["component-", "components"],
   ["invariant-", "components"],
   ["reliance-", "components"],
+  ["mirror-", "mirrors"],
   ["practice-", "practices"],
   ["run-", "runs"],
   ["journal-", "journal"],

@@ -18,8 +18,8 @@
 import { spawn } from "../../lifecycle/work-meter.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Finding, Group, MirrorReading } from "./model.ts";
-import { alarmsOf, alarmText, PARSED_LANGUAGES, surfaced, unreadText, type RestatementCounts } from "./policy.ts";
+import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement } from "./model.ts";
+import { alarmsOf, alarmText, PARSED_LANGUAGES, restatementCounts, surfaced, unreadText, type RestatementCounts } from "./policy.ts";
 
 /** Where the kept reading and the refresh mark live: transient, never committed. */
 export const MIRRORS_DIR = join(".coherence", "mirrors");
@@ -58,22 +58,128 @@ function writeAtomically(path: string, text: string): void {
   renameSync(temporary, path);
 }
 
-/** Keep a reading for the hooks. Only a reading of HEAD with the default options should be kept; the caller decides. */
+/** 2: bounded mirror reading kept for Scope beside the hook's tiny reading.json, with authoritative drifted count and deduplicated rawMotifFiles. */
+const SCOPE_VERSION = 2;
+const SCOPE_RESTATEMENTS_CAP = 200;
+const SCOPE_APART_CAP = 100;
+const SCOPE_MOTIFS_CAP = 100;
+
+/**
+ * The full mirror reading projected into a bounded file for Scope (`.coherence/mirrors/scope.json`),
+ * separate from `reading.json` so hooks never parse restatement/motif arrays while Scope gets the
+ * full counts, top restatements, migration arrows, side-effect motifs, and closure alarms.
+ */
+export interface ScopeMirrorsReading {
+  version: number;
+  commit: string;
+  at: string;
+  ms: number;
+  rules: string;
+  read: number;
+  unread: Record<string, number>;
+  counts: RestatementCounts & { unnamed: number; drifted: number };
+  restatements: Restatement[];
+  omittedRestatements?: number;
+  testNamed: Restatement[];
+  omittedTestNamed?: number;
+  excluded: Restatement[];
+  omittedExcluded?: number;
+  declared: Restatement[];
+  omittedDeclared?: number;
+  unnamed?: Restatement[];
+  omittedUnnamed?: number;
+  migrations: MigrationArrow[];
+  migrationsNote?: string;
+  motifs: EffectMotif[];
+  omittedMotifs?: number;
+  /** Unique non-wrapper files across all motifs (before capping), so a file in multiple motifs is never counted twice. */
+  rawMotifFiles: number;
+  alarms: Finding[];
+}
+
+function scopePath(root: string): string {
+  return join(root, MIRRORS_DIR, "scope.json");
+}
+
+function cap<T>(items: readonly T[], limit: number): { kept: T[]; omitted: number } {
+  return items.length <= limit ? { kept: [...items], omitted: 0 } : { kept: items.slice(0, limit), omitted: items.length - limit };
+}
+
+/** Keep a reading for the hooks (tiny `reading.json`) and for Scope (bounded `scope.json`). */
 export function recordMirrors(root: string, reading: MirrorReading, now: () => Date = () => new Date()): RecordedMirrors {
+  const at = now().toISOString();
+  const alarms = alarmsOf(reading.groups);
   const recorded: RecordedMirrors = {
     version: RECORD_VERSION,
     commit: reading.commit,
-    at: now().toISOString(),
+    at,
     ms: reading.ms,
     sets: reading.sets,
     read: reading.read,
     unread: reading.unread,
     groups: reading.groups.length,
     surfaced: reading.groups.filter(surfaced),
-    alarms: alarmsOf(reading.groups),
+    alarms,
   };
   writeAtomically(readingPath(root), JSON.stringify(recorded));
+
+  const rest = cap(reading.restatements, SCOPE_RESTATEMENTS_CAP);
+  const testNamed = cap(reading.testNamed, SCOPE_APART_CAP);
+  const excluded = cap(reading.excluded, SCOPE_APART_CAP);
+  const declared = cap(reading.declared, SCOPE_APART_CAP);
+  const unnamed = cap(reading.unnamed ?? [], SCOPE_APART_CAP);
+  const allMotifs = reading.motifs ?? [];
+  const motifs = cap(allMotifs, SCOPE_MOTIFS_CAP);
+  const drifted = reading.restatements.filter((r) => r.kind === "drift" || (r.kind === "subset" && r.odd !== undefined)).length;
+  const rawMotifFileSet = new Set<string>();
+  for (const m of allMotifs) {
+    const wrapperFiles = new Set(m.wrappers.map((w) => w.file));
+    for (const s of m.sites) if (!wrapperFiles.has(s.file)) rawMotifFileSet.add(s.file);
+  }
+  const scope: ScopeMirrorsReading = {
+    version: SCOPE_VERSION,
+    commit: reading.commit,
+    at,
+    ms: reading.ms,
+    rules: reading.rules,
+    read: reading.read,
+    unread: reading.unread,
+    counts: { ...restatementCounts(reading), unnamed: reading.unnamed?.length ?? 0, drifted },
+    restatements: rest.kept,
+    ...(rest.omitted > 0 ? { omittedRestatements: rest.omitted } : {}),
+    testNamed: testNamed.kept,
+    ...(testNamed.omitted > 0 ? { omittedTestNamed: testNamed.omitted } : {}),
+    excluded: excluded.kept,
+    ...(excluded.omitted > 0 ? { omittedExcluded: excluded.omitted } : {}),
+    declared: declared.kept,
+    ...(declared.omitted > 0 ? { omittedDeclared: declared.omitted } : {}),
+    ...(unnamed.kept.length > 0 ? { unnamed: unnamed.kept } : {}),
+    ...(unnamed.omitted > 0 ? { omittedUnnamed: unnamed.omitted } : {}),
+    migrations: [...(reading.migrations ?? [])],
+    ...(reading.migrationsNote === undefined ? {} : { migrationsNote: reading.migrationsNote }),
+    motifs: motifs.kept,
+    ...(motifs.omitted > 0 ? { omittedMotifs: motifs.omitted } : {}),
+    rawMotifFiles: rawMotifFileSet.size,
+    alarms,
+  };
+  writeAtomically(scopePath(root), JSON.stringify(scope));
   return recorded;
+}
+
+/** The last Scope mirror reading kept, or undefined when none was or it cannot be read. */
+export function lastMirrorsScope(root: string): ScopeMirrorsReading | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(scopePath(root), "utf8")) as ScopeMirrorsReading;
+    return parsed.version === SCOPE_VERSION &&
+      typeof parsed.commit === "string" &&
+      Array.isArray(parsed.restatements) &&
+      Array.isArray(parsed.migrations) &&
+      Array.isArray(parsed.motifs)
+      ? parsed
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Where each reading's restatement counts are kept, by commit, with the rules that counted them. */
@@ -206,7 +312,7 @@ function cut(line: string): string {
  * two, the rest counted), and one when it left the project's code unread.
  * Nothing when no reading was kept or it surfaces nothing. Advisory, labeled with the commit and time it read.
  */
-export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: string): string {
+export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: string, scope?: ScopeMirrorsReading): string {
   if (recorded === undefined) return "";
   const lines: string[] = [];
   const asOf = `the mirror reading at ${recorded.commit.slice(0, 7)}, ${recorded.at.slice(0, 16).replace("T", " ")} UTC`;
@@ -218,11 +324,30 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
   }
   for (const f of recorded.alarms.slice(0, ORIENT_ALARMS)) lines.push(cut(`Hand list drifted (${asOf}): ${alarmText(f)}.`));
   if (recorded.alarms.length > ORIENT_ALARMS) lines.push(`and ${recorded.alarms.length - ORIENT_ALARMS} more drifted lists of files: ${cli} query mirrors`);
+  if (scope !== undefined) {
+    const parts: string[] = [];
+    if (scope.counts.unheld > 0) {
+      const { drifted } = scope.counts;
+      parts.push(`${scope.counts.unheld} unheld restatement${scope.counts.unheld === 1 ? "" : "s"}${drifted > 0 ? ` (${drifted} drifted)` : ""}`);
+    }
+    const totalMotifs = scope.motifs.length + (scope.omittedMotifs ?? 0);
+    if (totalMotifs > 0) {
+      const topMotif = scope.motifs[0];
+      const topNote = topMotif === undefined ? "" : ` (top: ${topMotif.primitives.map((p) => p.split("::").pop() ?? p).join(" + ")} in ${topMotif.files} files)`;
+      parts.push(`${totalMotifs} motif${totalMotifs === 1 ? "" : "s"}${topNote}`);
+    }
+    if (scope.migrations.length > 0) {
+      parts.push(`${scope.migrations.length} migration arrow${scope.migrations.length === 1 ? "" : "s"}`);
+    }
+    if (parts.length > 0) {
+      lines.push(cut(`Mirrors (${asOf}; advisory, never blocking): ${parts.join(", ")}. ${cli} query mirrors lists them.`));
+    }
+  }
   return lines.join("\n");
 }
 
 /** Orient's block: the lines above from the last kept reading, followed by a blank line, or nothing. */
 export function mirrorBlock(root: string, cli: string): string {
-  const text = orientMirrorText(lastMirrors(root), cli);
+  const text = orientMirrorText(lastMirrors(root), cli, lastMirrorsScope(root));
   return text === "" ? "" : `${text}\n\n`;
 }

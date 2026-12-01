@@ -1,6 +1,6 @@
 # Scope
 
-The reading: one surface projecting the model for a human, in eight views: Home, Structure, Connections, Lexicon, Components, Practices, Runs, Journal; a fixed shell that loads its state from the warm server and follows the stores live, or carries one state as a snapshot file; and the agent query, the same state as plain text.
+The reading: one surface projecting the model for a human, in nine views: Home, Structure, Connections, Lexicon, Components, Mirrors, Practices, Runs, Journal; a fixed shell that loads its state from the warm server and follows the stores live, or carries one state as a snapshot file; and the agent query, the same state as plain text.
 
 ## entrances
 - scope: a human opens the live reading from the root's warm server, or an agent writes a snapshot of this project or another root
@@ -365,10 +365,17 @@ The reading: one surface projecting the model for a human, in eight views: Home,
   because: the owner saw the header jump when switching between Structure and the other tabs (the same request that ruled d-bf90cb79): the shell widened from 76rem to 100rem only while Structure was shown, so at 1440 wide the masthead moved 112 px left and the strip 112 px right. The masthead is where a reader's eye rests between views, so it must be one frame: every view shares the width the map needs, and the other views keep a readable measure inside it
   refuted: widened the shell only while Structure is shown, with .shell:has(.flow-stage) in styles.css -> the totality oracle went red; restored, green (2026-09-23)
   kinds: none
-- Home leads the eight views: The view strip reads Home, Structure, Connections, Lexicon, Components, Practices, Runs and Journal, with no Invariants view, and a page whose address names no view opens on Home; an address naming a view opens that view.
+- Home leads the nine views: The view strip reads Home, Structure, Connections, Lexicon, Components, Mirrors, Practices, Runs and Journal, with no Invariants view, and a page whose address names no view opens on Home; an address naming a view opens that view.
   over: the strip of the fixture project's page, the view its state opens on, and every view's own address
   via: Home is the first view: the strip leads with Home, then Structure, Connections and Lexicon, and a page whose address names no view opens on it
   because: the owner ruled Home first (d-a323cda4), over Structure first (d-bf90cb79), and then merged the Invariants view into Components (d-1d176003): a component's bullets are read on its own page, so a second view listing them flat would split one spec in two; the first tab is the one a page opens on, so a reader who chooses nothing sees Home, and a deep link still opens the view it names
+  kinds: none
+- Mirrors view renders kept detections: The Mirrors view renders an explicit absent note when no reading is kept and, when `.coherence/mirrors/scope.json` is present, renders its unheld restatements, git-mined migration arrows, bounded side-effect motifs, closure alarms, counted-apart buckets, and live tuning proposals with search, section filter, deep links (`#mirror-*`), and live SSE updates.
+  over: an absent mirror state and a kept reading carrying restatements, drift, TypeScript and Python migration arrows, side-effect motifs with wrappers, closure alarms, counted-apart buckets, tuning proposals, search, section filters, deep links, and SSE updates
+  via: Mirrors view renders kept detections: restatements, migration arrows, side-effect motifs, alarms, tuning, counted-apart buckets, search, section filter, deep links, and live updates
+  because: the mirror reading surfaces restatements, directional migrations, and side-effect motifs that previously lived only in CLI output and write-time hooks; projecting the bounded `.coherence/mirrors/scope.json` into its own Scope view keeps hooks fast while letting a human inspect and filter every detection live
+  crossing: record -> reading
+  refuted: omitted migration arrows from renderMirrorsResults in mirrors-view.ts -> "Mirrors view renders kept detections: restatements, migration arrows, side-effect motifs, alarms, tuning, counted-apart buckets, search, section filter, deep links, and live updates" went red in mirrors-view.test.ts; restored byte for byte, green (2026-12-01)
   kinds: none
 - Components reads each component as its spec: The Components view shows one component's page at a time, the entry component's until the reader picks one, beside a rail of every component in folder order; the page carries the component's intent, trust levels, entrances, invariants and requirements, and the folders it folds, each bullet its sentence and one line of where it stands until the reader opens it, its detail then carrying its because, crossing, every enforcement with its latest verdict, its structural defect, refutations, checklist and reliance listing; a filter or a search lists the matching bullets of every component, grouped under their component, in place of the page.
   over: the fixture project's Components view on its entry page, on src/store folded and with its structural defect opened, under the failing filter from the entry page, and under a search for a bullet of another component

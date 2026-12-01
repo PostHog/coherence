@@ -443,16 +443,22 @@ function importersOf(input: RestatementInput): Map<string, Set<string>> {
   return out;
 }
 
-export function sourceOf(input: RestatementInput, files: readonly string[], preferred: readonly string[], members: readonly string[] = []): string {
+interface ResolvedSource {
+  text: string;
+  /** The chosen module file when the recommendation is to import from a project module (never set for manifests or test-only holds). */
+  homeFile?: string;
+}
+
+function resolveSource(input: RestatementInput, files: readonly string[], preferred: readonly string[], members: readonly string[] = []): ResolvedSource {
   const unique = [...new Set(files)];
   const untyped = unique.filter((f) => input.untyped.has(f));
-  if (untyped.length > 0) return `hold the copies equal by a test: ${untyped.join(", ")} ${untyped.length === 1 ? "is" : "are"} not type-checked`;
+  if (untyped.length > 0) return { text: `hold the copies equal by a test: ${untyped.join(", ")} ${untyped.length === 1 ? "is" : "are"} not type-checked` };
   const manifests = unique.filter((f) => input.manifests.has(f));
-  if (manifests.length > 0) return `the plugin's manifest (${manifests.join(" or ")}), read through the registry, where the code that copies it reads it`;
+  if (manifests.length > 0) return { text: `the plugin's manifest (${manifests.join(" or ")}), read through the registry, where the code that copies it reads it` };
   const plugins = [...new Set(unique.map((f) => regionOf(input, f)).filter((r) => input.plugins.includes(r)))];
   const languageFact = members.length > 0 && members.every((m) => EXTENSION.test(m));
   if (languageFact && plugins.length > 0 && unique.some((f) => !plugins.includes(regionOf(input, f)) || plugins.length > 1)) {
-    return `the owning plugin's manifest (${plugins.map((p) => posix.join(p, MANIFEST)).join(" or ")}), read through the registry: the core names no language`;
+    return { text: `the owning plugin's manifest (${plugins.map((p) => posix.join(p, MANIFEST)).join(" or ")}), read through the registry: the core names no language` };
   }
   const importedBy = importersOf(input);
   const reachBy = (f: string): number => importedBy.get(regionOf(input, f))?.size ?? 0;
@@ -464,12 +470,17 @@ export function sourceOf(input: RestatementInput, files: readonly string[], pref
     const ok = reaches.filter(([, r]) => r.ok).length;
     if (ok === reaches.length) {
       const via = reaches.flatMap(([f, r]) => (r.ok && r.via !== undefined ? [`${f} through ${r.via}`] : []));
-      return `one module, ${source}, imported by the rest${via.length === 0 ? "" : ` (${via.join("; ")})`}`;
+      return { text: `one module, ${source}, imported by the rest${via.length === 0 ? "" : ` (${via.join("; ")})`}`, homeFile: source };
     }
     if (best === undefined || ok > best.ok || (ok === best.ok && reachBy(source) > reachBy(best.source))) best = { source, reaches, ok };
   }
+  const homeFile = best?.source ?? unique[0];
   const unreachable = (best?.reaches ?? []).flatMap(([, r]) => (r.ok ? [] : [r.why]));
-  return `one source, ${best?.source ?? unique[0]}, and a test that holds the other copies equal to it: ${unreachable.join("; ")}`;
+  return { text: `one source, ${homeFile}, and a test that holds the other copies equal to it: ${unreachable.join("; ")}`, ...(homeFile === undefined ? {} : { homeFile }) };
+}
+
+export function sourceOf(input: RestatementInput, files: readonly string[], preferred: readonly string[], members: readonly string[] = []): string {
+  return resolveSource(input, files, preferred, members).text;
 }
 
 /** How many of a fact's own occurrences its rarity leaves out: the two copies that make it a restatement. */
@@ -604,13 +615,15 @@ export function restatementsOf(input: RestatementInput): Restatements {
       return key === "scripts" ? `${file} is a standalone script, which runs alone, so its copy is left as it is` : key === "generated" ? `${file} is generated, so its generator holds its copy` : `${file} is ${key === "data" ? "data" : key === "migrations" ? "a migration" : "an example app"}, so its copy is left as it is`;
     });
     const refused = declaration !== undefined ? ["a copy written the same cannot differ on purpose: import it, or hold it by a test"] : [];
-    const source = `${c.source ?? ""}${sourceOf(input, live, c.preferred, c.members ?? [])}${exportStep(c, live)}`;
+    const resolved = resolveSource(input, live, c.preferred, c.members ?? []);
+    const source = `${c.source ?? ""}${resolved.text}${exportStep(c, resolved.homeFile)}`;
     out.push(shape(c, live, [source, ...note, ...refused].join("; ")));
   };
 
-  /** The step that makes a private home importable: its name exported there, then imported by the rest. */
-  const exportStep = (c: Candidate, files: readonly string[]): string => {
-    const home = c.sites.find((s) => s.file === c.preferred.find((f) => files.includes(f)));
+  /** The step that makes a private home importable: only appended when resolveSource chose that home module. */
+  const exportStep = (c: Candidate, homeFile: string | undefined): string => {
+    if (homeFile === undefined) return "";
+    const home = c.sites.find((s) => s.file === homeFile);
     if (home === undefined || home.exported !== false || home.name === undefined) return "";
     return `; ${home.name} is not exported: export it in ${home.file} first, then import { ${home.name} } from it`;
   };
@@ -641,7 +654,10 @@ export function restatementsOf(input: RestatementInput): Restatements {
   const importedBy = new Map<string, number>();
   for (const imports of input.imports.values()) for (const i of imports) if (i.to !== undefined) importedBy.set(i.to, (importedBy.get(i.to) ?? 0) + 1);
   const reachOf = (p: SetPair): number => Math.max(importedBy.get(p.a.file) ?? 0, importedBy.get(p.b.file) ?? 0);
-  const pairs = [...input.pairs].sort((x, y) => input.rarity.shared(y.shared) - input.rarity.shared(x.shared) || reachOf(y) - reachOf(x));
+  const pairKey = (p: SetPair): string => `${p.a.file}:${p.a.line}:${p.a.name}\u0000${p.b.file}:${p.b.line}:${p.b.name}`;
+  const pairs = [...input.pairs].sort(
+    (x, y) => input.rarity.shared(y.shared) - input.rarity.shared(x.shared) || reachOf(y) - reachOf(x) || y.jaccard - x.jaccard || pairKey(x).localeCompare(pairKey(y)),
+  );
   for (const f of pairs) {
     const { a, b } = f;
     if (a.file === b.file || !sideOk(input, a) || !sideOk(input, b)) continue;
@@ -780,9 +796,21 @@ export function restatementsOf(input: RestatementInput): Restatements {
     weigh({ kind: isRegex ? "rule" : "constant", value, sites: shown, bits, preferred, needles: [value], ...(hold === undefined ? {} : { hold }), ...(owner === undefined ? {} : { by: { key: "owned" as const, entry: owner } }), ...(idiom ? { idiom } : {}) });
   }
 
-  out.sort(byRank);
+  // Cluster families in a history-independent structural order so unheld counts and family centers never shift when git history windows move; rank by history standing after clustering.
+  const byStructure = (x: Restatement, y: Restatement): number =>
+    Number(x.buildConfig === true) - Number(y.buildConfig === true) ||
+    Number(x.idiom === true) - Number(y.idiom === true) ||
+    Number(!(x.kind === "drift" || (x.kind === "subset" && x.odd !== undefined))) - Number(!(y.kind === "drift" || (y.kind === "subset" && y.odd !== undefined))) ||
+    Number(y.crossPackage === true) - Number(x.crossPackage === true) ||
+    y.score - x.score ||
+    (x.sites[0]?.file ?? "").localeCompare(y.sites[0]?.file ?? "") ||
+    x.value.localeCompare(y.value);
+
+  out.sort(byStructure);
+  const clustered = families(out);
+  clustered.sort(byRank);
+  out.splice(0, out.length, ...clustered);
   excluded.sort(byRank);
-  out.splice(0, out.length, ...families(out));
   testNamed.sort(byRank);
   unnamed.sort(byRank);
   declared.sort(byRank);
@@ -815,6 +843,7 @@ function families(input: readonly Restatement[]): Restatement[] {
     }
     for (const site of r.sites) if (!into.sites.some((s) => s.file === site.file && s.line === site.line)) into.sites.push(site);
     into.score = Math.max(into.score, r.score);
+    if (r.standing !== undefined) into.standing = Math.min(into.standing ?? 4, r.standing);
   }
   const wordsOf = (r: Restatement): Set<string> => new Set(r.members ?? wordsIn([r.value]));
   const centers: { r: Restatement; files: Set<string>; words: Set<string>; forms: Restatement[] }[] = [];
@@ -829,7 +858,10 @@ function families(input: readonly Restatement[]): Restatement[] {
       return shared >= 2 && shared >= 0.5 * Math.min(words.size, c.words.size);
     });
     if (center === undefined) centers.push({ r, files, words, forms: [] });
-    else center.forms.push(r);
+    else {
+      center.forms.push(r);
+      if (r.standing !== undefined) center.r.standing = Math.min(center.r.standing ?? 4, r.standing);
+    }
   }
   return centers.map((c) => (c.forms.length === 0 ? c.r : { ...c.r, forms: c.forms.map((f) => ({ kind: f.kind, value: f.value, sites: f.sites })) }));
 }

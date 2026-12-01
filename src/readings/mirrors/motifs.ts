@@ -304,7 +304,42 @@ export function effectMotifsOf(
     }
   }
 
-  return clusters
+  // Drop clusters subsumed by a richer kept cluster (avoids combinatorial 2/3-primitive subset spam of the same functions).
+  const siteKeysOf = (cl: RawCluster): Set<string> => {
+    const keys = new Set<string>();
+    for (const [f, map] of cl.sitesByFile) for (const k of map.keys()) keys.add(`${f}\u0000${k}`);
+    return keys;
+  };
+  const rankedClusters = [...clusters]
+    .sort((x, y) => y.prims.size - x.prims.size || y.score - x.score)
+    .map((cl) => ({ cl, siteKeys: siteKeysOf(cl) }));
+  const deduped: RawCluster[] = [];
+  const keptSiteKeys: Set<string>[] = [];
+  for (const { cl, siteKeys } of rankedClusters) {
+    const subsumed = deduped.some((kept, idx) => {
+      const primSubset = [...cl.prims].every((p) => kept.prims.has(p));
+      if (primSubset) {
+        let sharedFiles = 0;
+        for (const f of cl.files) if (kept.files.has(f)) sharedFiles++;
+        if (cl.files.size > 0 && sharedFiles / cl.files.size >= 0.6) return true;
+      }
+      const sharesRare = [...cl.prims].some((p) => kept.prims.has(p) && bitsOf(p) >= MIN_RARE_BITS && !isSerialPrim(p) && p !== "react::useEffect");
+      if (!sharesRare || siteKeys.size === 0) return false;
+      const keptKeys = keptSiteKeys[idx]!;
+      let sharedSites = 0;
+      for (const k of siteKeys) if (keptKeys.has(k)) sharedSites++;
+      return sharedSites / siteKeys.size >= 0.75;
+    });
+    if (!subsumed) {
+      deduped.push(cl);
+      keptSiteKeys.push(siteKeys);
+    }
+  }
+
+  /** Domain-specific boolean checks (isCoherenceTree, hasFlag…) are not reusable I/O wrappers. */
+  const PREDICATE_WRAPPER = /^(?:is|has|can|should)[A-Z]/;
+
+  return deduped
     .map((cl): EffectMotif => {
       const sites: EffectSite[] = [];
       const wrappers: EffectWrapper[] = [];
@@ -312,7 +347,7 @@ export function effectMotifsOf(
       for (const [f, map] of [...cl.sitesByFile.entries()].sort((x, y) => x[0].localeCompare(y[0]))) {
         for (const s of map.values()) {
           sites.push(s);
-          if (s.exported) {
+          if (s.exported && !PREDICATE_WRAPPER.test(s.fn)) {
             const callers = symCallers.get(`${f}::${s.fn}`) ?? 0;
             if (callers >= 2) {
               wrappers.push({ file: f, name: s.fn, callers });

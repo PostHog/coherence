@@ -217,19 +217,19 @@ function stringsIn(value: unknown): string[] {
   return [];
 }
 
-test("the render has one view strip with the eight views in order", async () => {
+test("the render has one view strip with the nine views in order", async () => {
   const { state } = await buildScopePage(options);
   const rendered = renderShell(state).text;
   const tabs = [...rendered.matchAll(/role="tab"[^>]*data-view="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(tabs, ["home", "structure", "connections", "lexicon", "components", "practices", "runs", "journal"]);
-  for (const label of ["Home", "Structure", "Connections", "Lexicon", "Components", "Practices", "Runs", "Journal"]) {
+  assert.deepEqual(tabs, ["home", "structure", "connections", "lexicon", "components", "mirrors", "practices", "runs", "journal"]);
+  for (const label of ["Home", "Structure", "Connections", "Lexicon", "Components", "Mirrors", "Practices", "Runs", "Journal"]) {
     assert.ok(rendered.includes(`>${label}</button>`), `${label} tab`);
   }
 });
 
 test("Home is the first view: the strip leads with Home, then Structure, Connections and Lexicon, and a page whose address names no view opens on it", () => {
   const state = fresh();
-  assert.deepEqual(state.views.map((v) => v.id), ["home", "structure", "connections", "lexicon", "components", "practices", "runs", "journal"], "Home, then Structure, Connections and Lexicon, then the rest in their order");
+  assert.deepEqual(state.views.map((v) => v.id), ["home", "structure", "connections", "lexicon", "components", "mirrors", "practices", "runs", "journal"], "Home, then Structure, Connections and Lexicon, then the rest in their order");
   assert.equal(state.activeView, state.views[0]!.id, "the state opens on the first view");
   assert.equal(state.activeView, "home");
   const rendered = renderShell(state).text;
@@ -766,6 +766,31 @@ test("the journal window keeps the retraction of every record it keeps, so a ret
 
 test("deep links resolve: every card id on every view resolves to that view", () => {
   const state = fresh();
+  // Clean CI checkouts have no untracked .coherence/mirrors/scope.json; seed a minimal kept reading so Mirrors card deep links are exercised there too.
+  if (state.mirrors?.kind !== "present") {
+    state.mirrors = {
+      kind: "present",
+      reading: {
+        version: 2,
+        commit: "abc1234567890",
+        at: "2026-12-01T00:00:00.000Z",
+        ms: 10,
+        rules: "ci-fixture",
+        read: 1,
+        unread: {},
+        counts: { unheld: 1, held: 0, testNamed: 0, excluded: 0, declared: 0, excludedBy: [], unnamed: 0, drifted: 0 },
+        restatements: [{ kind: "constant", value: "https://example.invalid/ci", sites: [{ file: "src/a.ts", line: 1, name: "URL" }, { file: "src/b.ts", line: 2 }], source: "import URL from src/a.ts", score: 2 }],
+        testNamed: [],
+        excluded: [],
+        declared: [],
+        migrations: [],
+        motifs: [],
+        rawMotifFiles: 0,
+        alarms: [],
+      },
+      tuning: [],
+    };
+  }
   for (const view of state.views) {
     // Structure is the relief, a scene with no cards: its hash names the view alone.
     if (view.id === "structure") {

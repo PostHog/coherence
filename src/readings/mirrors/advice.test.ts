@@ -127,6 +127,14 @@ test("write-time advice speaks only on four classes: a list with a named list's 
     "mods/zq/answer.ts": 'export const ZQ_MOD_EVENTS = ["ZqModStart", "ZqModTool", "ZqModStop"];\nexport const isMod = (e: string): boolean => ZQ_MOD_EVENTS.includes(e);\n',
     "src/k/ends.ts": 'export const ENDS = new Set(["zqalpha", "zqbeta"]);\n',
     "src/k/facts.ts": 'export const DOCS_URL = "/zq/docs/data-sources";\nexport const ICON = "text-zq-gray-12";\nexport const ZQWORD = "zqrecordings";\nexport const ORDER = ["zqfirst", "zqsecond", "zqthird"];\nexport const sorted = (a: string, b: string): number => ORDER.indexOf(a) - ORDER.indexOf(b);\n',
+    "src/k/inline1.ts": 'export const bare1 = (): string => "zq-no-named-home";\nexport const vis1 = (v: string): boolean => ["zqpublic", "zqunlisted", "zqprivate"].includes(v);\n',
+    "src/k/inline2.ts": 'export const bare2 = (): string => "zq-no-named-home";\nexport const vis2 = (v: string): boolean => ["zqpublic", "zqunlisted", "zqprivate"].includes(v);\n',
+    "src/k/shared1.ts": 'const ZQ_LABELS = { zqred: "R", zqblue: "B", zqgreen: "G" };\nexport const zqLabel = (k: keyof typeof ZQ_LABELS): string => ZQ_LABELS[k];\n',
+    "src/k/shared2.ts": 'const ZQ_ALL_LABELS = { zqred: "R", zqblue: "B", zqgreen: "G", zqgold: "O" };\nexport const zqAllLabel = (k: keyof typeof ZQ_ALL_LABELS): string => ZQ_ALL_LABELS[k];\n',
+    "src/k/namedcopy1.ts": 'const ZQ_MODES = ["zqfast", "zqslow", "zqauto"];\nexport const firstMode = ZQ_MODES[0];\n',
+    "src/k/namedcopy2.ts": 'export const hasMode = (m: string): boolean => ["zqfast", "zqslow", "zqauto"].includes(m);\n',
+    "src/k/regexcopy1.ts": 'const ZQ_EXT = /\\.(?:zqone|zqtwo|zqthree)$/;\nexport const isExt1 = (s: string): boolean => ZQ_EXT.test(s);\n',
+    "src/k/regexcopy2.ts": 'export const isExt2 = (s: string): boolean => /\\.(?:zqone|zqtwo|zqthree)$/.test(s);\n',
   });
   try {
     const say = async (file: string, content: string): Promise<string> => {
@@ -138,6 +146,10 @@ test("write-time advice speaks only on four classes: a list with a named list's 
     assert.equal(await say("src/a/short.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit"];\n'), "", "a list one member off is the reading's");
     assert.equal(await say("src/a/order.ts", 'export const NAV = ["zqsecond", "zqfirst", "zqthird"];\n'), "", "an array in another order is another ordering");
     assert.match(await say("src/a/set.ts", 'export const S = new Set(["zqsecond", "zqfirst", "zqthird"]);\n'), /this list is `ORDER` in src\/k\/facts\.ts:4/, "as a set, the order is not its");
+    assert.match(await say("src/a/unnamed-list.ts", 'export const vis = ["zqpublic", "zqunlisted", "zqprivate"];\n'), /already repeated inline in src\/k\/inline1\.ts:2, src\/k\/inline2\.ts:2\. Extract one named export/, "an unnamed inline list already repeated across 2+ same-package files is advised with line numbers");
+    assert.equal(await say("src/a/shared-only.ts", 'export const colors = ["zqred", "zqblue", "zqgreen"];\n'), "", "members only shared between two larger named lists never become an unnamed-list home");
+    assert.match(await say("src/a/named-copy.ts", 'export const modes = ["zqfast", "zqslow", "zqauto"];\n'), /this list is `ZQ_MODES` in src\/k\/namedcopy1\.ts:1\. Reuse it: export it there as `ZQ_MODES` first, then import \{ ZQ_MODES \}/, "a copy with a named top-level list routes through the named-list path");
+    assert.equal(await say("src/a/regex-alt.ts", 'export const exts = ["zqone", "zqtwo", "zqthree"];\n'), "", "a regex alternation copy never becomes an unnamed-list home");
     // 2. An exact copy of a named regular expression, or a === chain matching a named set; one that accepts more, never.
     assert.match(await say("src/a/rule.ts", "export const isShard = (n: string): boolean => /\\.[0-9a-f]{8}\\.(zqjsonl|zqjsonseq)\\b/.test(n);\n"), /this pattern is `SHARD_SUFFIX` in src\/journal\/stores\.ts:2/);
     const chain = await say("src/a/chain.ts", 'export const isLog = (n: string): boolean => n.endsWith(".zqjsonl") || n.endsWith(".zqjsonseq");\n');

@@ -443,4 +443,49 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
   const chainMotifs = effectMotifsOf(chainFns, new Map(), 200);
   assert.ok(chainMotifs.length > 0);
   assert.ok(chainMotifs.every((m) => m.primitives.length <= 6), `no motif snowballs past 6 primitives (saw ${Math.max(...chainMotifs.map((m) => m.primitives.length))})`);
+
+  // Domain predicates (is*, has*) are never suggested as reusable wrappers, and subsumed 2-prim subsets are deduplicated.
+  const predFns = [
+    { file: "src/shared/check.ts", fn: "isProjectTree", line: 1, exported: true, primitives: ["node:fs::mkdirSync", "node:fs::renameSync", "node:fs::writeFileSync"] },
+    { file: "src/x1.ts", fn: "save1", line: 1, exported: false, primitives: ["node:fs::mkdirSync", "node:fs::renameSync", "node:fs::writeFileSync"] },
+    { file: "src/x2.ts", fn: "save2", line: 1, exported: false, primitives: ["node:fs::mkdirSync", "node:fs::renameSync", "node:fs::writeFileSync"] },
+    { file: "src/x3.ts", fn: "save3", line: 1, exported: false, primitives: ["node:fs::mkdirSync", "node:fs::renameSync"] },
+  ];
+  const predMotifs = effectMotifsOf(predFns, new Map([["src/shared/check.ts::isProjectTree", 5]]), 50);
+  assert.equal(predMotifs.length, 1, "subsumed 2-primitive subset is deduplicated against its 3-primitive cluster");
+  assert.deepEqual(predMotifs[0]!.wrappers, [], "boolean predicate isProjectTree is not suggested as an I/O wrapper");
+
+  // Unnamed inline lists already repeated across 2+ production files in the same package trigger clean advisory guidance on a 3rd file;
+  // bare scalar literals and motifs remain off-loop (Scope / query mirrors) and never emit decide/defect mandates.
+  const adviceDir = mkdtempSync(join(tmpdir(), "coherence-unnamed-list-advice-"));
+  try {
+    recordAdviceIndex(adviceDir, {
+      version: ADVICE_VERSION,
+      commit: "bbb",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      packageDirs: ["packages/web"],
+      constants: [],
+      lists: [{ name: "inline list (line 10)", file: "src/a.ts", line: 10, exported: false, members: ["public", "unlisted", "private"], copies: ["src/b.ts"], copyLines: { "src/b.ts": 24 }, unnamed: true }],
+      rules: [],
+      parsers: [],
+    });
+    const unnamedLoaded = loadAdvice(adviceDir)!;
+    const inlineAdvice = adviceFor(unnamedLoaded, "src/c.ts", 'export const vis = ["public", "unlisted", "private"];\n');
+    assert.equal(inlineAdvice.length, 1, "unnamed inline list fires on a 3rd same-package file");
+    assert.equal(inlineAdvice[0]!.cls, "list");
+    assert.match(inlineAdvice[0]!.text, /already repeated inline in src\/a\.ts:10, src\/b\.ts:24\. Extract one named export instead of adding another inline copy\./);
+    assert.doesNotMatch(inlineAdvice[0]!.text, /decide|defect|differs on purpose/);
+    assert.equal(adviceFor(unnamedLoaded, "src/b.ts", 'export const vis = ["public", "unlisted", "private"];\n').length, 0, "known inline site is not re-advised");
+    assert.equal(adviceFor(unnamedLoaded, "packages/web/c.ts", 'export const vis = ["public", "unlisted", "private"];\n').length, 0, "another package stays quiet");
+
+    // Ordinary files using common bare literals or stdlib I/O motifs stay quiet.
+    assert.equal(adviceFor(unnamedLoaded, "src/ordinary1.ts", 'import { join } from "node:path";\nexport const pkg = (r: string) => join(r, "package.json");\n').length, 0);
+    assert.equal(adviceFor(unnamedLoaded, "src/ordinary2.ts", 'import { appendFileSync, mkdirSync } from "node:fs";\nexport function log(p: string, r: unknown) { mkdirSync(p); appendFileSync(p, JSON.stringify(r)); }\n').length, 0);
+    assert.equal(adviceFor(unnamedLoaded, "src/ordinary3.ts", 'import { spawnSync } from "node:child_process";\nexport function run() { return JSON.stringify(spawnSync("git", ["status"])); }\n').length, 0);
+  } finally {
+    rmSync(adviceDir, { recursive: true, force: true });
+  }
 });

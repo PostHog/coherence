@@ -244,7 +244,10 @@ export interface BaseComparison {
   reclassified: Restatement[];
 }
 
-const keyOf = (r: Restatement): string => `${r.kind}|${r.value}`;
+const keyOf = (r: Restatement): string =>
+  r.members !== undefined && r.members.length > 0
+    ? `${r.kind}|${[...r.members].sort().join("\u0000")}`
+    : `${r.kind}|${r.value}`;
 
 export function compareWithBase(base: MirrorReading, head: MirrorReading, earlier?: { rules: string; counts: RestatementCounts }): BaseComparison {
   const before = new Set(base.restatements.map(keyOf));

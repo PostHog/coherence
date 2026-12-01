@@ -47,7 +47,7 @@ import { ADVICE_VERSION, mostlyFacts, pathEntry, tuningOf, type AdviceIndex } fr
 import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, extractEffectFunctions, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, DIFFERS, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
-import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type SetRef, type Verdict } from "./model.ts";
+import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type Restatement, type SetRef, type Verdict } from "./model.ts";
 
 export type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, SetRef, Verdict };
 
@@ -1326,10 +1326,14 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
  * module's top level), in production code no exclusion leaves out, rare
  * enough to be one fact, and never prose or another party's value.
  */
-function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[] }): AdviceIndex {
+const STORY_OR_MOCK = /\.(?:stories|mocks?)\.[^./]+$/i;
+
+function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[]; restatements: readonly Restatement[] }): AdviceIndex {
   const { ctx, derived, rarity } = a;
   const excluded = (file: string): boolean => derived(file) !== undefined;
   const live = (file: string): boolean => !ctx.isTest(file) && !excluded(file);
+  const packageDirs = [...new Set(a.paths.filter((p) => posix.basename(p) === "package.json" && p.includes("/") && !p.includes("node_modules/")).map((p) => posix.dirname(p)))];
+  const packageOf = (file: string): string => packageDirs.filter((d) => file.startsWith(`${d}/`)).sort((x, y) => y.length - x.length)[0] ?? "";
   const constants: AdviceIndex["constants"] = [];
   const rules: AdviceIndex["rules"] = [];
   for (const [value, sites] of ctx.values) {
@@ -1350,9 +1354,11 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
   }
   const lists: AdviceIndex["lists"] = [];
   const byMembers = new Map<string, string[]>();
+  const listSetsByKey = new Map<string, NameSet[]>();
   for (const s of ctx.sets) if ((s.form === "array" || s.form === "set") && s.line > 0) {
     const key = [...s.members].sort().join("\u0000");
     byMembers.set(key, [...(byMembers.get(key) ?? []), s.file]);
+    listSetsByKey.set(key, [...(listSetsByKey.get(key) ?? []), s]);
   }
   const chainFiles = new Map<string, string[]>();
   for (const ch of ctx.chains) {
@@ -1369,6 +1375,66 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     if (s.usedAsSet !== true || s.members.length < 3) continue;
     const copies = (byMembers.get(key) ?? []).filter((f) => f !== s.file);
     lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)], ...(s.form === "array" ? { ordered: true } : {}) });
+  }
+  // Exact-copy lists (`kind === "copy"`): if any site is named, never promote as unnamed — route a named top-level array/Set
+  // through the named-list path (pointing to its existing name and adding the export step when unexported). Only when all sites
+  // are unnamed inline array/Set literals in 2+ live non-story production files of the same package do we emit an unnamed-list home.
+  const namedListKeys = new Set(lists.map((l) => [...l.members].sort().join("\u0000")));
+  const seenUnnamed = new Set<string>();
+  for (const rs of a.restatements) {
+    if (rs.kind !== "copy" || rs.members === undefined || rs.members.length < 3) continue;
+    const key = [...rs.members].sort().join("\u0000");
+    if (namedListKeys.has(key)) continue;
+    const liveSites = rs.sites.filter((site) => live(site.file) && !STORY_OR_MOCK.test(site.file));
+    if (liveSites.length < 2) continue;
+    const matchingSets = (listSetsByKey.get(key) ?? []).filter((s) => live(s.file) && !STORY_OR_MOCK.test(s.file));
+    if (liveSites.some((site) => site.name !== undefined) || matchingSets.some((s) => s.topLevel === true)) {
+      const namedListSites = matchingSets.filter((s) => s.topLevel === true);
+      if (namedListSites.length > 0) {
+        namedListKeys.add(key);
+        const preferred = namedListSites.find((s) => s.exported === true) ?? namedListSites[0]!;
+        const copies = [...new Set([...(byMembers.get(key) ?? []), ...liveSites.map((s) => s.file)].filter((f) => f !== preferred.file))];
+        lists.push({
+          members: preferred.members,
+          name: preferred.name,
+          file: preferred.file,
+          line: preferred.line,
+          exported: preferred.exported === true,
+          copies,
+          ...(preferred.form === "array" ? { ordered: true } : {}),
+        });
+      }
+      continue;
+    }
+    const byPkg = new Map<string, Map<string, number>>();
+    for (const s of matchingSets) {
+      const pkg = packageOf(s.file);
+      let files = byPkg.get(pkg);
+      if (files === undefined) {
+        files = new Map();
+        byPkg.set(pkg, files);
+      }
+      if (!files.has(s.file)) files.set(s.file, s.line);
+    }
+    for (const [pkg, files] of byPkg) {
+      if (files.size < 2) continue;
+      const dedupeKey = `${pkg}\u0000${key}`;
+      if (seenUnnamed.has(dedupeKey)) continue;
+      seenUnnamed.add(dedupeKey);
+      const sorted = [...files.entries()].sort((x, y) => x[0].localeCompare(y[0]));
+      const [firstFile, firstLine] = sorted[0]!;
+      const rest = sorted.slice(1);
+      lists.push({
+        members: [...rs.members],
+        name: `inline list (line ${firstLine})`,
+        file: firstFile,
+        line: firstLine,
+        exported: false,
+        copies: rest.map(([f]) => f),
+        copyLines: Object.fromEntries(rest),
+        unnamed: true,
+      });
+    }
   }
   const parsers: AdviceIndex["parsers"] = [];
   for (const p of ctx.parsers) {
@@ -1416,7 +1482,7 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     runs: scriptsRun(ctx.root, ctx.rev, a.paths),
     factLike: [...a.texts].filter(([file, text]) => ctx.modules.has(file) && live(file) && mostlyFacts(text)).map(([file]) => file),
     factModules: [...ctx.modules].filter(([file, facts]) => facts.factsOnly === true && live(file)).map(([file]) => file),
-    packageDirs: [...new Set(a.paths.filter((p) => posix.basename(p) === "package.json" && p.includes("/") && !p.includes("node_modules/")).map((p) => posix.dirname(p)))],
+    packageDirs,
     at: new Date().toISOString(),
     importExtension: withExtension >= without,
     testFolders: [...a.testFolders],
@@ -1881,8 +1947,8 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     pairs,
     values: ctx.values,
     typed: ctx.typed,
-    // The tests themselves, without the fixtures they build from: what can name copies.
-    tests: new Map([...texts].filter(([file]) => isTest(file) && !FIXTURE.test(file))),
+    // The tests themselves, without Markdown specs/docs or fixtures: what can name copies.
+    tests: new Map([...texts].filter(([file]) => !DOC_FILE.test(file) && isTest(file) && !FIXTURE.test(file))),
     imports,
     untyped: ctx.untyped,
     plugins: manifests.map((m) => dirname(m)),
@@ -1926,7 +1992,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const mig = wantMigrations ? await readMigrations(root, commit, paths, { isIgnored: (file) => underIgnored(file, ignored), ...(tsconfigs === undefined || tsconfigs.size === 0 ? {} : { tsconfigs }) }) : { arrows: [] };
   phase("paradigms");
   const precedent = testNamed[0]?.test;
-  const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows) });
+  const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform: platformOf(root), rarity: new Rarity(ctx.counts, priorOf()), ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows), restatements });
   phase("advice");
   return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: RULES, migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
 }

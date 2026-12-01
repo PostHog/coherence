@@ -19,7 +19,7 @@
  * Shared by the browser bundle and the Node tests; it imports types only.
  */
 
-import type { CoverageUnread, Damaged, InterfaceReading, JournalRecord, LexiconCoverage, PageEntry, RecordedSite, RunRecord, ShellState, WorkOrder } from "./model.ts";
+import type { CoverageUnread, Damaged, InterfaceReading, JournalRecord, LexiconCoverage, MirrorsData, PageEntry, RecordedSite, RunRecord, ShellState, WorkOrder } from "./model.ts";
 import { setLanguageData } from "./language-data.ts";
 
 /** One event off the stream: its name and its data, still JSON text. */
@@ -159,6 +159,8 @@ export function mergeSnapshot(state: ShellState, incoming: ShellState): void {
   state.spec = incoming.spec;
   if (incoming.spec.languages !== undefined) setLanguageData(incoming.spec.languages);
   state.componentInterfaces = incoming.componentInterfaces;
+  if (incoming.mirrors === undefined) delete state.mirrors;
+  else state.mirrors = incoming.mirrors;
   if (incoming.relief === undefined) delete state.relief;
   else state.relief = incoming.relief;
   state.structure = { ...state.structure, preview: incoming.structure.preview };
@@ -217,6 +219,12 @@ export function applyUpdate(state: ShellState, event: string, data: unknown): bo
       // The reading moves the state's version, so a reconnect from here is sent no snapshot it already holds.
       const update = data as { coverage: LexiconCoverage | CoverageUnread; version: string };
       state.lexicon.coverage = update.coverage;
+      if (state.connection !== undefined) state.connection.version = update.version;
+      return true;
+    }
+    case "mirrors": {
+      const update = data as { mirrors: MirrorsData; version: string };
+      state.mirrors = update.mirrors;
       if (state.connection !== undefined) state.connection.version = update.version;
       return true;
     }

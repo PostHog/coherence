@@ -12,13 +12,13 @@
  * parser, no compiler: plain text, a few milliseconds.
  *
  * It speaks only where it is sure, and once:
- *   - only four classes: a copy of a named constant, a list within one member
- *     of a named list used as a set, a pattern that accepts what a named rule
- *     accepts, and a parser of a type a named function already parses with
- *     the same checks; never a bare literal with no named home, never prose
- *     or a UI string (anything with a space in it), never a value another
- *     party owns, a generated file, a migration, an example app, a file the
- *     config's restatements key names, or a test;
+ *   - named constants, named lists (plus unnamed inline lists of 3+ rare
+ *     non-platform strings already repeated in 2+ production files of the same
+ *     package), named rules, parsers of a type a named function already parses,
+ *     and scoped git-mined migration arrows; never a bare scalar literal with
+ *     no named home, never prose or a UI string (anything with a space in it),
+ *     never a value another party owns, a generated file, a migration, an
+ *     example app, a file the config's restatements key names, or a test;
  *   - never for content that already imports the home, nor in the home's own
  *     file, nor in a file the reading already knows as a copy;
  *   - one message per family per session, and nothing more on a family once
@@ -65,8 +65,8 @@ export interface AdviceIndex {
   /** The example apps' folders as regular expressions: files the advice never speaks in. The config's own entries are the tuning's, read at the hook. */
   quiet: string[];
   constants: (Home & { value: string; copies: string[] })[];
-  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. */
-  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean })[];
+  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. `unnamed`: an inline array/Set already repeated verbatim in 2+ production files of the same package with no named site yet; `copyLines` maps each file in `copies` to its line number. */
+  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean; unnamed?: true; copyLines?: Record<string, number> })[];
   rules: AdviceRule[];
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
   /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
@@ -755,7 +755,8 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
   }
 
-  // Named lists: a list of three or more strings with exactly a named list's members; where order is the list's (an array, and the copy no Set), in its order too.
+  // Named lists (and unnamed inline lists already repeated in 2+ production files of the same package):
+  // a list of three or more strings with exactly a kept list's members; where order is a named array's (and the copy no Set), in its order too.
   // A list one member off, adding or lacking, is the reading's to weigh, never a write's.
   for (const m of code.matchAll(LIST)) {
     const members = [...m[1]!.matchAll(QUOTED)].map((q) => q[2]!);
@@ -766,9 +767,32 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     const mine = new Set(members);
     const equal = [...seen].filter((l) => !skip(l) && l.members.length === mine.size && l.members.every((x) => mine.has(x)) && (l.ordered !== true || asSet || l.members.join("\u0000") === [...mine].join("\u0000")));
     if (equal.length === 0) continue;
-    // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
-    const { home: l, also } = oneHome(loaded, equal, (bound ??= definedNames(text)));
-    add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
+    const named = equal.filter((l) => l.unnamed !== true);
+    if (named.length > 0) {
+      // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
+      const { home: l, also } = oneHome(loaded, named, (bound ??= definedNames(text)));
+      add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
+    } else {
+      const l = equal[0]!;
+      const family = `list:${l.file}:${l.name}`;
+      if (out.has(family) || tuning?.off.includes("list") === true || tunedValues(tuning, l.members)) continue;
+      const others = [
+        `${l.file}:${l.line}`,
+        ...l.copies.map((c) => {
+          const line = l.copyLines?.[c];
+          return line === undefined ? c : `${c}:${line}`;
+        }),
+      ];
+      const listed = others.slice(0, 3).join(", ");
+      const more = others.length > 3 ? ` (+${others.length - 3} more)` : "";
+      out.set(family, {
+        family,
+        cls: "list",
+        home: { name: l.name, file: l.file, line: l.line, exported: false },
+        values: [...l.members],
+        text: `Restatement: this list is already repeated inline in ${listed}${more}. Extract one named export instead of adding another inline copy.`,
+      });
+    }
   }
 
   // Named rules: an exact copy of a named regular expression, or a `===` chain matching a named set.

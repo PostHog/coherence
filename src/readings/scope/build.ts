@@ -37,6 +37,8 @@ import { readEnforcementConfig } from "../../enforcement/config.ts";
 import type { LoadedPlugin } from "../../plugins/plugin.ts";
 import { loadRuns } from "../../enforcement/record.ts";
 import { loadJournal } from "../../journal/store.ts";
+import { keptDeclines, tuningAt, tuningProposals } from "../mirrors/advice.ts";
+import { lastMirrorsScope } from "../mirrors/recorded.ts";
 import { WORK_DIR, foldOrders, loadWork as loadWorkRecords, workDir } from "../../journal/work.ts";
 import { COHERENCE_LEXICON, projectLexiconPath } from "../../lifecycle/project.ts";
 import { loadSpecModel, projectPractices, type SpecModel } from "../../spec/model.ts";
@@ -260,6 +262,24 @@ async function pluginLexiconLayers(root: string): Promise<Layer[]> {
   return layers;
 }
 
+/** Read live tuning proposals from declined advice sessions against the project's current config. */
+export function loadMirrorsTuning(root: string): import("../mirrors/advice.ts").TuningProposal[] {
+  const current = tuningAt(root);
+  return tuningProposals(keptDeclines(root), typeof current === "string" ? undefined : current);
+}
+
+/** Read the kept Scope mirror reading and live tuning proposals from disk; never runs the full mirror reading synchronously. */
+export function loadMirrorsData(root: string): import("./model.ts").MirrorsData {
+  const reading = lastMirrorsScope(root);
+  if (reading === undefined) {
+    return {
+      kind: "absent",
+      because: "No mirror reading has been kept yet. Run `coherence query mirrors --refresh` to detect restatements, migration arrows, and side-effect motifs.",
+    };
+  }
+  return { kind: "present", reading, tuning: loadMirrorsTuning(root) };
+}
+
 /** Load every truth into the shell's state. Absence of the domain layer is a rendered fact. */
 export async function loadState(options: BuildOptions): Promise<ShellState> {
   const root = resolve(options.root ?? process.cwd());
@@ -310,6 +330,8 @@ export async function loadState(options: BuildOptions): Promise<ShellState> {
     spec,
     runs: { records: runs.records, damaged: runs.damaged },
     journal: { records: journal.records, damaged: journal.damaged, work: loadWork(root) },
+    mirrors: loadMirrorsData(root),
+    mirrorsView: { query: "", section: "" },
     componentInterfaces: options.componentInterfaces ?? { kind: "unread", because: "no instrument was asked when this page was built" },
     relief: options.relief ?? { kind: "unread", because: "no relief was read when this page was built" },
     components: { query: "" },

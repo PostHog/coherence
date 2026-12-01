@@ -1,4 +1,6 @@
 import type { Attention, Coverage, VocabularyTerm } from "../../lifecycle/lexicon-coverage.ts";
+import type { TuningProposal } from "../mirrors/advice.ts";
+import type { ScopeMirrorsReading } from "../mirrors/recorded.ts";
 /**
  * The model for the Scope reading: the shape of everything the page handles.
  *
@@ -716,6 +718,18 @@ export interface PracticesViewState {
   query: string;
 }
 
+/** What the Mirrors view shows: the kept mirror reading and any live tuning proposals, or why no reading is present yet. */
+export type MirrorsData =
+  | { kind: "present"; reading: ScopeMirrorsReading; tuning: TuningProposal[] }
+  | { kind: "absent"; because: string };
+
+export type MirrorsSection = "" | "drifted" | "restatements" | "motifs" | "migrations" | "apart";
+
+export interface MirrorsViewState {
+  query: string;
+  section: MirrorsSection;
+}
+
 /** The whole state of the Scope shell. The page is a function of this value. */
 export interface ShellState {
   project: string;
@@ -725,6 +739,9 @@ export interface ShellState {
   spec: SpecData;
   runs: RunsData;
   journal: JournalData;
+  /** The mirror reading kept for Scope (restatements, migration arrows, side-effect motifs) and live tuning proposals. */
+  mirrors?: MirrorsData;
+  mirrorsView?: MirrorsViewState;
   /** Every component interface, as the language adapter resolved the references when the page was built. */
   componentInterfaces: InterfaceReading;
   /** What the Structure view draws that the rest of the state does not hold: files, districts and landings (relief.ts). Absent from a page built before it. */
