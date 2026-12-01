@@ -105,7 +105,7 @@ per release, the share closed with a guard, repeats per class, dead ends,
 bullets at each day and release tag, the files most often changed, and hook
 latency p50 and p95 per event and Coherence version.
 
-`query mirrors [--all] [--rev <rev>] [--json | --proposals]` is the mirror
+`query mirrors [--all] [--rev <rev>] [--json | --proposals | --restatements | --paradigms] [--base <rev>]` is the mirror
 reading: the lists kept by hand that must mirror another list, a folder or the
 import closure of a list of files (the hand-list family), read from git
 objects at one revision, with history naming the commit that grew one side
@@ -115,9 +115,25 @@ list of files drifted from the import closure of its own files, with the
 commit named, is listed first wherever it ranks. `--proposals` prints the
 pairs it proposes for declaration, each as the list's file, line and name and
 one universe recipe: `closure of files`, `keys of <file>:<name>` or
-`literal at <file>:<line>`. No hook takes the reading: the session start and
-the stop start one in the background, and orient names the last one kept,
-labeled with its commit.
+`literal at <file>:<line>`. The default answer also counts the restatements:
+one fact written at live sites in two or more files, weighed by the rarity of
+what the copies share rather than its length. A fact is a named constant copied
+in another file, two lists that are equal, a member apart, or one a plain-string
+part of the other, an exact regular expression written twice, a `===` chain
+matching a named set, or one parser of a type written twice. The counts are
+said apart: unheld (the count to lower), excluded by the config's
+`restatements` key by entry, held (an import, a type, or a declared mirror),
+named by a test reading every copy (counted apart from held), and declared
+different by a `// differs on purpose from <home>: <how>` comment at the copy.
+`--restatements` lists them, what has diverged first, then what history shows
+changed apart, each with the one source it would come from. `--paradigms` lists
+scoped directional import migrations mined from git history (which write-time
+advice also guards against resurrecting) and repeated bounded side-effect motifs
+across production files, naming existing exported wrappers alongside raw site
+counts. `--base` reads another revision under the same rules and says what the
+code changed apart from what config reclassified and what the rules changed. No
+hook takes the reading: the session start and the stop start one in the
+background, and orient names the last one kept, labeled with its commit.
 
 ## Work orders
 
