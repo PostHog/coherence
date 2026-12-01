@@ -65,8 +65,8 @@ export interface AdviceIndex {
   /** The example apps' folders as regular expressions: files the advice never speaks in. The config's own entries are the tuning's, read at the hook. */
   quiet: string[];
   constants: (Home & { value: string; copies: string[] })[];
-  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. `unnamed`: an inline list already repeated in 2+ production files of the same package with no named export yet. */
-  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean; unnamed?: true })[];
+  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. `unnamed`: an inline array/Set already repeated verbatim in 2+ production files of the same package with no named site yet; `copyLines` maps each file in `copies` to its line number. */
+  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean; unnamed?: true; copyLines?: Record<string, number> })[];
   rules: AdviceRule[];
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
   /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
@@ -160,7 +160,7 @@ function loadedOf(index: AdviceIndex): Loaded {
     const key = `${m.language}\u0000${m.from}`;
     byMigration.set(key, [...(byMigration.get(key) ?? []), m]);
   }
-  return { index, byValue: new Map(index.constants.filter((c) => c.name !== "").map((c) => [c.value, c])), byMember, byRegex, bySet, byType, byMigration, quiet: index.quiet.map((q) => new RegExp(q)) };
+  return { index, byValue: new Map(index.constants.map((c) => [c.value, c])), byMember, byRegex, bySet, byType, byMigration, quiet: index.quiet.map((q) => new RegExp(q)) };
 }
 
 /* ------------------------------------------------------------- the tuning */
@@ -776,7 +776,13 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
       const l = equal[0]!;
       const family = `list:${l.file}:${l.name}`;
       if (out.has(family) || tuning?.off.includes("list") === true || tunedValues(tuning, l.members)) continue;
-      const others = [l.file, ...l.copies];
+      const others = [
+        `${l.file}:${l.line}`,
+        ...l.copies.map((c) => {
+          const line = l.copyLines?.[c];
+          return line === undefined ? c : `${c}:${line}`;
+        }),
+      ];
       const listed = others.slice(0, 3).join(", ");
       const more = others.length > 3 ? ` (+${others.length - 3} more)` : "";
       out.set(family, {

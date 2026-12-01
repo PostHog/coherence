@@ -1354,9 +1354,11 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
   }
   const lists: AdviceIndex["lists"] = [];
   const byMembers = new Map<string, string[]>();
+  const listSetsByKey = new Map<string, NameSet[]>();
   for (const s of ctx.sets) if ((s.form === "array" || s.form === "set") && s.line > 0) {
     const key = [...s.members].sort().join("\u0000");
     byMembers.set(key, [...(byMembers.get(key) ?? []), s.file]);
+    listSetsByKey.set(key, [...(listSetsByKey.get(key) ?? []), s]);
   }
   const chainFiles = new Map<string, string[]>();
   for (const ch of ctx.chains) {
@@ -1374,23 +1376,45 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     const copies = (byMembers.get(key) ?? []).filter((f) => f !== s.file);
     lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)], ...(s.form === "array" ? { ordered: true } : {}) });
   }
-  // Unnamed inline lists already repeated in 2+ live non-story production files of the same package (no named list covering those members yet).
+  // Exact-copy lists (`kind === "copy"`): if any site is named, never promote as unnamed — route a named top-level array/Set
+  // through the named-list path (pointing to its existing name and adding the export step when unexported). Only when all sites
+  // are unnamed inline array/Set literals in 2+ live non-story production files of the same package do we emit an unnamed-list home.
   const namedListKeys = new Set(lists.map((l) => [...l.members].sort().join("\u0000")));
   const seenUnnamed = new Set<string>();
   for (const rs of a.restatements) {
-    if (rs.members === undefined || rs.members.length < 3) continue;
+    if (rs.kind !== "copy" || rs.members === undefined || rs.members.length < 3) continue;
     const key = [...rs.members].sort().join("\u0000");
     if (namedListKeys.has(key)) continue;
+    const liveSites = rs.sites.filter((site) => live(site.file) && !STORY_OR_MOCK.test(site.file));
+    if (liveSites.length < 2) continue;
+    const matchingSets = (listSetsByKey.get(key) ?? []).filter((s) => live(s.file) && !STORY_OR_MOCK.test(s.file));
+    if (liveSites.some((site) => site.name !== undefined) || matchingSets.some((s) => s.topLevel === true)) {
+      const namedListSites = matchingSets.filter((s) => s.topLevel === true);
+      if (namedListSites.length > 0) {
+        namedListKeys.add(key);
+        const preferred = namedListSites.find((s) => s.exported === true) ?? namedListSites[0]!;
+        const copies = [...new Set([...(byMembers.get(key) ?? []), ...liveSites.map((s) => s.file)].filter((f) => f !== preferred.file))];
+        lists.push({
+          members: preferred.members,
+          name: preferred.name,
+          file: preferred.file,
+          line: preferred.line,
+          exported: preferred.exported === true,
+          copies,
+          ...(preferred.form === "array" ? { ordered: true } : {}),
+        });
+      }
+      continue;
+    }
     const byPkg = new Map<string, Map<string, number>>();
-    for (const site of rs.sites) {
-      if (!live(site.file) || STORY_OR_MOCK.test(site.file)) continue;
-      const pkg = packageOf(site.file);
+    for (const s of matchingSets) {
+      const pkg = packageOf(s.file);
       let files = byPkg.get(pkg);
       if (files === undefined) {
         files = new Map();
         byPkg.set(pkg, files);
       }
-      if (!files.has(site.file)) files.set(site.file, site.line);
+      if (!files.has(s.file)) files.set(s.file, s.line);
     }
     for (const [pkg, files] of byPkg) {
       if (files.size < 2) continue;
@@ -1399,13 +1423,15 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
       seenUnnamed.add(dedupeKey);
       const sorted = [...files.entries()].sort((x, y) => x[0].localeCompare(y[0]));
       const [firstFile, firstLine] = sorted[0]!;
+      const rest = sorted.slice(1);
       lists.push({
         members: [...rs.members],
         name: `inline list (line ${firstLine})`,
         file: firstFile,
         line: firstLine,
         exported: false,
-        copies: sorted.slice(1).map(([f]) => f),
+        copies: rest.map(([f]) => f),
+        copyLines: Object.fromEntries(rest),
         unnamed: true,
       });
     }

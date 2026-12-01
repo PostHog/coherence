@@ -29,7 +29,7 @@ function sampleMirrors(): MirrorsData {
   return {
     kind: "present",
     reading: {
-      version: 1,
+      version: 2,
       commit: "abc1234567890",
       at: "2026-11-30T20:00:00.000Z",
       ms: 420,
@@ -44,6 +44,7 @@ function sampleMirrors(): MirrorsData {
         declared: 1,
         excludedBy: [{ key: "values", count: 1, entries: [{ entry: "^application/json", count: 1 }] }],
         unnamed: 2,
+        drifted: 1,
       },
       restatements: [
         {
@@ -148,6 +149,7 @@ function sampleMirrors(): MirrorsData {
           ],
         },
       ],
+      rawMotifFiles: 1,
       alarms: [
         {
           a: { file: "src/store/index.ts", line: 3, name: "ALL_FILES", form: "array", checked: false, members: ["a.ts", "b.ts"] },

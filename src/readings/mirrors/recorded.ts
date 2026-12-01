@@ -58,8 +58,8 @@ function writeAtomically(path: string, text: string): void {
   renameSync(temporary, path);
 }
 
-/** 1: bounded mirror reading kept for Scope beside the hook's tiny reading.json. */
-const SCOPE_VERSION = 1;
+/** 2: bounded mirror reading kept for Scope beside the hook's tiny reading.json, with authoritative drifted count and deduplicated rawMotifFiles. */
+const SCOPE_VERSION = 2;
 const SCOPE_RESTATEMENTS_CAP = 200;
 const SCOPE_APART_CAP = 100;
 const SCOPE_MOTIFS_CAP = 100;
@@ -77,7 +77,7 @@ export interface ScopeMirrorsReading {
   rules: string;
   read: number;
   unread: Record<string, number>;
-  counts: RestatementCounts & { unnamed: number; drifted?: number };
+  counts: RestatementCounts & { unnamed: number; drifted: number };
   restatements: Restatement[];
   omittedRestatements?: number;
   testNamed: Restatement[];
@@ -93,7 +93,7 @@ export interface ScopeMirrorsReading {
   motifs: EffectMotif[];
   omittedMotifs?: number;
   /** Unique non-wrapper files across all motifs (before capping), so a file in multiple motifs is never counted twice. */
-  rawMotifFiles?: number;
+  rawMotifFiles: number;
   alarms: Finding[];
 }
 
@@ -159,7 +159,7 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
     ...(reading.migrationsNote === undefined ? {} : { migrationsNote: reading.migrationsNote }),
     motifs: motifs.kept,
     ...(motifs.omitted > 0 ? { omittedMotifs: motifs.omitted } : {}),
-    ...(allMotifs.length > 0 ? { rawMotifFiles: rawMotifFileSet.size } : {}),
+    rawMotifFiles: rawMotifFileSet.size,
     alarms,
   };
   writeAtomically(scopePath(root), JSON.stringify(scope));
@@ -327,7 +327,7 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
   if (scope !== undefined) {
     const parts: string[] = [];
     if (scope.counts.unheld > 0) {
-      const drifted = scope.counts.drifted ?? scope.restatements.filter((r) => r.kind === "drift" || (r.kind === "subset" && r.odd !== undefined)).length;
+      const { drifted } = scope.counts;
       parts.push(`${scope.counts.unheld} unheld restatement${scope.counts.unheld === 1 ? "" : "s"}${drifted > 0 ? ` (${drifted} drifted)` : ""}`);
     }
     const totalMotifs = scope.motifs.length + (scope.omittedMotifs ?? 0);

@@ -468,7 +468,7 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
       quiet: [],
       packageDirs: ["packages/web"],
       constants: [],
-      lists: [{ name: "inline list (line 10)", file: "src/a.ts", line: 10, exported: false, members: ["public", "unlisted", "private"], copies: ["src/b.ts"], unnamed: true }],
+      lists: [{ name: "inline list (line 10)", file: "src/a.ts", line: 10, exported: false, members: ["public", "unlisted", "private"], copies: ["src/b.ts"], copyLines: { "src/b.ts": 24 }, unnamed: true }],
       rules: [],
       parsers: [],
     });
@@ -476,7 +476,7 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
     const inlineAdvice = adviceFor(unnamedLoaded, "src/c.ts", 'export const vis = ["public", "unlisted", "private"];\n');
     assert.equal(inlineAdvice.length, 1, "unnamed inline list fires on a 3rd same-package file");
     assert.equal(inlineAdvice[0]!.cls, "list");
-    assert.match(inlineAdvice[0]!.text, /already repeated inline in src\/a\.ts, src\/b\.ts\. Extract one named export instead of adding another inline copy\./);
+    assert.match(inlineAdvice[0]!.text, /already repeated inline in src\/a\.ts:10, src\/b\.ts:24\. Extract one named export instead of adding another inline copy\./);
     assert.doesNotMatch(inlineAdvice[0]!.text, /decide|defect|differs on purpose/);
     assert.equal(adviceFor(unnamedLoaded, "src/b.ts", 'export const vis = ["public", "unlisted", "private"];\n').length, 0, "known inline site is not re-advised");
     assert.equal(adviceFor(unnamedLoaded, "packages/web/c.ts", 'export const vis = ["public", "unlisted", "private"];\n').length, 0, "another package stays quiet");
