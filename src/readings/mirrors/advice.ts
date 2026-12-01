@@ -12,10 +12,12 @@
  * parser, no compiler: plain text, a few milliseconds.
  *
  * It speaks only where it is sure, and once:
- *   - named constants, named lists (plus unnamed inline lists of 3+ rare
- *     non-platform strings already repeated in 2+ production files of the same
- *     package), named rules, parsers of a type a named function already parses,
- *     and scoped git-mined migration arrows; never a bare scalar literal with
+ *   - named constants, named lists (plus exact-copy unnamed inline array/Set
+ *     lists already repeated in 2+ production files of the same package),
+ *     declared derivation universes (exported string unions, string enums,
+ *     registry object keys, and on-demand local folder files/subfolders),
+ *     named rules, parsers of a type a named function already parses, and
+ *     scoped git-mined migration arrows; never a bare scalar literal with
  *     no named home, never prose or a UI string (anything with a space in it),
  *     never a value another party owns, a generated file, a migration, an
  *     example app, a file the config's restatements key names, or a test;
@@ -54,6 +56,19 @@ export type AdviceRule = Home &
     copies: string[];
   };
 
+export type AdviceUniverseKind = "union" | "enum" | "keys";
+
+/** A declared derivation source (exported string union, string enum, or registry object's keys) that a runtime hand list would duplicate. */
+export interface AdviceUniverse {
+  kind: AdviceUniverseKind;
+  name: string;
+  file: string;
+  line: number;
+  members: string[];
+  /** Direct type-only project imports of `file` (for `keys` universes), so an upstream source file is never flagged against a downstream `Record<SourceType, ...>`. */
+  typeDeps?: string[];
+}
+
 export interface AdviceIndex {
   version: number;
   commit: string;
@@ -71,6 +86,8 @@ export interface AdviceIndex {
   parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
   /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
   migrations?: MigrationArrow[];
+  /** Declared derivation sources (exported string unions, string enums, and registry object keys) so first-time hand lists are steered to derive instead of enumerating. */
+  universes?: AdviceUniverse[];
   /** A test that already holds a copy equal across a boundary: the precedent a file that cannot import is pointed to. */
   precedent?: string;
   /** For each home's file, the project files it imports, directly or not: a file among them importing the home back would make a cycle. */
@@ -113,7 +130,10 @@ interface Loaded {
   bySet: Map<string, Extract<AdviceRule, { kind: "set" }>[]>;
   byType: Map<string, AdviceIndex["parsers"][number][]>;
   byMigration: Map<string, MigrationArrow[]>;
+  byUniverseMember: Map<string, AdviceUniverse[]>;
   quiet: RegExp[];
+  /** The project root the index was loaded from, for on-demand local folder checks. */
+  root?: string;
   /** The project's tuning, read from its config at the hook: none when it has no restatements key. */
   tuning?: AdviceTuning;
 }
@@ -131,7 +151,7 @@ export function loadAdvice(root: string): Loaded | undefined {
   let loaded: Loaded | undefined;
   try {
     const index = JSON.parse(readFileSync(path, "utf8")) as AdviceIndex;
-    loaded = index.version !== ADVICE_VERSION ? undefined : loadedOf(index);
+    loaded = index.version !== ADVICE_VERSION ? undefined : loadedOf(index, root);
   } catch {
     loaded = undefined;
   }
@@ -139,7 +159,7 @@ export function loadAdvice(root: string): Loaded | undefined {
   return loaded;
 }
 
-function loadedOf(index: AdviceIndex): Loaded {
+function loadedOf(index: AdviceIndex, root?: string): Loaded {
   const byMember = new Map<string, AdviceIndex["lists"][number][]>();
   for (const l of index.lists) for (const m of l.members) byMember.set(m, [...(byMember.get(m) ?? []), l]);
   const byRegex = new Map<string, Extract<AdviceRule, { kind: "regex" }>[]>();
@@ -160,7 +180,20 @@ function loadedOf(index: AdviceIndex): Loaded {
     const key = `${m.language}\u0000${m.from}`;
     byMigration.set(key, [...(byMigration.get(key) ?? []), m]);
   }
-  return { index, byValue: new Map(index.constants.map((c) => [c.value, c])), byMember, byRegex, bySet, byType, byMigration, quiet: index.quiet.map((q) => new RegExp(q)) };
+  const byUniverseMember = new Map<string, AdviceUniverse[]>();
+  for (const u of index.universes ?? []) for (const m of u.members) byUniverseMember.set(m, [...(byUniverseMember.get(m) ?? []), u]);
+  return {
+    index,
+    byValue: new Map(index.constants.map((c) => [c.value, c])),
+    byMember,
+    byRegex,
+    bySet,
+    byType,
+    byMigration,
+    byUniverseMember,
+    quiet: index.quiet.map((q) => new RegExp(q)),
+    ...(root === undefined ? {} : { root }),
+  };
 }
 
 /* ------------------------------------------------------------- the tuning */
@@ -182,7 +215,7 @@ export interface AdviceTuning {
   off: readonly AdviceClass[];
 }
 
-export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration"];
+export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration", "universe"];
 export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
 const NO_TUNING: AdviceTuning = { files: [], values: [], adviceValues: [], off: [] };
 
@@ -339,9 +372,9 @@ export function tuningProposals(declines: readonly Decline[], current?: AdviceTu
     if (d.cls === "migration" && d.values.length > 0) {
       const mHow = d.how === "on purpose" ? `${d.file} says it differs on purpose` : `${d.file} imported it again after being told it was migrated to \`${d.home.name}\``;
       add({ key: "restatements.advice.values", entry: `^${escapeValue(d.values[0]!)}$`, why: `the import ${d.values[0]}: ${mHow}` }, d.cls);
-    } else if ((d.cls === "constant" || d.cls === "list") && d.values.length > 0) {
+    } else if ((d.cls === "constant" || d.cls === "list" || d.cls === "universe") && d.values.length > 0) {
       const entry = d.values.length === 1 ? `^${escapeValue(d.values[0]!)}$` : `^(?:${d.values.map(escapeValue).join("|")})$`;
-      add({ key: "restatements.advice.values", entry, why: `${d.cls === "list" ? "this list's members" : JSON.stringify(d.values[0])}: ${how}` }, d.cls);
+      add({ key: "restatements.advice.values", entry, why: `${d.cls === "constant" ? JSON.stringify(d.values[0]) : "this list's members"}: ${how}` }, d.cls);
     } else add({ key: "restatements.advice.quiet", entry: d.file, why: `the ${d.cls} copy here: ${how}` }, d.cls);
   }
   // Propose turning a class off only when three or more distinct active entries in that class were declined.
@@ -484,12 +517,12 @@ export function withOverlay(root: string, session: string | undefined, loaded: L
     rules: [...loaded.index.rules, ...files.flatMap((f) => overlay[f]!.rules)],
     parsers: [...loaded.index.parsers, ...files.flatMap((f) => overlay[f]!.parsers)],
   };
-  return loadedOf(index);
+  return loadedOf(index, loaded.root);
 }
 
 /* ------------------------------------------------------------- the lookup */
 
-export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration";
+export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration" | "universe";
 
 export interface Advice {
   /** The family: one class and one home, the unit a session is told once. */
@@ -675,6 +708,71 @@ function reuse(loaded: Loaded, from: string, home: Home, whole = ""): string {
 const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const LIST = /\[\s*((?:(["'])(?:\\.|(?!\2)[^\\\n])*\2\s*,\s*){2,}(["'])(?:\\.|(?!\3)[^\\\n])*\3\s*,?)\s*\]/g;
 const REGEX_LITERAL = /(?:^|=>|[=(,:!&|?{;[]|return|\n)\s*\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuy]*)/g;
+const GENERIC_FOLDER_WORDS = new Set(["src", "lib", "utils", "helpers", "components", "hooks", "types", "styles", "assets", "public", "dist", "build", "test", "tests", "scripts", "docs", "config", "common", "shared", "core", "api", "app", "pages", "views", "models", "services", "store", "state", "context", "constants", "index", "main", "client", "server", "web", "ui", "data", "images", "icons", "fonts", "css"]);
+
+function sameDirOrParent(file: string, otherFile: string): boolean {
+  const a = posix.dirname(file);
+  const b = posix.dirname(otherFile);
+  return a === b || a === posix.dirname(b) || posix.dirname(a) === b;
+}
+
+interface LocalFolderSet {
+  label: "files" | "subfolders";
+  members: Set<string>;
+}
+
+/** On-demand listing of sibling code files and immediate subfolders of `file`'s directory (0 bytes in advice.json, always live). */
+function localFolderSets(root: string, file: string, testFolders: readonly string[]): LocalFolderSet[] {
+  const dir = posix.dirname(file);
+  if (dir === "." || dir === "") return [];
+  let entries;
+  try {
+    entries = readdirSync(join(root, dir), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files: string[] = [];
+  const subdirs: string[] = [];
+  for (const e of entries) {
+    if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "dist" || e.name === "build") continue;
+    if (e.isDirectory()) {
+      if (!testFolders.includes(e.name)) subdirs.push(e.name);
+    } else if (e.isFile()) {
+      if (CODE.test(e.name) && !e.name.endsWith(".d.ts") && !TEST_NAME.test(e.name) && !GENERATED_NAME.test(e.name)) files.push(e.name);
+    }
+  }
+  const out: LocalFolderSet[] = [];
+  if (files.length >= 3 && files.length <= 40) {
+    out.push({ label: "files", members: new Set(files) });
+    const stems = [...new Set(files.map((f) => f.replace(CODE, "")).filter((s) => s !== "index" && s !== "types" && s !== "utils"))];
+    if (stems.length >= 3 && stems.length <= 40 && stems.filter((s) => !GENERIC_FOLDER_WORDS.has(s.toLowerCase())).length >= Math.ceil(stems.length * 0.6)) {
+      out.push({ label: "files", members: new Set(stems) });
+    }
+  }
+  if (subdirs.length >= 3 && subdirs.length <= 40 && subdirs.filter((s) => !GENERIC_FOLDER_WORDS.has(s.toLowerCase())).length >= Math.ceil(subdirs.length * 0.6)) {
+    out.push({ label: "subfolders", members: new Set(subdirs) });
+  }
+  return out;
+}
+
+function formatUniverseAdvice(loaded: Loaded, file: string, u: AdviceUniverse, writtenSize: number, missing?: string): string {
+  const top = (f: string): string => f.split("/")[0] ?? "";
+  const across = top(file) !== top(u.file) && (APART.has(top(file)) || APART.has(top(u.file)));
+  const imp = importLine(loaded, file, { name: u.name, file: u.file, line: u.line, exported: true });
+  const missNote = missing === undefined ? "" : ` (missing ${JSON.stringify(missing)})`;
+  if (u.kind === "union") {
+    const match = missing === undefined ? `these match \`type ${u.name}\` in ${u.file}:${u.line}.` : `these match ${writtenSize} of ${u.members.length} members of \`type ${u.name}\` in ${u.file}:${u.line}${missNote}.`;
+    return `Hand list: ${match} Export a \`const\` tuple (\`as const\`) there, derive \`type ${u.name} = (typeof …)[number]\`, and import it instead of keeping a hand list.`;
+  }
+  if (u.kind === "enum") {
+    const match = missing === undefined ? `these match \`enum ${u.name}\` in ${u.file}:${u.line}.` : `these match ${writtenSize} of ${u.members.length} members of \`enum ${u.name}\` in ${u.file}:${u.line}${missNote}.`;
+    const how = across ? `Hold it equal by a test or derive from \`Object.values(${u.name})\` instead of keeping a hand list.` : `Reuse it: ${imp}, then derive with \`Object.values(${u.name})\` instead of keeping a hand list.`;
+    return `Hand list: ${match} ${how}`;
+  }
+  const match = missing === undefined ? `these match the keys of \`${u.name}\` in ${u.file}:${u.line}.` : `these match ${writtenSize} of ${u.members.length} keys of \`${u.name}\` in ${u.file}:${u.line}${missNote}.`;
+  const how = across ? `Hold it equal by a test or derive from \`Object.keys(${u.name})\` instead of keeping a hand list.` : `Reuse it: ${imp}, then derive with \`Object.keys(${u.name})\` instead of keeping a hand list.`;
+  return `Hand list: ${match} ${how}`;
+}
 
 /** The advice for one write: what it copies, in the classes the advice speaks for, each family once. */
 export function adviceFor(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
@@ -757,41 +855,115 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
 
   // Named lists (and unnamed inline lists already repeated in 2+ production files of the same package):
   // a list of three or more strings with exactly a kept list's members; where order is a named array's (and the copy no Set), in its order too.
-  // A list one member off, adding or lacking, is the reading's to weigh, never a write's.
+  // When no existing list matches, check declared derivation universes (exported string unions, string enums, registry object keys) and local folder files/subfolders.
+  let folderSets: LocalFolderSet[] | undefined;
   for (const m of code.matchAll(LIST)) {
     const members = [...m[1]!.matchAll(QUOTED)].map((q) => q[2]!);
-    if (new Set(members).size < 3) continue;
+    const written = new Set(members);
+    if (written.size < 3) continue;
     const asSet = /new\s+Set\s*(?:<[^>]*>)?\(\s*$/.test(code.slice(Math.max(0, (m.index ?? 0) - 40), m.index));
     const seen = new Set<AdviceIndex["lists"][number]>();
     for (const member of members) for (const l of loaded.byMember.get(member) ?? []) seen.add(l);
-    const mine = new Set(members);
-    const equal = [...seen].filter((l) => !skip(l) && l.members.length === mine.size && l.members.every((x) => mine.has(x)) && (l.ordered !== true || asSet || l.members.join("\u0000") === [...mine].join("\u0000")));
-    if (equal.length === 0) continue;
-    const named = equal.filter((l) => l.unnamed !== true);
-    if (named.length > 0) {
-      // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
-      const { home: l, also } = oneHome(loaded, named, (bound ??= definedNames(text)));
-      add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
-    } else {
-      const l = equal[0]!;
-      const family = `list:${l.file}:${l.name}`;
-      if (out.has(family) || tuning?.off.includes("list") === true || tunedValues(tuning, l.members)) continue;
-      const others = [
-        `${l.file}:${l.line}`,
-        ...l.copies.map((c) => {
-          const line = l.copyLines?.[c];
-          return line === undefined ? c : `${c}:${line}`;
-        }),
-      ];
-      const listed = others.slice(0, 3).join(", ");
-      const more = others.length > 3 ? ` (+${others.length - 3} more)` : "";
-      out.set(family, {
-        family,
-        cls: "list",
-        home: { name: l.name, file: l.file, line: l.line, exported: false },
-        values: [...l.members],
-        text: `Restatement: this list is already repeated inline in ${listed}${more}. Extract one named export instead of adding another inline copy.`,
-      });
+    const equal = [...seen].filter((l) => !skip(l) && l.members.length === written.size && l.members.every((x) => written.has(x)) && (l.ordered !== true || asSet || l.members.join("\u0000") === [...written].join("\u0000")));
+    if (equal.length > 0) {
+      const named = equal.filter((l) => l.unnamed !== true);
+      if (named.length > 0) {
+        // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
+        const { home: l, also } = oneHome(loaded, named, (bound ??= definedNames(text)));
+        add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
+      } else {
+        const l = equal[0]!;
+        const family = `list:${l.file}:${l.name}`;
+        if (out.has(family) || tuning?.off.includes("list") === true || tunedValues(tuning, l.members)) continue;
+        const others = [
+          `${l.file}:${l.line}`,
+          ...l.copies.map((c) => {
+            const line = l.copyLines?.[c];
+            return line === undefined ? c : `${c}:${line}`;
+          }),
+        ];
+        const listed = others.slice(0, 3).join(", ");
+        const more = others.length > 3 ? ` (+${others.length - 3} more)` : "";
+        out.set(family, {
+          family,
+          cls: "list",
+          home: { name: l.name, file: l.file, line: l.line, exported: false },
+          values: [...l.members],
+          text: `Restatement: this list is already repeated inline in ${listed}${more}. Extract one named export instead of adding another inline copy.`,
+        });
+      }
+      continue;
+    }
+
+    // Derived universes: discourage first-time hand lists that enumerate a declared union, enum, registry object, or local folder.
+    if (tuning?.off.includes("universe") === true || (existing !== "" && existing.includes(m[0]!))) continue;
+    let matchedUniverse = false;
+    if (loaded.byUniverseMember.size > 0) {
+      const overlap = new Map<AdviceUniverse, number>();
+      for (const mem of written) {
+        for (const u of loaded.byUniverseMember.get(mem) ?? []) {
+          if (u.file === file || packageOf(u.file) !== mine || runs.has(u.file) || tuning?.files.some((f) => f.test(u.file)) === true) continue;
+          // Upstream source guard: if `u.file` imports `file` (runtime or type-only), `file` is upstream of `u`, not a hand copy of it.
+          if (loaded.index.reaches?.[u.file]?.includes(file) === true || loaded.index.importsOf?.[u.file]?.includes(file) === true || u.typeDeps?.includes(file) === true) continue;
+          if (u.kind === "enum" && code.includes(`Object.values(${u.name})`)) continue;
+          if (u.kind === "keys" && code.includes(`Object.keys(${u.name})`)) continue;
+          overlap.set(u, (overlap.get(u) ?? 0) + 1);
+        }
+      }
+      let best: { u: AdviceUniverse; missing?: string; score: number } | undefined;
+      for (const [u, shared] of overlap) {
+        if (shared < 3 || shared !== written.size) continue;
+        const local = sameDirOrParent(file, u.file);
+        const prio = (u.kind === "enum" ? 40 : u.kind === "union" ? 30 : 20) + (local ? 5 : 0);
+        if (shared === u.members.length) {
+          const score = 100 + prio + shared;
+          if (best === undefined || score > best.score) best = { u, score };
+        } else if (local && u.members.length - shared === 1 && shared / u.members.length >= 0.75) {
+          const missing = u.members.find((x) => !written.has(x));
+          const score = prio + shared;
+          if (best === undefined || score > best.score) best = { u, ...(missing === undefined ? {} : { missing }), score };
+        }
+      }
+      if (best !== undefined) {
+        const { u, missing } = best;
+        const family = `universe:${u.file}:${u.name}`;
+        if (!out.has(family) && !tunedValues(tuning, u.members)) {
+          out.set(family, {
+            family,
+            cls: "universe",
+            home: { name: u.name, file: u.file, line: u.line, exported: true },
+            values: [...u.members],
+            text: formatUniverseAdvice(loaded, file, u, written.size, missing),
+          });
+        }
+        matchedUniverse = true;
+      }
+    }
+
+    // On-demand local folder check: catch hand-enumerated sibling filenames or immediate subfolders with 0 index overhead.
+    if (!matchedUniverse && loaded.root !== undefined) {
+      folderSets ??= localFolderSets(loaded.root, file, loaded.index.testFolders);
+      const dir = posix.dirname(file);
+      for (const fs of folderSets) {
+        let shared = 0;
+        for (const mem of written) if (fs.members.has(mem)) shared++;
+        if (shared !== written.size) continue;
+        const total = fs.members.size;
+        const exact = shared === total && shared >= 3;
+        const near = shared >= 5 && shared / total >= 0.7 && total - shared <= 3;
+        if (!exact && !near) continue;
+        const family = `universe:${dir}:${fs.label}`;
+        if (!out.has(family) && !tunedValues(tuning, [...written])) {
+          out.set(family, {
+            family,
+            cls: "universe",
+            home: { name: fs.label, file: dir, line: 0, exported: false },
+            values: [...written],
+            text: `Hand list: these match ${shared} of ${total} ${fs.label} in \`${dir}/\`. Derive the list from the folder or a registry instead of enumerating names by hand.`,
+          });
+        }
+        break;
+      }
     }
   }
 

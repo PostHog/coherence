@@ -43,7 +43,7 @@ import { MANIFEST } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords, wordsIn } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN, wordsOf } from "./rarity.ts";
-import { ADVICE_VERSION, mostlyFacts, pathEntry, tuningOf, type AdviceIndex } from "./advice.ts";
+import { ADVICE_VERSION, mostlyFacts, pathEntry, tuningOf, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, extractEffectFunctions, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, DIFFERS, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
@@ -145,6 +145,8 @@ interface Context {
   declarations: Map<string, { line: number; home: string; why: string }[]>;
   /** Direct-body bounded side-effect calls per function in non-test production code. */
   effects: FunctionEffects[];
+  /** Exported string-literal unions, string enums, and registry object keys in non-test production code. */
+  universes: AdviceUniverse[];
 }
 
 /**
@@ -883,6 +885,46 @@ function readCode(ctx: Context, file: string, text: string): void {
   if (!isTest) {
     if (exported.length >= 2) add({ line: 1, name: "exports", form: "exports", members: exported, origin: `${file}:exports`, checked: false });
     for (const [target, entry] of reads) add({ line: entry.line, name: `${target}["…"]`, form: "reads", members: entry.keys, origin: `${file}:reads:${target}`, checked: false });
+    // Exported string-literal unions, string enums, and registry object keys: declared derivation sources for write-time hand-list advice.
+    for (const stmt of sf.statements) {
+      const hasExport = (ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+      if (!hasExport) continue;
+      if (ts.isTypeAliasDeclaration(stmt) && ts.isUnionTypeNode(stmt.type)) {
+        const members = stmt.type.types.map((t) => (ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? t.literal.text : undefined));
+        if (members.length >= 3 && members.length <= 40 && members.every((m): m is string => m !== undefined)) {
+          const unique = [...new Set(members)];
+          if (unique.length >= 3) ctx.universes.push({ kind: "union", name: stmt.name.text, file, line: lineOf(stmt), members: unique });
+        }
+      } else if (ts.isEnumDeclaration(stmt)) {
+        const members = stmt.members.map((m) => (m.initializer !== undefined ? stringValue(ts, m.initializer) : undefined));
+        if (members.length >= 3 && members.length <= 40 && members.every((m): m is string => m !== undefined)) {
+          const unique = [...new Set(members)];
+          if (unique.length >= 3) ctx.universes.push({ kind: "enum", name: stmt.name.text, file, line: lineOf(stmt), members: unique });
+        }
+      } else if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) continue;
+          let init: TS.Expression = decl.initializer;
+          while (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression;
+          if (!ts.isObjectLiteralExpression(init)) continue;
+          const keys: string[] = [];
+          let allLiteral = true;
+          for (const prop of init.properties) {
+            if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop) || ts.isMethodDeclaration(prop)) {
+              const k = propName(ts, prop.name);
+              if (k !== undefined) keys.push(k);
+              else { allLiteral = false; break; }
+            } else { allLiteral = false; break; }
+          }
+          const typeAnn = decl.type?.getText(sf);
+          const isNamedShape = typeAnn !== undefined && !/^(?:Readonly<)?Record</.test(typeAnn);
+          if (allLiteral && !isNamedShape && keys.length >= 3 && keys.length <= 40) {
+            const unique = [...new Set(keys)];
+            if (unique.length >= 3) ctx.universes.push({ kind: "keys", name: decl.name.text, file, line: lineOf(decl), members: unique });
+          }
+        }
+      }
+    }
   }
 }
 
@@ -1457,11 +1499,33 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
   }
   // What each home's file imports, followed through the project: where a copy importing the home back would close a cycle.
   const direct = new Map<string, string[]>();
+  const typeDirect = new Map<string, string[]>();
   const known = new Set(a.paths);
   // A module loaded by import("…") is as much the program's as one imported at the top.
-  for (const [from, facts] of ctx.modules) direct.set(from, [...new Set([...facts.imports.filter((i) => !i.typeOnly).map((i) => i.spec), ...(facts.dynamic ?? [])].map((spec) => resolveIn(known, from, spec)).filter((t): t is string => t !== undefined))]);
+  for (const [from, facts] of ctx.modules) {
+    direct.set(from, [...new Set([...facts.imports.filter((i) => !i.typeOnly).map((i) => i.spec), ...(facts.dynamic ?? [])].map((spec) => resolveIn(known, from, spec)).filter((t): t is string => t !== undefined))]);
+    const tDeps = [...new Set(facts.imports.filter((i) => i.typeOnly).map((i) => resolveIn(known, from, i.spec)).filter((t): t is string => t !== undefined))];
+    if (tDeps.length > 0) typeDirect.set(from, tDeps);
+  }
+  // Declared derivation sources (exported string unions, string enums, registry object keys) whose exact member set is not already covered by a named runtime list in the same package.
+  const namedListKeysByPkg = new Set(lists.filter((l) => l.unnamed !== true).map((l) => `${packageOf(l.file)}\u0000${[...l.members].sort().join("\u0000")}`));
+  const universes: AdviceUniverse[] = [];
+  const seenUniverse = new Set<string>();
+  for (const u of ctx.universes) {
+    if (!live(u.file) || STORY_OR_MOCK.test(u.file)) continue;
+    if (u.members.every((m) => ownerOf(m, a.packages, a.platform) !== undefined)) continue;
+    if (rarity.shared(u.members, 2) < RARITY_MIN) continue;
+    const pkg = packageOf(u.file);
+    const memberKey = [...u.members].sort().join("\u0000");
+    if (namedListKeysByPkg.has(`${pkg}\u0000${memberKey}`)) continue;
+    const dedupeKey = `${u.kind}\u0000${u.file}\u0000${u.name}`;
+    if (seenUniverse.has(dedupeKey)) continue;
+    seenUniverse.add(dedupeKey);
+    const tDeps = u.kind === "keys" ? typeDirect.get(u.file) : undefined;
+    universes.push({ ...u, ...(tDeps === undefined ? {} : { typeDeps: tDeps }) });
+  }
   const reaches: Record<string, string[]> = {};
-  for (const file of new Set([...constants, ...lists, ...rules, ...parsers].map((h) => h.file))) {
+  for (const file of new Set([...constants, ...lists, ...rules, ...parsers, ...universes].map((h) => h.file))) {
     const seen = new Set<string>();
     const stack = [...(direct.get(file) ?? [])];
     while (stack.length > 0 && seen.size < 400) {
@@ -1492,6 +1556,7 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     rules,
     parsers,
     ...(a.migrations.length === 0 ? {} : { migrations: [...a.migrations] }),
+    ...(universes.length === 0 ? {} : { universes }),
     ...(a.precedent === undefined ? {} : { precedent: a.precedent }),
   };
 }
@@ -1886,7 +1951,7 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
   const texts = readAll(root, commit, wanted);
   phase("read");
 
-  const ctx: Context = { ts, root, rev: commit, sets: [], modules: new Map(), values: new Map(), typed: new Set(), untyped: new Set(), shapes: new Map(), isTest, counts: new Counts(), chains: [], parsers: [], declarations: new Map(), effects: [] };
+  const ctx: Context = { ts, root, rev: commit, sets: [], modules: new Map(), values: new Map(), typed: new Set(), untyped: new Set(), shapes: new Map(), isTest, counts: new Counts(), chains: [], parsers: [], declarations: new Map(), effects: [], universes: [] };
   for (const [file, text] of texts) {
     if (CODE_FILE.test(file)) readCode(ctx, file, text);
     else if (basename(file) === MANIFEST) readManifest(ctx, file, text);
