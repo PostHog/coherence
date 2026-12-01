@@ -1326,7 +1326,7 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
  * module's top level), in production code no exclusion leaves out, rare
  * enough to be one fact, and never prose or another party's value.
  */
-const STORY_OR_MOCK = /\.(?:stories|mocks?)\.[cm]?[jt]sx?$/i;
+const STORY_OR_MOCK = /\.(?:stories|mocks?)\.[^./]+$/i;
 
 function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[]; restatements: readonly Restatement[] }): AdviceIndex {
   const { ctx, derived, rarity } = a;

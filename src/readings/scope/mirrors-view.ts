@@ -29,7 +29,7 @@ const KIND_LABEL: Record<RestatementKind, string> = {
 interface MigrationGroup {
   toModule: string;
   scope: string;
-  language: "ts" | "py";
+  language: MigrationArrow["language"];
   arrows: MigrationArrow[];
   maxFiles: number;
   commits: string[];
