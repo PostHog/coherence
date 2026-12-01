@@ -725,7 +725,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
             family,
             cls: "migration",
             home: { name: toSym || posix.basename(toMod), file: arrow.targetFile ?? toMod, line: 0, exported: true },
-            text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}). Use: ${suggestion}.`,
+            text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}). Use: ${suggestion}. Do not leave this unhandled: either switch to the migrated import now, or record both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) explaining why the old import remains so future sessions see it.`,
             values: [arrow.from],
           });
         }
@@ -754,7 +754,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     const family = `${cls}:${home.file}:${home.name}`;
     if (out.has(family) || tuning?.off.includes(cls) === true || tunedValues(tuning, values)) return;
     bound ??= definedNames(text);
-    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
+    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)} Do not leave this unhandled: either resolve it now, mark an intentional behavioral difference (\`// differs on purpose from ${home.file}: <why>\`), or log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) so future sessions see it.`, ...(bound.has(home.name) ? { second: true as const } : {}) });
   };
 
   // Named constants: a quoted string the index names, written again in the role a constant holds.
@@ -846,7 +846,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
           cls: "motif",
           home,
           values: [...motif.primitives],
-          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already do; \`${best.name}\` in ${best.file} (${best.callers} callers) already wraps it. Reuse it: ${importLine(loaded, file, home)}.`,
+          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already do; \`${best.name}\` in ${best.file} (${best.callers} callers) already wraps it. Reuse it: ${importLine(loaded, file, home)}. Do not leave this unhandled: either reuse \`${best.name}\` now, or log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) explaining why this site stays separate so future sessions see it.`,
         });
       } else if (motif.files >= 3) {
         out.set(family, {
@@ -854,7 +854,7 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
           cls: "motif",
           home: { name: label, file, line: 0, exported: false },
           values: [...motif.primitives],
-          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already hand-roll with no shared helper yet. Consider extracting a shared helper or hook instead of adding another inline copy.`,
+          text: `Repeated API pattern: this write calls ${label}, which ${motif.files} files already hand-roll with no shared helper yet. Do not leave this unhandled: either (1) extract a shared helper or hook now and use it here, or (2) log both a journal decision (\`decide\`) and a tracked defect (\`defect --file ${file}\`) explaining why you left another inline copy so future sessions see it as a defect.`,
         });
       }
     }

@@ -484,10 +484,10 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
     const existingRaw = 'import { mkdirSync, renameSync, writeFileSync } from "node:fs";\nexport function save(p: string) { mkdirSync(p); writeFileSync(p, "x"); renameSync(p, p); }\n';
     assert.equal(adviceFor(loaded, "src/feature/save.ts", `${existingRaw}export const v = 1;\n`, existingRaw).length, 0);
 
-    // Unwrapped repeated pattern (files >= 3) advises extracting a shared helper/hook.
+    // Unwrapped repeated pattern (files >= 3) forces a decision: extract a shared helper/hook now or log a decision + defect.
     const noWrapper = adviceFor(loaded, "src/web/Widget.tsx", 'import { useEffect } from "react";\nexport function Widget() { useEffect(() => { void fetch("/api/pinned"); }, []); return null; }\n');
     assert.equal(noWrapper.length, 1);
-    assert.match(noWrapper[0]!.text, /useEffect \+ fetch[\s\S]*4 files already hand-roll[\s\S]*extracting a shared helper or hook/);
+    assert.match(noWrapper[0]!.text, /useEffect \+ fetch[\s\S]*4 files already hand-roll[\s\S]*extract a shared helper or hook now[\s\S]*decide[\s\S]*defect --file src\/web\/Widget\.tsx/);
   } finally {
     rmSync(motifDir, { recursive: true, force: true });
   }

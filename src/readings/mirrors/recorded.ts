@@ -324,7 +324,7 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
       parts.push(`${scope.migrations.length} active import migration${scope.migrations.length === 1 ? "" : "s"}`);
     }
     if (parts.length > 0) {
-      lines.push(cut(`Mirrors (${asOf}; advisory): ${parts.join(", ")}. PreToolUse advises before duplicates, migrated imports, or repeated API patterns land; ${cli} query mirrors lists all.`));
+      lines.push(cut(`Mirrors (${asOf}; advisory): ${parts.join(", ")}. When PreToolUse flags a duplicate, migrated import, or repeated API pattern, resolve it now or log a \`decide\` and \`defect\` so future sessions see it; ${cli} query mirrors lists all.`));
     }
   }
   return lines.join("\n");
