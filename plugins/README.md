@@ -11,6 +11,7 @@ config declares, is the plugin's here that provides it.
 | `python` | Python, through Pyright, with tach's module boundaries where a project draws them |
 | `rust` | Rust, through rust-analyzer |
 | `declared` | Any language with a language server, through the server the config declares for it under `languages`: the chokepoint check alone |
+| `mirrors` | Mirrors, hand-list, restatement, migration, and motif reading with write-time advice |
 <!-- /generated -->
 
 Bundled but opt-in: a project runs these only by naming them,

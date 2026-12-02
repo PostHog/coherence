@@ -37,7 +37,8 @@ import { basename, posix } from "node:path";
 import { MANIFEST } from "../../plugins/plugin.ts";
 import { regexWords, setKey, wordsIn } from "./predicates.ts";
 import { RARITY_MIN, type Rarity } from "./rarity.ts";
-import { BUILD_CONFIG, DERIVED, DOC_FORMS, type Exclusion, type Finding, type Restatement, type RestatementKind, type RestatementSite, type SetRef } from "./model.ts";
+import { DERIVED, DOC_FORMS, type Exclusion, type Finding, type Restatement, type RestatementKind, type RestatementSite, type SetRef } from "./model.ts";
+import { isBuildConfigFile } from "./import-scan.ts";
 
 
 /** One place a literal value is written. */
@@ -642,7 +643,7 @@ export function restatementsOf(input: RestatementInput): Restatements {
       score: Math.round(c.bits * sites.length),
       standing,
       ...(crossPackage ? { crossPackage } : {}),
-      ...(sites.every((s) => BUILD_CONFIG.test(s.file)) ? { buildConfig: true } : {}),
+      ...(sites.every((s) => isBuildConfigFile(s.file)) ? { buildConfig: true } : {}),
       ...(c.idiom === true ? { idiom: true } : {}),
     };
   };

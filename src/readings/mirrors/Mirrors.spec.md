@@ -37,7 +37,7 @@ The mirror reading: the lists a project keeps by hand that must mirror something
   refuted: made recipeOf name a folder universe as a literal at its line, so a list against its folder was proposed -> the totality oracle went red; restored, green (2026-10-12)
   kinds: none
 - unread languages are said: The mirror reading counts by extension the tracked files at its revision in a language it does not parse, query mirrors says them beside its counts and in its JSON, the kept reading carries them, and orient names them in one advisory line labeled with the commit and time it read when they outnumber the code files it parsed; a reading kept before the counts existed is treated as none.
-  over: a fixture repository of Python files and one TypeScript file, read and kept through query mirrors, a kept reading of mostly TypeScript with two Python files, and a kept reading of the earlier version
+  over: a fixture repository of Swift files (a declared language without a mirrors extractor), a Python stub (.pyi), and one TypeScript file, read and kept through query mirrors, a kept reading of mostly parsed code with two unread files, and a kept reading of the earlier version
   via: files in a language the reading does not parse are counted by extension, said by query mirrors, and named at orient only when they outnumber the code it read
   because: df-2932838a: on PostHog's Python folder the reading ran 5.4 s, read 0 sets and orient said nothing, so the project never learned its code went unread; no silent skips. Orient speaks only when the unread outnumber the parsed, so Coherence's own start, 14 such files beside 294, stays quiet
   crossing: project-source -> reading
@@ -291,4 +291,11 @@ The mirror reading: the lists a project keeps by hand that must mirror something
   because: discouraging hand lists only on the second copy misses the first hand list written beside an existing union, enum, registry, or module folder; a 400-commit replay (1,595 prod diffs across Coherence, Mnemion and PostHog) fired 4 of 4 real with 0 false positives, and a 3,314-file HEAD audit hit 29 of 30 real at p95 0.36 ms lookup latency
   crossing: harness -> record
   refuted: removed the same-or-adjacent folder guard on 1-missing near matches in adviceFor -> "write-time advice discourages first-time hand lists that mirror a declared union, enum, registry object, or local folder" went red in advice.test.ts on its own assertion (cross-folder partial subset fired); restored byte for byte, green (2026-12-01)
+  kinds: none
+- mirrors is pluggable by language and provider: Any language plugin may supply off-loop mirror extraction (`syntax.mirrors`) and hook-fast write-time advice (`syntax.mirrorsAdvice`) without changing Coherence's core, and a project plugin may wrap (`extends: "mirrors"`) or replace (`provides: { mirrors: true }`, ejectable with `coherence plugin eject mirrors`) the reading and advice while keeping caching, hooks, once-per-session deduping, and refusal of two conflicting Mirrors providers intact.
+  over: bundled Python, Rust, and opt-in Go extractors, a custom third-party language plugin, a wrapping `extends: "mirrors"` plugin, an ejected `provides: { mirrors: true }` replacement checked by `plugin check`, and a config naming two conflicting Mirrors providers
+  via: extends: 'mirrors' wraps base.read and base.advise, eject mirrors copies and checks cleanly, and two mirrors providers are refused
+  because: keeping language extraction and engine policy inside plugins lets teams add new languages or tailor Mirrors rules without forking Coherence, while keeping hooks fast and core language-agnostic
+  crossing: project-source -> reading
+  refuted: disabled the duplicate mirrors-provider refusal in registry.ts -> "extends: 'mirrors' wraps base.read and base.advise, eject mirrors copies and checks cleanly, and two mirrors providers are refused" went red in plugin-mirrors.test.ts on its own assertion (conflicting mirrors providers were not refused); restored byte for byte, green (2026-12-02)
   kinds: none

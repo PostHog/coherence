@@ -247,40 +247,41 @@ test("files in a language the reading does not parse are counted by extension, s
   try {
     const git = gitIn(root);
     git("init", "-q", "-b", "main");
-    write(root, "app/models.py", 'KINDS = ["alpha", "beta", "gamma"]\n');
-    write(root, "app/views.py", "from app.models import KINDS\n");
-    write(root, "app/__init__.py", "");
+    write(root, "coherence.config.json", JSON.stringify({ language: ["typescript", "swift"], languages: { swift: { extensions: [".swift"], server: ["sourcekit-lsp"] } } }) + "\n");
+    write(root, "app/Models.swift", 'let kinds = ["alpha", "beta", "gamma"]\n');
+    write(root, "app/Views.swift", "import Foundation\n");
+    write(root, "app/Router.swift", "struct Router {}\n");
     write(root, "app/models.pyi", "KINDS: list[str]\n");
     write(root, "web/index.ts", "export const one = 1;\n");
-    write(root, "pyproject.toml", '[project]\nname = "app"\n');
+    write(root, "Package.swift", "// swift-tools-version:5.9\n");
     git("add", "-A");
-    git("commit", "-q", "-m", "a Python project with one TypeScript file");
+    git("commit", "-q", "-m", "a Swift project with one TypeScript file and one Python stub");
     const head = git("rev-parse", "HEAD").trim();
 
     const reading = await readMirrors(root, { history: false });
     assert.equal(reading.read, 1, "the one TypeScript file is parsed");
-    assert.deepEqual(reading.unread, { ".py": 3, ".pyi": 1 }, "the Python files are counted by extension, and a file in no language is not");
+    assert.deepEqual(reading.unread, { ".swift": 4, ".pyi": 1 }, "files in a language with no mirrors extractor (and .pyi stubs) are counted by extension");
 
     let out = "";
     const io = { out: (text: string): void => { out += text; }, err: (text: string): void => { out += text; } };
     assert.equal(await mirrorsCommand(root, [], io), 0);
-    assert.match(out, /in \d+ ms; not read: 3 \.py files, 1 \.pyi file \(the reading parses TypeScript, JavaScript and Markdown\)/);
+    assert.match(out, /in \d+ ms; not read: 4 \.swift files, 1 \.pyi file \(the reading parses TypeScript and JavaScript, Python, Rust and Markdown\)/);
     out = "";
     assert.equal(await mirrorsCommand(root, ["--json"], io), 0);
-    assert.deepEqual(JSON.parse(out).unread, { ".py": 3, ".pyi": 1 });
+    assert.deepEqual(JSON.parse(out).unread, { ".swift": 4, ".pyi": 1 });
 
     // query mirrors kept the reading of HEAD; orient names the unread code, labeled with its commit.
     const kept = lastMirrors(root);
     assert.ok(kept !== undefined);
-    assert.deepEqual(kept.unread, { ".py": 3, ".pyi": 1 });
+    assert.deepEqual(kept.unread, { ".swift": 4, ".pyi": 1 });
     const text = orientMirrorText(kept, "coherence");
-    assert.match(text, new RegExp(`^Hand lists \\(the mirror reading at ${head.slice(0, 7)}, \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC; advisory\\): not read for 3 \\.py files, 1 \\.pyi file; the reading parses TypeScript, JavaScript and Markdown\\.$`));
+    assert.match(text, new RegExp(`^Hand lists \\(the mirror reading at ${head.slice(0, 7)}, \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC; advisory\\): not read for 4 \\.swift files, 1 \\.pyi file; the reading parses TypeScript and JavaScript, Python, Rust and Markdown\\.$`));
     assert.ok(text.length <= ORIENT_LINE_LIMIT);
 
-    // A project mostly TypeScript with a few stray Python files: orient adds nothing, and query mirrors still says them.
-    const mostlyTypeScript = { ...readingOf([]), read: 10, unread: { ".py": 2 } };
-    assert.equal(orientMirrorText(recordMirrors(root, mostlyTypeScript), "coherence"), "", "a few files unread beside the code read is no line at the session start");
-    assert.match(readingText(mostlyTypeScript), /not read: 2 \.py files/);
+    // A project mostly parsed code with a few stray unread files: orient adds nothing, and query mirrors still says them.
+    const mostlyParsed = { ...readingOf([]), read: 10, unread: { ".swift": 2 } };
+    assert.equal(orientMirrorText(recordMirrors(root, mostlyParsed), "coherence"), "", "a few files unread beside the code read is no line at the session start");
+    assert.match(readingText(mostlyParsed), /not read: 2 \.swift files/);
 
     // A reading kept before the counts existed is treated as absent, never a crash.
     write(root, join(MIRRORS_DIR, "reading.json"), JSON.stringify({ version: 1, commit: head, at: "2026-10-12T09:30:00Z", ms: 1, sets: 0, groups: 0, surfaced: [], alarms: [] }));

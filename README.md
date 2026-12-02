@@ -70,6 +70,7 @@ Coherence supports these languages:
 And these tools:
 
 <!-- generated: tool plugins -->
+- **Mirrors**, hand-list, restatement, migration, and motif reading with write-time advice
 - **Convex**, over TypeScript: a Convex function reached through the generated API as a reference, and a deployment's functions, HTTP routes and crons as entrances (opt-in: `"plugins": { "convex": "bundled" }`)
 - **Quint**, a verifier: `via: [quint]` and `[quint run]` prove a property of a Quint model (opt-in: `"plugins": { "quint": "bundled" }`)
 <!-- /generated -->

@@ -58,7 +58,7 @@ import { performRun } from "../enforcement/run.ts";
 import { detectedEntrances, readComponentInterfaces } from "../readings/scope/component-interfaces.ts";
 import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers } from "./languages.ts";
 import { DUTY_SINCE, type LoadedPlugin } from "./plugin.ts";
-import { BUNDLED_DIR, moduleSyncOf, readManifest } from "./registry.ts";
+import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "./registry.ts";
 import { proveVia, viaForm } from "./verify.ts";
 
 /** What a plugin's check.json holds: the project, and what the plugin must answer over it. */
@@ -238,8 +238,8 @@ type ReadingDuty = (typeof READING_DUTIES)[number];
 
 /** One duty's outcome. */
 export interface Duty {
-  /** A language plugin's duties, or a verifier's one per form it declares, as a bullet writes it ("[quint run]"). */
-  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | ReadingDuty | `[${string}]`;
+  /** A language plugin's duties, a mirrors plugin's duty, or a verifier's one per form it declares, as a bullet writes it ("[quint run]"). */
+  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | "mirrors" | ReadingDuty | `[${string}]`;
   verdict: "pass" | "fail" | "not run";
   reason: string;
 }
@@ -377,12 +377,48 @@ function isDefault(plugin: LoadedPlugin): boolean {
 export async function checkPlugin(root: string, given: string): Promise<PluginCheck> {
   const plugin = pluginAt(root, given);
   // A plugin that extends a language without providing it is held to that language's duties, as the adapter it wraps is.
-  const language = plugin.manifest.provides?.language ?? plugin.manifest.extends;
+  const isMirrors = plugin.manifest.provides?.mirrors === true || plugin.manifest.extends === "mirrors";
+  const language = plugin.manifest.provides?.language ?? (plugin.manifest.extends === "mirrors" ? undefined : plugin.manifest.extends);
   const verifies = (plugin.manifest.verifiers ?? []).length > 0;
-  if (language === undefined && !verifies) throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language nor proves a via form, so it owes no duty plugin check holds`);
+  if (language === undefined && !verifies && !isMirrors) throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language or mirrors nor proves a via form, so it owes no duty plugin check holds`);
   const languageDuties = language === undefined ? [] : await languageDutiesOf(plugin, language);
+  const mirrorsDuties = isMirrors ? await mirrorsDutiesOf(plugin) : [];
   const verifierDuties = verifies ? await verifierDutiesOf(plugin) : [];
-  return { plugin, language: language === undefined ? "verifier" : verifies ? `${language} + verifier` : language, duties: [...languageDuties, ...verifierDuties] };
+  const roles = [language, ...(isMirrors ? ["mirrors"] : []), ...(verifies ? ["verifier"] : [])].filter((r): r is string => r !== undefined);
+  return { plugin, language: roles.join(" + "), duties: [...languageDuties, ...mirrorsDuties, ...verifierDuties] };
+}
+
+/** A Mirrors provider/extender plugin held to a minimal scratch git repo: its module exports `mirrors`, `read` returns a valid MirrorReading, and `advise` (when present) returns an Advice array. */
+async function mirrorsDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
+  return [
+    await guarded("mirrors", async (): Promise<Duty> => {
+      const mod = await moduleOf(plugin);
+      if (typeof mod.mirrors !== "function") return { name: "mirrors", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no mirrors factory` };
+      const { execFileSync } = await import("node:child_process");
+      const { defaultMirrorsProvider } = await import("../readings/mirrors/mirrors.ts");
+      const scratch = realpathSync(mkdtempSync(join(tmpdir(), "coherence-plugin-mirrors-")));
+      try {
+        mkdirSync(join(scratch, "src"), { recursive: true });
+        writeFileSync(join(scratch, "src", "a.ts"), 'export const ZQ_KINDS = ["zqalpha", "zqbeta", "zqgamma"];\n');
+        writeFileSync(join(scratch, "src", "b.ts"), 'export const ZQ_COPY = ["zqalpha", "zqbeta", "zqgamma"];\n');
+        execFileSync("git", ["init", "-q", "-b", "main"], { cwd: scratch });
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "add", "-A"], { cwd: scratch });
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: scratch });
+        const base = defaultMirrorsProvider();
+        const provider = mod.mirrors({ root: scratch, base });
+        if (provider === null || typeof provider !== "object" || typeof provider.read !== "function") return { name: "mirrors", verdict: "fail", reason: `plugin ${plugin.name}'s mirrors() did not return a { read, advise? } provider` };
+        const reading = await provider.read(scratch, { history: false });
+        if (typeof reading?.commit !== "string" || !Array.isArray(reading.groups) || !Array.isArray(reading.restatements)) return { name: "mirrors", verdict: "fail", reason: `plugin ${plugin.name}'s read() did not return a valid MirrorReading` };
+        if (typeof provider.advise === "function" && reading.advice !== undefined) {
+          const advised = provider.advise({ root: scratch, file: "src/c.ts", text: 'export const C = ["zqalpha", "zqbeta", "zqgamma"];\n', index: reading.advice });
+          if (!Array.isArray(advised)) return { name: "mirrors", verdict: "fail", reason: `plugin ${plugin.name}'s advise() did not return an Advice[]` };
+        }
+        return { name: "mirrors", verdict: "pass", reason: `read() returned a valid reading (${reading.sets} sets, ${reading.restatements.length} restatements)${typeof provider.advise === "function" ? " and advise() answered" : ""}` };
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    }),
+  ];
 }
 
 /** A language plugin's duties over each check project, the worst outcome of each standing. */

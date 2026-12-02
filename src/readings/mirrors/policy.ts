@@ -14,6 +14,7 @@
  */
 
 import { DERIVED, DERIVED_EXCLUSION_KEYS, EXCLUSION_KEYS, type EffectMotif, type ExclusionKey, type Finding, type Group, type MigrationArrow, type MirrorReading, type Restatement, type SetRef, type Verdict } from "./model.ts";
+import { languageTitlesWithSlot } from "../../plugins/languages.ts";
 
 /** The question's usage line, in query's usage and in its own errors. */
 export const MIRRORS_USAGE = "  query mirrors [--all] [--limit <n>] [--rev <rev>] [--no-history] [--json | --proposals | --restatements | --paradigms] [--base <rev>]   lists kept by hand that mirror another list, a folder or an import closure (hand lists), read from git objects at a revision; advisory: by default only cross-file groups sharing 3 or more names and scoring 20 or more; --proposals: the pairs proposed for declaration; --restatements: each value written in two or more files that nothing holds equal, ranked, with the one source each would come from; --paradigms: git-mined migration arrows and repeated side-effect boundary motifs; --base <rev>: what the code changed since that revision, apart from what the rules changed";
@@ -120,7 +121,11 @@ export function proposalsOf(groups: readonly Group[]): ProposedPair[] {
 /* ---------------------------------------------------------------- text */
 
 /** What the reading parses, said wherever it names what it did not read. */
-export const PARSED_LANGUAGES = "TypeScript, JavaScript and Markdown";
+export function parsedLanguagesText(): string {
+  const titles = languageTitlesWithSlot("mirrors");
+  if (titles.length === 0) return "Markdown";
+  return `${titles.join(", ")} and Markdown`;
+}
 
 /** The files left unread for their language, most first: "4123 .py files, 3 .rs files"; "" when none were. */
 export function unreadText(unread: Readonly<Record<string, number>>): string {
@@ -161,7 +166,7 @@ export function readingText(reading: MirrorReading, options: { all?: boolean; li
   const surfacedCount = reading.groups.filter(surfaced).length;
   const unread = unreadText(reading.unread);
   const lines = [
-    `mirror reading at ${reading.commit.slice(0, 7)} (${reading.rev}): ${reading.sets} sets, ${reading.groups.length} groups, ${surfacedCount} worth a look (cross-file, ${SURFACE_SHARED} or more shared names, score ${SURFACE_SCORE} or more), in ${reading.ms} ms${unread === "" ? "" : `; not read: ${unread} (the reading parses ${PARSED_LANGUAGES})`}`,
+    `mirror reading at ${reading.commit.slice(0, 7)} (${reading.rev}): ${reading.sets} sets, ${reading.groups.length} groups, ${surfacedCount} worth a look (cross-file, ${SURFACE_SHARED} or more shared names, score ${SURFACE_SCORE} or more), in ${reading.ms} ms${unread === "" ? "" : `; not read: ${unread} (the reading parses ${parsedLanguagesText()})`}`,
     "Advisory: hand lists are never a spec problem and never block. --all lists every group.",
     restatementCountText(reading),
     paradigmCountText(reading),

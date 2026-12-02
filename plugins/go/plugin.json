@@ -1,7 +1,7 @@
 {
   "name": "go",
   "version": "0.1.0",
-  "pluginApi": 4,
+  "pluginApi": 5,
   "title": "Go",
   "description": "through gopls",
   "provides": {
@@ -32,7 +32,9 @@
     "privateName": "^\\P{Lu}"
   },
   "syntax": {
-    "entrances": "go-entrances.ts#GO_ENTRANCES"
+    "entrances": "go-entrances.ts#GO_ENTRANCES",
+    "mirrors": "go-mirrors.ts#GO_MIRRORS",
+    "mirrorsAdvice": "go-mirrors-advice.ts#GO_MIRRORS_ADVICE"
   },
   "ladder": {
     "top": "visibility-choked",

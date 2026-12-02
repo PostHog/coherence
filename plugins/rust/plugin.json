@@ -1,7 +1,7 @@
 {
   "name": "rust",
   "version": "1.16.1",
-  "pluginApi": 4,
+  "pluginApi": 5,
   "title": "Rust",
   "description": "through rust-analyzer",
   "provides": {
@@ -106,6 +106,8 @@
   "syntax": {
     "entrances": "rust-entrances.ts#RUST_ENTRANCES",
     "interfaces": "rust-scope.ts#RUST_INTERFACES",
-    "lists": "rust-lists.ts#rustListOf"
+    "lists": "rust-lists.ts#rustListOf",
+    "mirrors": "rust-mirrors.ts#RUST_MIRRORS",
+    "mirrorsAdvice": "rust-mirrors-advice.ts#RUST_MIRRORS_ADVICE"
   }
 }

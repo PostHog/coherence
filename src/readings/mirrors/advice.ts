@@ -5,28 +5,14 @@
  *
  * The full reading never runs here. A hook reads the kept index once per
  * process (and again only when the file changed) and looks the incoming text
- * up: its quoted strings in a map of named constants, its string lists in a
- * map of named lists that are used as sets, its regular expressions and
- * chains of string tests against named rules that share a word with them,
- * and a JSON.parse cast to a named type against the parsers of that type. No
- * parser, no compiler: plain text, a few milliseconds.
+ * up through the language plugin's hook-fast `syntax.mirrorsAdvice` slot:
+ * no parser, no compiler, plain text in a few milliseconds.
  *
- * It speaks only where it is sure, and once:
- *   - named constants, named lists (plus exact-copy unnamed inline array/Set
- *     lists already repeated in 2+ production files of the same package),
- *     declared derivation universes (exported string unions, string enums,
- *     registry object keys, and on-demand local folder files/subfolders),
- *     named rules, parsers of a type a named function already parses, and
- *     scoped git-mined migration arrows; never a bare scalar literal with
- *     no named home, never prose or a UI string (anything with a space in it),
- *     never a value another party owns, a generated file, a migration, an
- *     example app, a file the config's restatements key names, or a test;
- *   - never for content that already imports the home, nor in the home's own
- *     file, nor in a file the reading already knows as a copy;
- *   - one message per family per session, and nothing more on a family once
- *     the session declined it: a `differs on purpose` comment, or a second
- *     write after it was told;
- *   - silent when no index is kept or it cannot be read.
+ * When a project configures a custom Mirrors plugin (`provides: { mirrors: true }`
+ * or `extends: "mirrors"`), `sessionAdvice` routes writes through that provider's
+ * `advise` method while keeping caching, session deduping, declines, and tuning
+ * proposals intact.
+ *
  * It adds context and never blocks or denies, on any host.
  */
 
@@ -34,9 +20,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { dirname, join, posix } from "node:path";
 import { fileStemOf } from "../../journal/session-token.ts";
 import { globPattern } from "../../enforcement/config.ts";
-import { canonicalPyFile, canonicalTsFile, extractImports, formatMigrationImport, hasRelativeTsImport, inScope, isPyCodeFile, isTsCodeFile, splitImport } from "./import-scan.ts";
-import { BUILD_CONFIG, type MigrationArrow } from "./model.ts";
-import { equalsChainsIn, exactRegexKey, regexWords, setKey } from "./predicates.ts";
+import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
+import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
+import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, splitImport } from "./import-scan.ts";
+import type { MigrationArrow } from "./model.ts";
+import type { MirrorAdviceInput, MirrorAdviceSyntax, MirrorsProvider } from "./plugin-types.ts";
+import { exactRegexKey, setKey } from "./predicates.ts";
 
 export const ADVICE_DIR = join(".coherence", "mirrors");
 const INDEX_FILE = "advice.json";
@@ -122,7 +111,7 @@ export function recordAdviceIndex(root: string, index: AdviceIndex): void {
 /** The kept index, read once per process and again only when its file changed; undefined when none is kept, it cannot be read, or it is of another version. */
 const LOADED = new Map<string, { mtime: number; index: Loaded | undefined }>();
 
-interface Loaded {
+export interface Loaded {
   index: AdviceIndex;
   byValue: Map<string, AdviceIndex["constants"][number]>;
   byMember: Map<string, AdviceIndex["lists"][number][]>;
@@ -198,14 +187,6 @@ function loadedOf(index: AdviceIndex, root?: string): Loaded {
 
 /* ------------------------------------------------------------- the tuning */
 
-/**
- * A project's tuning of the advice, from its config's restatements key: what
- * the count already leaves out (`data` and `scripts` files, `values`) the
- * advice leaves out too, and the key's `advice` entry adds what only the
- * advice needs: `quiet` globs of files it neither speaks in nor points to,
- * `values` patterns of values it never names, and `off`, classes it never
- * speaks for. An entry silences what it names and nothing else.
- */
 export interface AdviceTuning {
   files: readonly { key: string; entry: string; test: (file: string) => boolean }[];
   /** A list is named when every member is (both `restatements.values` and `restatements.advice.values`). */
@@ -281,9 +262,15 @@ export function tuningOf(config: Record<string, unknown>): AdviceTuning | string
   return { files, values, adviceValues, off: off as AdviceClass[] };
 }
 
-const TUNED = new Map<string, { mtime: number; tuning: AdviceTuning | string }>();
+const TUNED = new Map<string, { mtime: number; tuning: AdviceTuning | string; pluginsRegistered: boolean }>();
 
-/** The tuning the project's config holds now, read from the working tree at the hook, so an entry the owner confirms counts from the next write; cached by the file's time. */
+/**
+ * The tuning the project's config holds now, read from the working tree at the
+ * hook, cached by the file's mtime. Also registers any project plugins declared
+ * under `plugins` once per config mtime (and touches zero plugin files when
+ * `plugins` is absent) so custom language plugins and custom Mirrors providers
+ * work in fresh hook processes.
+ */
 export function tuningAt(root: string): AdviceTuning | string {
   const path = join(root, "coherence.config.json");
   let mtime: number;
@@ -295,12 +282,24 @@ export function tuningAt(root: string): AdviceTuning | string {
   const kept = TUNED.get(root);
   if (kept !== undefined && kept.mtime === mtime) return kept.tuning;
   let tuning: AdviceTuning | string;
+  let pluginsRegistered = false;
   try {
-    tuning = tuningOf(JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>);
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    tuning = tuningOf(raw);
+    if (raw["plugins"] !== undefined) {
+      const read = readPlugins(root, raw["plugins"], "coherence.config.json", LANGUAGES, coreLanguageOfExtension);
+      if (read.problems.length === 0) {
+        registerProjectPlugins(root, read.plugins);
+        pluginsRegistered = true;
+      }
+    } else {
+      registerProjectPlugins(root, []);
+      pluginsRegistered = true;
+    }
   } catch (error) {
     tuning = `coherence.config.json does not parse (${(error as Error).message})`;
   }
-  TUNED.set(root, { mtime, tuning });
+  TUNED.set(root, { mtime, tuning, pluginsRegistered });
   return tuning;
 }
 
@@ -343,13 +342,6 @@ export interface TuningProposal {
 
 const escapeValue = (v: string): string => v.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
-/**
- * The config entry that would have silenced each declined message, and why:
- * the declined value itself for a constant or a list, the retired import for
- * a migration, the written file for a rule or a parser, and a class off only when three or more of its messages
- * were declined. A proposal is for the owner to confirm; nothing here writes
- * the config.
- */
 export function tuningProposals(declines: readonly Decline[], current?: AdviceTuning): TuningProposal[] {
   const active = current === undefined ? declines : declines.filter((d) => !alreadySilenced(d, current));
   const out: TuningProposal[] = [];
@@ -377,7 +369,6 @@ export function tuningProposals(declines: readonly Decline[], current?: AdviceTu
       add({ key: "restatements.advice.values", entry, why: `${d.cls === "constant" ? JSON.stringify(d.values[0]) : "this list's members"}: ${how}` }, d.cls);
     } else add({ key: "restatements.advice.quiet", entry: d.file, why: `the ${d.cls} copy here: ${how}` }, d.cls);
   }
-  // Propose turning a class off only when three or more distinct active entries in that class were declined.
   for (const cls of ADVICE_CLASSES) {
     const n = byClass.get(cls)?.size ?? 0;
     if (n >= 3) add({ key: "restatements.advice.off", entry: cls, why: `${n} ${cls} messages were declined` });
@@ -385,14 +376,12 @@ export function tuningProposals(declines: readonly Decline[], current?: AdviceTu
   return out;
 }
 
-/** The proposals said in words: each entry, the key it joins and why, to put to the owner and never to write unasked. */
 export function tuningText(proposals: readonly TuningProposal[]): string {
   if (proposals.length === 0) return "";
   const lines = proposals.slice(0, 8).map((p) => `${p.key} ${JSON.stringify(p.entry)} (${p.why})`);
   return `Tuning: declined advice; the coherence.config.json entries that would have silenced it, to propose to the owner and write only once confirmed: ${lines.join("; ")}${proposals.length > 8 ? "; and more" : ""}.`;
 }
 
-/** Every session's declines the project keeps, newest file last: what query mirrors proposes from. */
 export function keptDeclines(root: string): Decline[] {
   const dir = join(root, ADVICE_DIR, SESSIONS_DIR);
   let names: string[];
@@ -412,7 +401,6 @@ export function keptDeclines(root: string): Decline[] {
 
 /* ------------------------------------------------------------ the overlay */
 
-/** The homes a session wrote since its index was kept, by the file that defines them: what the kept index cannot know yet. */
 type Overlay = Record<string, Pick<AdviceIndex, "constants" | "lists" | "rules" | "parsers">>;
 
 function overlayPath(root: string, session: string): string {
@@ -427,80 +415,48 @@ function readOverlay(root: string, session: string): Overlay {
   }
 }
 
-const TOP_CONSTANT = /^(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(["'])((?:\\.|(?!\3)[^\\\n])*)\3\s*(?:as const\s*)?;?\s*$/;
-const TOP_LIST = /^(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:new Set(?:<[^>]*>)?\(\s*)?\[([^\]]*)\]/;
-const TOP_REGEX = /^(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuy]*)\s*;?\s*$/;
-const TOP_FUNCTION = /^(export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/;
-
 /**
- * The homes a written file defines at its top level, read from its text
- * alone as the hook has it: a constant bound to a string with no space, a
- * list of three or more strings the file exports or asks for membership, a
- * regular expression with a word of its own, and a function that parses
- * JSON into a named type checking two or more fields. The same strict
- * classes the kept index holds; a test, a generated file or a quiet file
- * defines none.
+ * The homes a written file defines at its top level, read from its text alone
+ * through its language plugin's `syntax.mirrorsAdvice` slot.
  */
 export function homesIn(loaded: Loaded, file: string, text: string): Overlay[string] {
-  const out: Overlay[string] = { constants: [], lists: [], rules: [], parsers: [] };
-  if (quietFile(loaded, file, text)) return out;
-  const lines = text.split("\n");
-  lines.forEach((line, i) => {
-    const c = TOP_CONSTANT.exec(line);
-    if (c !== null && c[4]!.length >= 6 && !/\s/.test(c[4]!) && /[A-Za-z]/.test(c[4]!)) out.constants.push({ value: c[4]!, name: c[2]!, file, line: i + 1, exported: c[1] !== undefined, copies: [] });
-    const l = TOP_LIST.exec(line);
-    if (l !== null) {
-      const members = [...l[3]!.matchAll(QUOTED)].map((m) => m[2]!).filter((m) => m.length >= 2);
-      const unique = [...new Set(members)];
-      const used = l[1] !== undefined || [".has(", ".includes(", ".indexOf(", ".some(", ".every("].some((m) => text.includes(`${l[2]!}${m}`));
-      if (unique.length >= 3 && used) out.lists.push({ members, name: l[2]!, file, line: i + 1, exported: l[1] !== undefined, copies: [] });
-      if (unique.length >= 2 && used) out.rules.push({ kind: "set", members: unique, name: l[2]!, file, line: i + 1, exported: l[1] !== undefined, copies: [] });
-    }
-    const r = TOP_REGEX.exec(line);
-    if (r !== null) {
-      const atoms = regexWords(r[3]!);
-      if (atoms.some((a) => a.length >= 3)) out.rules.push({ kind: "regex", pattern: r[3]!, flags: r[4]!, name: r[2]!, file, line: i + 1, exported: r[1] !== undefined, copies: [] });
-    }
-    const f = TOP_FUNCTION.exec(line);
-    if (f !== null) {
-      const end = lines.findIndex((x, k) => k > i && /^}/.test(x));
-      const body = lines.slice(i, end < 0 ? lines.length : end + 1).join("\n");
-      const type = /\bas\s+(?:Partial<\s*)?([A-Z][\w$]*)/.exec(body)?.[1];
-      const fields = [...new Set([...body.matchAll(/typeof\s+[\w$]+\.([\w$]+)/g)].map((m) => m[1]!))];
-      if (body.includes("JSON.parse") && type !== undefined && fields.length >= 2) out.parsers.push({ type, fields, name: f[2]!, file, line: i + 1, exported: f[1] !== undefined, copies: [] });
-    }
-  });
-  return out;
+  const empty: Overlay[string] = { constants: [], lists: [], rules: [], parsers: [] };
+  if (quietFile(loaded, file, text)) return empty;
+  const found = adviceSyntaxForFile(file);
+  if (found?.syntax.extractHomes === undefined) return empty;
+  return found.syntax.extractHomes(file, text);
 }
 
 /** Fold what these writes define into the session's overlay, each file's homes replacing what that file defined before; silent and a no-op when the kept index is cold. */
 export function foldWrites(root: string, session: string | undefined, files: readonly { file: string; text: string }[]): void {
   const loaded = loadAdvice(root);
   if (loaded === undefined || session === undefined || files.length === 0) return;
-  const overlay = readOverlay(root, session);
-  let changed = false;
-  for (const { file, text } of files) {
-    const homes = homesIn(loaded, file, text);
-    const empty = homes.constants.length + homes.lists.length + homes.rules.length + homes.parsers.length === 0;
-    if (empty && overlay[file] === undefined) continue;
-    if (empty) delete overlay[file];
-    else overlay[file] = homes;
-    changed = true;
-  }
-  // A file a writing tool wrote was looked at before it was written: the shell re-check leaves it alone until it changes again.
-  const state = readSessionAdvice(root, session);
-  for (const { file } of files) {
-    try {
-      state.seen = { ...state.seen, [file]: statSync(join(root, file)).mtimeMs };
-    } catch {
-      continue;
+  tuningAt(root);
+  forProject(root, () => {
+    const overlay = readOverlay(root, session);
+    let changed = false;
+    for (const { file, text } of files) {
+      const homes = homesIn(loaded, file, text);
+      const empty = homes.constants.length + homes.lists.length + homes.rules.length + homes.parsers.length === 0;
+      if (empty && overlay[file] === undefined) continue;
+      if (empty) delete overlay[file];
+      else overlay[file] = homes;
+      changed = true;
     }
-  }
-  keepSessionAdvice(root, session, state);
-  if (!changed) return;
-  const path = overlayPath(root, session);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify(overlay));
+    const state = readSessionAdvice(root, session);
+    for (const { file } of files) {
+      try {
+        state.seen = { ...state.seen, [file]: statSync(join(root, file)).mtimeMs };
+      } catch {
+        continue;
+      }
+    }
+    keepSessionAdvice(root, session, state);
+    if (!changed) return;
+    const path = overlayPath(root, session);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(overlay));
+  });
 }
 
 /** The kept index with the session's overlay folded in, a home the kept index has winning over the session's own; the kept one alone when the session wrote none. */
@@ -536,13 +492,14 @@ export interface Advice {
   second?: true;
 }
 
-/** Whether a text binds a name at its top level, as a constant, a function or a class: read as words, never a pattern built from the name. */
-export function definesName(text: string, name: string): boolean {
-  return definedNames(text).has(name);
+/** Whether a text binds a name at its top level: delegates to the file's language plugin when `file` is given. */
+export function definesName(text: string, name: string, file?: string): boolean {
+  const found = file === undefined ? undefined : adviceSyntaxForFile(file);
+  if (found !== undefined) return found.syntax.definedNames(text).has(name);
+  return definedNamesFallback(text).has(name);
 }
 
-/** The names a text binds at its top level, read once. */
-function definedNames(text: string): Set<string> {
+function definedNamesFallback(text: string): Set<string> {
   const out = new Set<string>();
   for (const line of text.split("\n")) {
     if (!/^(?:export\s+)?(?:default\s+)?(?:const|let|var|function|class|async)\b/.test(line)) continue;
@@ -557,33 +514,20 @@ const GENERATED_NAME = /(?:\.gen|(?:^|[/._-])generated)\.[^/.]+$/;
 const GENERATED_HEAD = /@generated|auto-?generated|do not (?:edit|modify)|automatically generated|(?:is|was|has been) generated|generated (?:by|using|with|from) /i;
 const MIGRATION = /(?:^|\/)migrations?\/(?:.*\/)?(?:\d{3,}|V\d+[._])[^/]*$/;
 const TEST_NAME = /\.(?:test|spec|e2e|e2e-spec)\.[a-z]+$/;
-const PY_TEST_NAME = /^(?:test_.*\.py|.*_test\.py|conftest\.py)$/;
-const CODE = /\.[cm]?[jt]sx?$/;
 
-/** Whether the advice stays silent for a file, whatever it holds: a test, a generated file, a migration, or one the index says to leave quiet (the config's data and scripts, an example app). */
-export function quietFile(loaded: Loaded, file: string, text: string, allowPython = false): boolean {
-  const isPy = isPyCodeFile(file);
-  if ((!CODE.test(file) || file.endsWith(".d.ts")) && !(allowPython && isPy)) return true;
+/** Whether the advice stays silent for a file, whatever it holds: a language with no mirrorsAdvice slot, a test, a generated file, a migration, a build config, or one the index says to leave quiet. */
+export function quietFile(loaded: Loaded, file: string, text: string): boolean {
+  const found = adviceSyntaxForFile(file);
+  if (found === undefined) return true;
   const parts = file.split("/");
   const base = parts[parts.length - 1] ?? "";
-  if (TEST_NAME.test(base) || (isPy && PY_TEST_NAME.test(base)) || /fixture/.test(file) || parts.some((p) => loaded.index.testFolders.includes(p) || p === "tests")) return true;
-  // Stories, fixtures and mocks hold made-up data the way tests do.
+  if (TEST_NAME.test(base) || found.syntax.isTestBaseName?.(base) === true || /fixture/.test(file) || parts.some((p) => loaded.index.testFolders.includes(p) || p === "tests")) return true;
   if (/\.(?:stories|mocks?)\.[^/.]+$/.test(file) || parts.some((p) => p === "__fixtures__" || p === "__mocks__" || p === "mocks" || p === "mock")) return true;
-  if (GENERATED_NAME.test(file) || MIGRATION.test(file) || BUILD_CONFIG.test(file)) return true;
-  const commentLead = isPy ? /^\s*#/ : /^\s*(?:\/\/|\/\*|\*)/;
-  if (GENERATED_HEAD.test(text.split("\n", 12).filter((l) => commentLead.test(l)).join("\n"))) return true;
+  if (GENERATED_NAME.test(file) || MIGRATION.test(file) || isBuildConfigFile(file)) return true;
+  if (GENERATED_HEAD.test(text.split("\n", 12).filter((l) => found.syntax.commentLead.test(l)).join("\n"))) return true;
   return loaded.quiet.some((q) => q.test(file));
 }
 
-/** The import a file would write to take a name from its home. */
-function importLine(loaded: Loaded, from: string, home: Home): string {
-  let rel = posix.relative(posix.dirname(from), home.file);
-  if (!rel.startsWith(".")) rel = `./${rel}`;
-  if (!loaded.index.importExtension) rel = rel.replace(/\.[cm]?[jt]sx?$/, "");
-  return `import { ${home.name} } from "${rel}"`;
-}
-
-/** Every file a start reaches through the project's own imports. */
 function closureOf(edges: Record<string, string[]>, start: readonly string[]): Set<string> {
   const seen = new Set<string>();
   const stack = [...start];
@@ -596,48 +540,28 @@ function closureOf(edges: Record<string, string[]>, start: readonly string[]): S
   return seen;
 }
 
-/**
- * The fact belongs where the copy is: the writing file is a module of facts
- * and nothing else, or the home's file already imports it, or imports from
- * its folder (a layer the home stands on, in a folder of its own). Then the
- * home should import the fact, never the reverse.
- */
 function reversed(loaded: Loaded, from: string, home: Home, whole: string): string | undefined {
   const edges = loaded.index.importsOf ?? {};
   const homeImports = edges[home.file] ?? [];
   const here = posix.dirname(from);
-  // A module of facts copying a module of code keeps the fact; between two modules of facts, the home keeps it.
   const factLike = new Set([...(loaded.index.factLike ?? []), ...(loaded.index.factModules ?? [])]);
-  const facts = (factLike.has(from) || mostlyFacts(whole)) && !factLike.has(home.file);
+  const facts = (factLike.has(from) || mostlyFacts(whole, from)) && !factLike.has(home.file);
   const imported = homeImports.includes(from);
-  // A layer: the home's file imports from the writing file's folder, and nothing in that folder imports from the home's.
   const there = posix.dirname(home.file);
-  // (A file the advice leaves quiet, a seed or a script the config names, says nothing of the folder's layer.)
   const layer = here !== there && homeImports.some((m) => posix.dirname(m) === here) && !Object.entries(edges).some(([f, to]) => posix.dirname(f) === here && !loaded.quiet.some((q) => q.test(f)) && to.some((m) => posix.dirname(m) === there));
   if (!facts && !imported && !layer) return undefined;
   const why = facts ? `${from} is a module of facts` : imported ? `${home.file} already imports ${from}` : `${home.file} already imports from ${here}`;
   return `Keep it here: ${why}, so name it here, export it, and have ${home.file} import it in place of its own \`${home.name}\`.`;
 }
 
-/**
- * Importing the home would bring into a program that reaches the writing
- * file something that program does not reach today, beyond modules of facts
- * and nothing else: a web bundle taking a worker's module, a shared layer
- * taking an entity's. Then the advice is a move, to a module of facts both
- * files already import, else one the home imports, else a new leaf module
- * beside the home. Within what the programs already reach, or when none
- * reaches the writing file, it is an import.
- */
 function joinsPrograms(loaded: Loaded, from: string, home: Home): string | undefined {
   const edges = loaded.index.importsOf;
   const starts = loaded.index.programs ?? [];
   if (edges === undefined || starts.length === 0) return undefined;
   const factModules = new Set(loaded.index.factModules ?? []);
-  // What the import brings: the home's file and all it imports, the modules of facts and the leaves (modules importing nothing of the project) aside.
   const factLike = new Set(loaded.index.factLike ?? []);
   const brought = [...closureOf(edges, [home.file])].filter((m) => !factModules.has(m) && !factLike.has(m) && (edges[m] ?? []).length > 0);
   if (brought.length === 0) return undefined;
-  // A file no program reaches yet, a new one, belongs to the programs that reach its folder's other files.
   const here = posix.dirname(from);
   const known = Object.keys(edges).includes(from) || Object.values(edges).some((to) => to.includes(from));
   const reaches = (reach: Set<string>): boolean => reach.has(from) || (!known && [...reach].some((f) => posix.dirname(f) === here));
@@ -652,21 +576,18 @@ function joinsPrograms(loaded: Loaded, from: string, home: Home): string | undef
   return `Importing it from ${home.file} would bring into ${program}'s program, which reaches ${known ? from : `${here}`}, what it does not reach today (${missing}): move \`${home.name}\` to ${where}, and import it in both.`;
 }
 
-/**
- * Whether a module's text is mostly facts: of its top-level declarations,
- * two or more are constants bound to literals (or types), with no class and
- * one function at most, a type guard beside its list, say.
- */
-export function mostlyFacts(text: string): boolean {
-  if (factsOf.text === text) return factsOf.value;
-  const value = factsIn(text);
-  factsOf.text = text;
+/** Whether a module's text is mostly facts (delegates to the file's language plugin when `file` is given). */
+export function mostlyFacts(text: string, file?: string): boolean {
+  const key = `${file ?? ""}\u0000${text}`;
+  if (factsOf.key === key) return factsOf.value;
+  const found = file === undefined ? undefined : adviceSyntaxForFile(file);
+  const value = found?.syntax.mostlyFacts !== undefined ? found.syntax.mostlyFacts(text) : factsIn(text);
+  factsOf.key = key;
   factsOf.value = value;
   return value;
 }
 
-/** The last text mostlyFacts read, and its answer: one write asks it once per message. */
-const factsOf = { text: "\u0000", value: false };
+const factsOf = { key: "\u0000", value: false };
 
 function factsIn(text: string): boolean {
   let facts = 0;
@@ -684,30 +605,23 @@ function factsIn(text: string): boolean {
   return facts >= 2 && code <= 1 && !/^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b/m.test(text);
 }
 
-/** A plugin, a bench or a mod is built and loaded on its own: across one, either way, a copy is held by a test rather than imported. */
 const APART = new Set(["plugins", "bench", "mods"]);
 
-/** The steps to reuse a home, in order: keep it where the copy is when the home stands on the copy; core holds what a mod copies; a cycle or a joined program is a move; else export it there first when it is private, then import it, and across a part of the project that cannot import it, hold the copy by a test. */
-function reuse(loaded: Loaded, from: string, home: Home, whole = ""): string {
+function reuse(loaded: Loaded, from: string, home: Home, syntax: MirrorAdviceSyntax, whole = ""): string {
   const top = (f: string): string => f.split("/")[0] ?? "";
-  // Core never imports from a mod, a bench or a plugin: core holds the fact, and the other copy is held equal by a test.
   if (APART.has(top(home.file)) && !APART.has(top(from))) return `Keep it in the core: name it in ${from}, and hold ${home.file}'s \`${home.name}\` equal to it by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
-  // A mod, a bench or a plugin copying the core's fact never asks the core to import from it: its copy is held by a test.
   const back = APART.has(top(from)) && top(from) !== top(home.file) ? undefined : reversed(loaded, from, home, whole);
   if (back !== undefined) return back;
-  // The home's file reaches this one: importing back would make a cycle, so the value belongs in a module both can import.
   if (loaded.index.reaches?.[home.file]?.includes(from) === true) return `${home.file} imports ${from}, so importing back would make a cycle: move \`${home.name}\` to a module both can import, and import it in both.`;
   const move = joinsPrograms(loaded, from, home);
   if (move !== undefined) return move;
   const across = top(from) !== top(home.file) && (APART.has(top(from)) || APART.has(top(home.file)));
-  const steps = `${home.exported ? "" : `export it there as \`${home.name}\` first, then `}${importLine(loaded, from, home)}`;
+  const steps = `${home.exported ? "" : `export it there as \`${home.name}\` first, then `}${syntax.formatImport(from, home, loaded.index.importExtension)}`;
   if (!across) return `Reuse it: ${steps}.`;
   return `Reuse it: ${steps}; if ${from} cannot import from ${home.file}, hold the copy equal by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
 }
 
 const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
-const LIST = /\[\s*((?:(["'])(?:\\.|(?!\2)[^\\\n])*\2\s*,\s*){2,}(["'])(?:\\.|(?!\3)[^\\\n])*\3\s*,?)\s*\]/g;
-const REGEX_LITERAL = /(?:^|=>|[=(,:!&|?{;[]|return|\n)\s*\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuy]*)/g;
 const GENERIC_FOLDER_WORDS = new Set(["src", "lib", "utils", "helpers", "components", "hooks", "types", "styles", "assets", "public", "dist", "build", "test", "tests", "scripts", "docs", "config", "common", "shared", "core", "api", "app", "pages", "views", "models", "services", "store", "state", "context", "constants", "index", "main", "client", "server", "web", "ui", "data", "images", "icons", "fonts", "css"]);
 
 function sameDirOrParent(file: string, otherFile: string): boolean {
@@ -722,7 +636,7 @@ interface LocalFolderSet {
 }
 
 /** On-demand listing of sibling code files and immediate subfolders of `file`'s directory (0 bytes in advice.json, always live). */
-function localFolderSets(root: string, file: string, testFolders: readonly string[]): LocalFolderSet[] {
+function localFolderSets(root: string, file: string, testFolders: readonly string[], syntax: MirrorAdviceSyntax): LocalFolderSet[] {
   const dir = posix.dirname(file);
   if (dir === "." || dir === "") return [];
   let entries;
@@ -732,19 +646,24 @@ function localFolderSets(root: string, file: string, testFolders: readonly strin
     return [];
   }
   const files: string[] = [];
+  const stemsRaw: string[] = [];
   const subdirs: string[] = [];
   for (const e of entries) {
-    if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "dist" || e.name === "build") continue;
+    if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "dist" || e.name === "build" || e.name === "__pycache__" || e.name === "target") continue;
     if (e.isDirectory()) {
       if (!testFolders.includes(e.name)) subdirs.push(e.name);
     } else if (e.isFile()) {
-      if (CODE.test(e.name) && !e.name.endsWith(".d.ts") && !TEST_NAME.test(e.name) && !GENERATED_NAME.test(e.name)) files.push(e.name);
+      const stem = syntax.fileStem?.(e.name);
+      if (stem !== undefined && !TEST_NAME.test(e.name) && syntax.isTestBaseName?.(e.name) !== true && !GENERATED_NAME.test(e.name)) {
+        files.push(e.name);
+        if (stem !== "index" && stem !== "__init__" && stem !== "mod" && stem !== "types" && stem !== "utils") stemsRaw.push(stem);
+      }
     }
   }
   const out: LocalFolderSet[] = [];
   if (files.length >= 3 && files.length <= 40) {
     out.push({ label: "files", members: new Set(files) });
-    const stems = [...new Set(files.map((f) => f.replace(CODE, "")).filter((s) => s !== "index" && s !== "types" && s !== "utils"))];
+    const stems = [...new Set(stemsRaw)];
     if (stems.length >= 3 && stems.length <= 40 && stems.filter((s) => !GENERIC_FOLDER_WORDS.has(s.toLowerCase())).length >= Math.ceil(stems.length * 0.6)) {
       out.push({ label: "files", members: new Set(stems) });
     }
@@ -755,58 +674,38 @@ function localFolderSets(root: string, file: string, testFolders: readonly strin
   return out;
 }
 
-function formatUniverseAdvice(loaded: Loaded, file: string, u: AdviceUniverse, writtenSize: number, missing?: string): string {
-  const top = (f: string): string => f.split("/")[0] ?? "";
-  const across = top(file) !== top(u.file) && (APART.has(top(file)) || APART.has(top(u.file)));
-  const imp = importLine(loaded, file, { name: u.name, file: u.file, line: u.line, exported: true });
-  const missNote = missing === undefined ? "" : ` (missing ${JSON.stringify(missing)})`;
-  if (u.kind === "union") {
-    const match = missing === undefined ? `these match \`type ${u.name}\` in ${u.file}:${u.line}.` : `these match ${writtenSize} of ${u.members.length} members of \`type ${u.name}\` in ${u.file}:${u.line}${missNote}.`;
-    return `Hand list: ${match} Export a \`const\` tuple (\`as const\`) there, derive \`type ${u.name} = (typeof …)[number]\`, and import it instead of keeping a hand list.`;
-  }
-  if (u.kind === "enum") {
-    const match = missing === undefined ? `these match \`enum ${u.name}\` in ${u.file}:${u.line}.` : `these match ${writtenSize} of ${u.members.length} members of \`enum ${u.name}\` in ${u.file}:${u.line}${missNote}.`;
-    const how = across ? `Hold it equal by a test or derive from \`Object.values(${u.name})\` instead of keeping a hand list.` : `Reuse it: ${imp}, then derive with \`Object.values(${u.name})\` instead of keeping a hand list.`;
-    return `Hand list: ${match} ${how}`;
-  }
-  const match = missing === undefined ? `these match the keys of \`${u.name}\` in ${u.file}:${u.line}.` : `these match ${writtenSize} of ${u.members.length} keys of \`${u.name}\` in ${u.file}:${u.line}${missNote}.`;
-  const how = across ? `Hold it equal by a test or derive from \`Object.keys(${u.name})\` instead of keeping a hand list.` : `Reuse it: ${imp}, then derive with \`Object.keys(${u.name})\` instead of keeping a hand list.`;
-  return `Hand list: ${match} ${how}`;
-}
-
-/** The advice for one write: what it copies, in the classes the advice speaks for, each family once. */
-export function adviceFor(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
-  const allowPy = loaded.byMigration.size > 0;
-  if (quietFile(loaded, file, existing === "" ? text : existing, allowPy)) return [];
+/** The default write-time advice implementation over one write, dispatching per-language syntax via `syntax.mirrorsAdvice`. */
+export function adviceForCore(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
+  const found = adviceSyntaxForFile(file);
+  if (found === undefined) return [];
+  if (quietFile(loaded, file, existing === "" ? text : existing)) return [];
   const tuning = loaded.tuning;
   if (tuning?.files.some((f) => f.test(file)) === true) return [];
+  const { syntax } = found;
   const out = new Map<string, Advice>();
 
-  // Migration arrows: warn when a write newly introduces an import `from` that history migrated to `to` inside `scope`.
-  if (loaded.byMigration.size > 0 && (isTsCodeFile(file) || isPyCodeFile(file))) {
-    const lang: "ts" | "py" = isPyCodeFile(file) ? "py" : "ts";
-    const incomingImports = extractImports(file, text);
+  // 1. Migration arrows: warn when a write newly introduces an import `from` that history migrated to `to` inside `scope`.
+  if (loaded.byMigration.size > 0) {
+    const langTag = syntax.migrationLanguage;
+    const incomingImports = syntax.extractImports(file, text);
     if (incomingImports.size > 0) {
       const priorText = priorImports ?? existing;
-      const existingImports = priorText === "" ? new Set<string>() : extractImports(file, priorText);
-      const selfMod = lang === "ts" ? canonicalTsFile(file) : canonicalPyFile(file);
+      const existingImports = priorText === "" ? new Set<string>() : syntax.extractImports(file, priorText);
+      const selfMod = syntax.canonicalFile(file);
       const combinedText = existing === "" ? text : `${existing}\n${text}`;
-      const tsHasRelative = lang === "ts" ? hasRelativeTsImport(combinedText) : true;
+      const hasLocalImport = hasProjectImport(file, combinedText);
       for (const imp of incomingImports) {
-        // Delta-only: an existing file that already imported `from` before this edit stays quiet.
         if (existingImports.has(imp)) continue;
-        for (const arrow of loaded.byMigration.get(`${lang}\u0000${imp}`) ?? []) {
+        for (const arrow of loaded.byMigration.get(`${langTag}\u0000${imp}`) ?? []) {
           if (!inScope(file, arrow.scope)) continue;
           const [fromMod] = splitImport(arrow.from);
           const [toMod, toSym] = splitImport(arrow.to);
           if (selfMod === fromMod || selfMod === toMod) continue;
           if (incomingImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
-          // Self-contained TS script (no relative or alias project imports) is never asked to replace a built-in/package import with an internal helper (d-7ff83726).
           const fromExternal = fromMod.startsWith("node:") || fromMod.startsWith("@") || !fromMod.includes("/");
-          const targetInternal = lang === "ts" && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));
-          if (fromExternal && targetInternal && !tsHasRelative) continue;
+          const targetInternal = syntax.hasProjectImport !== undefined && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));
+          if (fromExternal && targetInternal && !hasLocalImport) continue;
           const family = `migration:${arrow.from}:${arrow.to}`;
-          // Tuned as every class is: off by class, or silenced by a `restatements.advice.values` pattern the retired import matches.
           if (out.has(family) || tuning?.off.includes("migration") === true || tunedMigrationValues(tuning, [arrow.from])) continue;
           const commits = arrow.commits.slice(0, 2).join(", ");
           const scopeNote = arrow.scope === "" ? "" : `, under ${arrow.scope}`;
@@ -822,54 +721,49 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
       }
     }
   }
-  if (!isTsCodeFile(file)) return [...out.values()];
-  // Whether an import statement binds the name: the statements' words, compared as words, never a pattern built from the name.
-  // Read once a write, on first need: a lookup per candidate would scan the write once per home.
+
   let imported: Set<string> | undefined;
   const imports = (name: string): boolean => {
-    imported ??= new Set([text, existing].flatMap((t) => [...t.matchAll(/\bimport\b([^;]*?)\bfrom\b/g)].flatMap((m) => (m[1]!.match(/[\w$]+/g) ?? []) as string[])));
+    imported ??= syntax.importedNames(text, existing);
     return imported.has(name);
   };
-  // A home in another package of the repository is another package's fact: a relative import across packages is no import at all.
   const dirs = loaded.index.packageDirs ?? [];
   const packageOf = (f: string): string => dirs.filter((d) => f.startsWith(`${d}/`)).sort((x, y) => y.length - x.length)[0] ?? "";
   const mine = packageOf(file);
-  // A script a package's bin or scripts run does its work when imported: never a home to import from.
   const runs = new Set(loaded.index.runs ?? []);
   const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name) || packageOf(home.file) !== mine || runs.has(home.file) || tuning?.files.some((f) => f.test(home.file)) === true;
-  // Strings in comments are prose about the code, never a copy in it.
-  const code = withoutComments(text);
+
+  const code = syntax.stripComments(text);
   let bound: Set<string> | undefined;
   const add = (cls: AdviceClass, home: Home & { copies: string[] }, body: string, values: string[] = []): void => {
     const family = `${cls}:${home.file}:${home.name}`;
     if (out.has(family) || tuning?.off.includes(cls) === true || tunedValues(tuning, values)) return;
-    bound ??= definedNames(text);
-    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
+    bound ??= syntax.definedNames(text);
+    out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, syntax, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
   };
 
-  // Named constants: a quoted string the index names, written again in the role a constant holds.
+  // 2. Named constants: a quoted string the index names, written again in the role a constant holds.
+  const roleOk = syntax.sameRole ?? (() => true);
   for (const m of code.matchAll(QUOTED)) {
     const c = loaded.byValue.get(m[2]!);
-    if (c !== undefined && !skip(c) && structured(c.value) && sameRole(code, m.index, m[0].length, c.value)) add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
+    if (c !== undefined && !skip(c) && structured(c.value) && roleOk(code, m.index ?? 0, m[0].length, c.value)) {
+      add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
+    }
   }
 
-  // Named lists (and unnamed inline lists already repeated in 2+ production files of the same package):
-  // a list of three or more strings with exactly a kept list's members; where order is a named array's (and the copy no Set), in its order too.
-  // When no existing list matches, check declared derivation universes (exported string unions, string enums, registry object keys) and local folder files/subfolders.
+  // 3. Named lists, unnamed repeated inline lists, declared universes, and on-demand local folder checks.
   let folderSets: LocalFolderSet[] | undefined;
-  for (const m of code.matchAll(LIST)) {
-    const members = [...m[1]!.matchAll(QUOTED)].map((q) => q[2]!);
-    const written = new Set(members);
+  const top = (f: string): string => f.split("/")[0] ?? "";
+  for (const list of syntax.extractLists(code)) {
+    const written = new Set(list.members);
     if (written.size < 3) continue;
-    const asSet = /new\s+Set\s*(?:<[^>]*>)?\(\s*$/.test(code.slice(Math.max(0, (m.index ?? 0) - 40), m.index));
     const seen = new Set<AdviceIndex["lists"][number]>();
-    for (const member of members) for (const l of loaded.byMember.get(member) ?? []) seen.add(l);
-    const equal = [...seen].filter((l) => !skip(l) && l.members.length === written.size && l.members.every((x) => written.has(x)) && (l.ordered !== true || asSet || l.members.join("\u0000") === [...written].join("\u0000")));
+    for (const member of list.members) for (const l of loaded.byMember.get(member) ?? []) seen.add(l);
+    const equal = [...seen].filter((l) => !skip(l) && l.members.length === written.size && l.members.every((x) => written.has(x)) && (l.ordered !== true || list.asSet || l.members.join("\u0000") === [...written].join("\u0000")));
     if (equal.length > 0) {
       const named = equal.filter((l) => l.unnamed !== true);
       if (named.length > 0) {
-        // One home for one written list: the one the project imports most, else the earliest named; the others, once, as copies of it.
-        const { home: l, also } = oneHome(loaded, named, (bound ??= definedNames(text)));
+        const { home: l, also } = oneHome(loaded, named, (bound ??= syntax.definedNames(text)));
         add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
       } else {
         const l = equal[0]!;
@@ -895,18 +789,16 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
       continue;
     }
 
-    // Derived universes: discourage first-time hand lists that enumerate a declared union, enum, registry object, or local folder.
-    if (tuning?.off.includes("universe") === true || (existing !== "" && existing.includes(m[0]!))) continue;
+    if (tuning?.off.includes("universe") === true || (existing !== "" && existing.includes(list.raw))) continue;
     let matchedUniverse = false;
     if (loaded.byUniverseMember.size > 0) {
       const overlap = new Map<AdviceUniverse, number>();
       for (const mem of written) {
         for (const u of loaded.byUniverseMember.get(mem) ?? []) {
           if (u.file === file || packageOf(u.file) !== mine || runs.has(u.file) || tuning?.files.some((f) => f.test(u.file)) === true) continue;
-          // Upstream source guard: if `u.file` imports `file` (runtime or type-only), `file` is upstream of `u`, not a hand copy of it.
           if (loaded.index.reaches?.[u.file]?.includes(file) === true || loaded.index.importsOf?.[u.file]?.includes(file) === true || u.typeDeps?.includes(file) === true) continue;
-          if (u.kind === "enum" && code.includes(`Object.values(${u.name})`)) continue;
-          if (u.kind === "keys" && code.includes(`Object.keys(${u.name})`)) continue;
+          if (u.kind === "enum" && (code.includes(`Object.values(${u.name})`) || code.includes(`in ${u.name}`))) continue;
+          if (u.kind === "keys" && (code.includes(`Object.keys(${u.name})`) || code.includes(`${u.name}.keys()`))) continue;
           overlap.set(u, (overlap.get(u) ?? 0) + 1);
         }
       }
@@ -928,21 +820,21 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
         const { u, missing } = best;
         const family = `universe:${u.file}:${u.name}`;
         if (!out.has(family) && !tunedValues(tuning, u.members)) {
+          const across = top(file) !== top(u.file) && (APART.has(top(file)) || APART.has(top(u.file)));
           out.set(family, {
             family,
             cls: "universe",
             home: { name: u.name, file: u.file, line: u.line, exported: true },
             values: [...u.members],
-            text: formatUniverseAdvice(loaded, file, u, written.size, missing),
+            text: syntax.formatUniverseAdvice(u, file, written.size, loaded.index.importExtension, across, missing),
           });
         }
         matchedUniverse = true;
       }
     }
 
-    // On-demand local folder check: catch hand-enumerated sibling filenames or immediate subfolders with 0 index overhead.
     if (!matchedUniverse && loaded.root !== undefined) {
-      folderSets ??= localFolderSets(loaded.root, file, loaded.index.testFolders);
+      folderSets ??= localFolderSets(loaded.root, file, loaded.index.testFolders, syntax);
       const dir = posix.dirname(file);
       for (const fs of folderSets) {
         let shared = 0;
@@ -967,26 +859,30 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
     }
   }
 
-  // Named rules: an exact copy of a named regular expression, or a `===` chain matching a named set.
-  for (const m of code.matchAll(REGEX_LITERAL)) {
-    const matched = (loaded.byRegex.get(exactRegexKey(m[1]!, m[2]!)) ?? []).filter((r) => !skip(r));
-    if (matched.length === 0) continue;
-    const { home: r, also } = oneHome(loaded, matched, (bound ??= definedNames(text)));
-    add("rule", r, `Restatement: this pattern is \`${r.name}\` in ${r.file}:${r.line}${also}.`);
+  // 4. Named rules: exact regexes and equality chains matching named sets.
+  if (syntax.extractRegexes !== undefined) {
+    for (const r of syntax.extractRegexes(code)) {
+      const matched = (loaded.byRegex.get(exactRegexKey(r.pattern, r.flags)) ?? []).filter((h) => !skip(h));
+      if (matched.length === 0) continue;
+      const { home: h, also } = oneHome(loaded, matched, (bound ??= syntax.definedNames(text)));
+      add("rule", h, `Restatement: this pattern is \`${h.name}\` in ${h.file}:${h.line}${also}.`);
+    }
   }
-  for (const members of equalsChainsIn(code)) {
-    const matched = (loaded.bySet.get(setKey(members)) ?? []).filter((r) => !skip(r));
-    if (matched.length === 0) continue;
-    const { home: r, also } = oneHome(loaded, matched, (bound ??= definedNames(text)));
-    add("rule", r, `Restatement: this chain of string tests accepts what \`${r.name}\` in ${r.file}:${r.line} accepts${also}.`);
+  if (syntax.extractEqualsChains !== undefined) {
+    for (const members of syntax.extractEqualsChains(code)) {
+      const matched = (loaded.bySet.get(setKey(members)) ?? []).filter((h) => !skip(h));
+      if (matched.length === 0) continue;
+      const { home: h, also } = oneHome(loaded, matched, (bound ??= syntax.definedNames(text)));
+      add("rule", h, `Restatement: this chain of string tests accepts what \`${h.name}\` in ${h.file}:${h.line} accepts${also}.`);
+    }
   }
 
-  // Parsers: a JSON.parse cast to a type a named function already parses, checking the same fields.
-  if (text.includes("JSON.parse")) {
-    const fields = new Set([...text.matchAll(/typeof\s+[\w$]+\.([\w$]+)/g)].map((m) => m[1]!));
-    for (const m of text.matchAll(/\bas\s+(?:Partial<\s*)?([A-Z][\w$]*)/g)) {
-      for (const p of loaded.byType.get(m[1]!) ?? []) {
-        if (skip(p) || p.fields.length < 2 || !p.fields.every((f) => fields.has(f))) continue;
+  // 5. Parsers: structured JSON parser matching a named function's type and checked fields.
+  if (syntax.extractParsers !== undefined) {
+    for (const parsed of syntax.extractParsers(text)) {
+      const fieldSet = new Set(parsed.fields);
+      for (const p of loaded.byType.get(parsed.type) ?? []) {
+        if (skip(p) || p.fields.length < 2 || !p.fields.every((f) => fieldSet.has(f))) continue;
         add("parser", p, `Restatement: this parses ${p.type} with the same ${p.fields.join(", ")} checks as \`${p.name}\` in ${p.file}:${p.line}.`);
       }
     }
@@ -994,7 +890,41 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
   return [...out.values()];
 }
 
-/** A text with its comments blanked, line for line: a scan that tracks strings and templates, so a // inside a string is kept. */
+/** Backwards-compatible entry point for callers passing a Loaded index directly. */
+export function adviceFor(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
+  return adviceForCore(loaded, file, text, existing, priorImports);
+}
+
+/** Provider-shaped advice entry point for `MirrorsProvider.advise` (exported via `@posthog/coherence/plugin`). */
+export function adviceForProvider(input: MirrorAdviceInput): Advice[] {
+  const loaded: Loaded = { ...loadedOf(input.index, input.root), ...(input.tuning === undefined ? {} : { tuning: input.tuning }) };
+  return adviceForCore(loaded, input.file, input.text, input.existing ?? "", input.priorImports);
+}
+
+/** Build the active custom MirrorsProvider for hook-time `advise()` calls (never statically imports `mirrors.ts`). */
+function customAdviceProvider(root: string): MirrorsProvider | undefined {
+  const swap = mirrorsSwapPlugin(root);
+  const extenders = mirrorsExtenderPlugins(root);
+  if (swap === undefined && extenders.length === 0) return undefined;
+  const lazyRead: MirrorsProvider["read"] = async (r, options) => {
+    const { readMirrorsCore } = await import("./mirrors.ts");
+    return readMirrorsCore(r, options);
+  };
+  let provider: MirrorsProvider = { read: lazyRead, advise: adviceForProvider };
+  if (swap !== undefined) {
+    const mod = moduleSyncOf(swap);
+    if (typeof mod.mirrors !== "function") throw new Error(`plugin ${swap.name} provides mirrors but its module exports no mirrors factory`);
+    provider = mod.mirrors({ root, base: provider });
+  }
+  for (const ext of extenders) {
+    const mod = moduleSyncOf(ext);
+    if (typeof mod.mirrors !== "function") throw new Error(`plugin ${ext.name} extends mirrors but its module exports no mirrors factory`);
+    provider = mod.mirrors({ root, base: provider });
+  }
+  return provider;
+}
+
+/** A text with its comments blanked, line for line (C-style // and /* *\/ comments). */
 export function withoutComments(text: string): string {
   let out = "";
   let quote: string | undefined;
@@ -1028,15 +958,7 @@ export function withoutComments(text: string): string {
   return out;
 }
 
-/**
- * Whether a quoted value plays the role its named constant holds. Not an
- * enum member's initializer (the enum is its own name for it), not a CSS
- * custom property (the stylesheet owns var(--…)), not a member of a list
- * (a list holding the value is not the value), not an object literal's key
- * (a table mapping the value to something else). A short single word, like
- * "recordings" or "unknown", is the same fact only where the copy binds it
- * to a constant of its own: anywhere else it is a word two facts share.
- */
+/** Whether a quoted value plays the role its named constant holds (delegates to the file's plugin when provided). */
 export function sameRole(text: string, at: number, length: number, value: string): boolean {
   if (/^var\(--/.test(value)) return false;
   const start = text.lastIndexOf("\n", at - 1) + 1;
@@ -1044,7 +966,6 @@ export function sameRole(text: string, at: number, length: number, value: string
   const before = text.slice(start, at);
   const after = text.slice(at + length, end < 0 ? text.length : end);
   if (/^\s*[A-Za-z_$][\w$]*\s*=\s*$/.test(before) && text.lastIndexOf("enum ", at) >= 0) return false;
-  // Inside a list: more brackets open than closed since the statement began (the last line that starts at the margin), the value followed by a comma or the close.
   let statement = at;
   while (statement > 0) {
     const nl = text.lastIndexOf("\n", statement - 1);
@@ -1057,21 +978,12 @@ export function sameRole(text: string, at: number, length: number, value: string
   const lead = text.slice(statement, at);
   const open = (lead.match(/\[/g) ?? []).length - (lead.match(/\]/g) ?? []).length;
   if (open > 0 && /^\s*[,\]]/.test(after)) return false;
-  // A key of an object literal maps the value to something: a table's row, not the constant.
   if (/^\s*:/.test(after)) return false;
-  // Never in a class string or a JSX attribute: markup's tokens, not facts.
   if (/\bclass(?:Name)?\b|\b(?:clsx|cn|cva|twMerge|classnames|tw)\s*[(`]/.test(lead)) return false;
   if (/<[A-Za-z][\w.]*\s[^<>]*$/.test(lead) && /\s[A-Za-z_:][\w:.-]*\s*=\s*\{?\s*$/.test(before)) return false;
   return true;
 }
 
-/**
- * Whether a value is structured enough to be one fact wherever it is
- * written: a URL, a host, a path, a file name with its extension, a hex
- * colour, or an identifier joined by punctuation (claude-sonnet-4-6,
- * rrweb/console@1). A word, a snake_case key or an UPPER_CASE name is a word
- * two facts can share, and is left to the reading.
- */
 export function structured(value: string): boolean {
   if (/\s/.test(value)) return false;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return true;
@@ -1082,7 +994,6 @@ export function structured(value: string): boolean {
   return /[A-Za-z]/.test(value) && /[-.:@]/.test(value);
 }
 
-/** Of several homes for one written value, the one the project's files import most, else the one named first (by file, then line); the rest named once as copies of it. */
 function oneHome<H extends Home>(loaded: Loaded, homes: readonly H[], bound: ReadonlySet<string> = new Set()): { home: H; also: string } {
   const edges = loaded.index.importsOf ?? {};
   const counted = new Map<string, number>();
@@ -1091,7 +1002,6 @@ function oneHome<H extends Home>(loaded: Loaded, homes: readonly H[], bound: Rea
     if (n === undefined) counted.set(h.file, (n = Object.values(edges).filter((to) => to.includes(h.file)).length));
     return n;
   };
-  // A home whose name the write binds again is the one it moves or defines twice, said at the stop: another home, when there is one, is told now.
   const again = (h: Home): number => Number(bound.has(h.name));
   const [home, ...rest] = [...homes].sort((x, y) => again(x) - again(y) || importers(y) - importers(x) || x.file.localeCompare(y.file) || x.line - y.line);
   const also = rest.length === 0 ? "" : ` (${rest.slice(0, 2).map((h) => `\`${h.name}\` in ${h.file}`).join(" and ")} ${rest.length === 1 ? "is itself a copy" : "are themselves copies"} of it)`;
@@ -1103,17 +1013,11 @@ function oneHome<H extends Home>(loaded: Loaded, homes: readonly H[], bound: Rea
 interface SessionAdvice {
   told: Record<string, string>;
   declined: string[];
-  /** How many writes this session made that copied each family, told or not. */
   writes: Record<string, number>;
-  /** When files a shell command wrote were last looked at. */
   checkedAt?: number;
-  /** Families a write bound again under the home's own name, by the file that bound it: said at the stop if the home still defines the name. */
   second?: Record<string, string>;
-  /** Each file a writing tool wrote, by its time then: the shell re-check leaves a file alone that has not changed since its tool write was looked at. */
   seen?: Record<string, number>;
-  /** Each file where a family was told in this session: so a shell formatter rewriting the same file is never mistaken for a fresh write declining it. */
   toldFiles?: Record<string, string[]>;
-  /** Each declined family's message, by family: what the stop proposes a config entry for. */
   declines?: Record<string, Decline>;
 }
 
@@ -1138,9 +1042,8 @@ function keepSessionAdvice(root: string, session: string, state: SessionAdvice):
 
 /**
  * What a session is told for these writes, and the commit that records it once
- * the line reached the host. A family already told is declined by this second
- * write and said no more; one a `differs on purpose` comment names is declined
- * at once; a declined family is never said again.
+ * the line reached the host. Routes through a project's custom Mirrors provider
+ * when configured (`provides: { mirrors: true }` or `extends: "mirrors"`).
  */
 export function sessionAdvice(
   root: string,
@@ -1151,68 +1054,70 @@ export function sessionAdvice(
 ): { text: string; commit: () => void } {
   const none = { text: "", commit: () => {} };
   const kept = loadAdvice(root);
-  // The overlay alone never speaks: with no kept index, nothing is said.
   if (kept === undefined || session === undefined || writes.length === 0) return none;
   const tuning = tuningAt(root);
-  // A tuning the config cannot hold silences the advice until it is fixed, as it makes no reading: an entry read wrongly would speak where the owner silenced it.
   if (typeof tuning === "string") return none;
-  const loaded = { ...withOverlay(root, session, kept), tuning };
-  const state = readSessionAdvice(root, session);
-  const decline = (a: Advice, file: string, how: Decline["how"]): void => {
-    state.declined.push(a.family);
-    state.declines = { ...state.declines, [a.family]: { cls: a.cls, file, home: a.home, values: a.values, how } };
-  };
-  const say: { advice: Advice; file: string }[] = [];
-  let changed = false;
-  for (const w of writes) {
-    for (const a of adviceFor(loaded, w.file, w.text, w.existing ?? "", w.priorImports)) {
-      // A shell formatter (prettier, eslint --fix) rewriting the exact file where this family was already told is not a fresh copy declining advice.
-      if (options?.recheck === true && state.told[a.family] !== undefined && state.toldFiles?.[a.family]?.includes(w.file) === true) continue;
-      state.writes[a.family] = (state.writes[a.family] ?? 0) + 1;
-      changed = true;
-      if (state.declined.includes(a.family)) continue;
-      // Bound under the home's own name: a move or a second definition, which only the stop can tell apart.
-      if (a.second === true) {
-        state.second = { ...state.second, [a.family]: w.file };
-        continue;
+
+  return forProject(root, () => {
+    const loaded = { ...withOverlay(root, session, kept), tuning };
+    const state = readSessionAdvice(root, session);
+    const decline = (a: Advice, file: string, how: Decline["how"]): void => {
+      state.declined.push(a.family);
+      state.declines = { ...state.declines, [a.family]: { cls: a.cls, file, home: a.home, values: a.values, how } };
+    };
+    const custom = hasCustomMirrorsPlugin(root) ? customAdviceProvider(root) : undefined;
+    const say: { advice: Advice; file: string }[] = [];
+    let changed = false;
+    for (const w of writes) {
+      const items =
+        custom !== undefined
+          ? custom.advise?.({ root, file: w.file, text: w.text, ...(w.existing === undefined ? {} : { existing: w.existing }), ...(w.priorImports === undefined ? {} : { priorImports: w.priorImports }), index: loaded.index, tuning }) ?? []
+          : adviceForCore(loaded, w.file, w.text, w.existing ?? "", w.priorImports);
+      for (const a of items) {
+        if (options?.recheck === true && state.told[a.family] !== undefined && state.toldFiles?.[a.family]?.includes(w.file) === true) continue;
+        state.writes[a.family] = (state.writes[a.family] ?? 0) + 1;
+        changed = true;
+        if (state.declined.includes(a.family)) continue;
+        if (a.second === true) {
+          state.second = { ...state.second, [a.family]: w.file };
+          continue;
+        }
+        if (/differs on purpose from/.test(w.text) && w.text.includes(a.home.file.split("/").pop()!.replace(/\.[^.]+$/, ""))) {
+          decline(a, w.file, "on purpose");
+          continue;
+        }
+        if (state.told[a.family] !== undefined) {
+          decline(a, w.file, "again");
+          continue;
+        }
+        if (!say.some((s) => s.advice.family === a.family)) say.push({ advice: a, file: w.file });
       }
-      if (/differs on purpose from/.test(w.text) && w.text.includes(a.home.file.split("/").pop()!.replace(/\.[^.]+$/, ""))) {
-        decline(a, w.file, "on purpose");
-        continue;
-      }
-      if (state.told[a.family] !== undefined) {
-        decline(a, w.file, "again");
-        continue;
-      }
-      if (!say.some((s) => s.advice.family === a.family)) say.push({ advice: a, file: w.file });
     }
-  }
-  const commit = (): void => {
-    for (const { advice: a, file } of say) {
-      state.told[a.family] = new Date(now()).toISOString();
-      const files = state.toldFiles?.[a.family] ?? [];
-      if (!files.includes(file)) state.toldFiles = { ...state.toldFiles, [a.family]: [...files, file] };
+    const commit = (): void => {
+      for (const { advice: a, file } of say) {
+        state.told[a.family] = new Date(now()).toISOString();
+        const files = state.toldFiles?.[a.family] ?? [];
+        if (!files.includes(file)) state.toldFiles = { ...state.toldFiles, [a.family]: [...files, file] };
+      }
+      if (changed || say.length > 0) keepSessionAdvice(root, session, state);
+    };
+    if (say.length === 0) {
+      if (changed) keepSessionAdvice(root, session, state);
+      return none;
     }
-    if (changed || say.length > 0) keepSessionAdvice(root, session, state);
-  };
-  if (say.length === 0) {
-    if (changed) keepSessionAdvice(root, session, state);
-    return none;
-  }
-  return { text: say.map((s) => s.advice.text).join("\n"), commit };
+    return { text: say.map((s) => s.advice.text).join("\n"), commit };
+  });
 }
 
-/** The Stop's one line: every family this session wrote more than once, from the session's own state alone, never waiting on anything. */
 export function adviceStopText(root: string, session: string | undefined): string {
   if (session === undefined || !existsSync(sessionPath(root, session))) return "";
   const state = readSessionAdvice(root, session);
-  // A name bound again in another file is a second definition only if the home still binds it at the stop; a moved home no longer does.
   const both = Object.entries(state.second ?? {})
     .filter(([family, file]) => {
       const [, home, name] = family.split(":");
       if (home === undefined || name === undefined || state.declined.includes(family)) return false;
       try {
-        return definesName(readFileSync(join(root, home), "utf8"), name) && definesName(readFileSync(join(root, file), "utf8"), name);
+        return definesName(readFileSync(join(root, home), "utf8"), name, home) && definesName(readFileSync(join(root, file), "utf8"), name, file);
       } catch {
         return false;
       }
@@ -1237,23 +1142,25 @@ export function adviceStopText(root: string, session: string | undefined): strin
   return `Restatements: ${parts.join(". ")}. Give each one home, or hold the copies by a test.${tuning === "" ? "" : ` ${tuning}`}`;
 }
 
-/** The files a shell command changed since this session last looked: tracked changes and untracked files, by their time, the project's code alone. */
+/** The files a shell command changed since this session last looked: tracked changes and untracked files, by their time, for any language with `syntax.mirrorsAdvice`. */
 export function changedSince(root: string, session: string, files: readonly string[], now: () => number = Date.now): { file: string; text: string }[] {
-  const state = readSessionAdvice(root, session);
-  // The first look of a session reaches back ten minutes, to the command that just ran, never to files left changed before the session.
-  const since = state.checkedAt ?? now() - 10 * 60_000;
-  const out: { file: string; text: string }[] = [];
-  for (const file of files) {
-    if ((!CODE.test(file) && !isPyCodeFile(file)) || out.length >= 20) continue;
-    try {
-      const stat = statSync(join(root, file));
-      if (stat.mtimeMs <= since || stat.size > 256 * 1024 || state.seen?.[file] === stat.mtimeMs) continue;
-      out.push({ file, text: readFileSync(join(root, file), "utf8") });
-    } catch {
-      continue;
+  tuningAt(root);
+  return forProject(root, () => {
+    const state = readSessionAdvice(root, session);
+    const since = state.checkedAt ?? now() - 10 * 60_000;
+    const out: { file: string; text: string }[] = [];
+    for (const file of files) {
+      if (adviceSyntaxForFile(file) === undefined || out.length >= 20) continue;
+      try {
+        const stat = statSync(join(root, file));
+        if (stat.mtimeMs <= since || stat.size > 256 * 1024 || state.seen?.[file] === stat.mtimeMs) continue;
+        out.push({ file, text: readFileSync(join(root, file), "utf8") });
+      } catch {
+        continue;
+      }
     }
-  }
-  state.checkedAt = now();
-  keepSessionAdvice(root, session, state);
-  return out;
+    state.checkedAt = now();
+    keepSessionAdvice(root, session, state);
+    return out;
+  });
 }

@@ -9,13 +9,14 @@ in the package as `dist/plugins/api.d.ts`. This page is the author's guide.
 Plugins ship two ways:
 
 - **Bundled** inside `@posthog/coherence`, under `plugins/<name>`.
-  TypeScript, Python, Rust, and the generic language-server adapter that reads
-  the languages a config declares (`declared`) are bundled plugins that every
-  project runs without naming them (`plugins/defaults.json` lists them, with
-  the default language). Coherence's core names no language: everything it
-  knows of one is asked of the plugin that provides it. Others ship bundled
-  but run only for a project that names them, `"<name>": "bundled"`: Go,
-  Convex and Quint (below).
+  TypeScript, Python, Rust, the generic language-server adapter that reads
+  the languages a config declares (`declared`), and the Mirrors reading and
+  advice engine (`mirrors`) are bundled plugins that every project runs
+  without naming them (`plugins/defaults.json` lists them, with the default
+  language). Coherence's core names no language: everything it knows of one
+  is asked of the plugin that provides it. Others ship bundled but run only
+  for a project that names them, `"<name>": "bundled"`: Go, Convex and Quint
+  (below).
 - **By path**: a folder in the project (or anywhere the project names). This is
   how a project enhances a bundled plugin: copy it out, change it, and point
   the config at the copy.
@@ -135,7 +136,7 @@ copy names it the second way, and so should a plugin you write.
 {
   "name": "sample",
   "version": "0.1.0",
-  "pluginApi": 4,
+  "pluginApi": 5,
   "provides": { "language": "swift" },
   "extensions": [".swift"],
   "testFolders": ["Tests"],
@@ -154,11 +155,11 @@ copy names it the second way, and so should a plugin you write.
 |---|---|
 | `name`, `version` | Who the plugin is. Every run entry its adapter or verifier answers names both. |
 | `title`, `description` | What a person reads the plugin as (`"TypeScript and JavaScript"`), and one line on what it adds, read after the title (`"through typescript-language-server"`). Optional, each one line when present. The README's and `plugins/README.md`'s lists of bundled plugins are generated from them (`npm run readme`), so every bundled plugin carries both. |
-| `pluginApi` | The interface version it was written for. This release runs `4` and reads plugins written for `1` to `4`: a plugin written for an older one loads, and the session start names it with what changed since. Any other version is refused, naming both. Version 4 removed the hand-written reader slots (`source`, `declares`, `topLevel` and `kept` under `syntax`): a language's declarations, imports and exports are read through `treeSitter` alone, a manifest that fills one is refused naming each, whatever version it is written for, and the `interfaces` table states `serverBounds` alone (below, the syntax slots). Version 3 brought the parser path (`treeSitter`), imports that resolve to a module of several files, the adapter's `topLevelSymbols`, and `check.json`'s `reference` map; `plugin check` holds a plugin to the reference reading and server agrees duties from 3, and tells a plugin written for 2 they are not held. |
-| `provides` | `language`: the language its adapter answers for (or `declaredLanguages: true`, the bundled declared plugin's, for the languages a config declares). A built-in name takes the built-in's place (see the swap rule). A new name needs `extensions` (or `files`), and the config's `language` must name it; the language is then read as a bundled one is, for that project: its files, test files and folders, its entrance rules, its CI steps, its parser and every syntax slot it fills. |
-| `extends` | The language whose adapter it is handed to wrap, as `base` (Convex extends `typescript`). A plugin for a language of its own extends nothing. |
+| `pluginApi` | The interface version it was written for. This release runs `5` and reads plugins written for `1` to `5`: a plugin written for an older one loads, and the session start names it with what changed since. Any other version is refused, naming both. Version 5 added Mirrors language slots (`mirrors` and `mirrorsAdvice` under `syntax`) and swappable/wrappable Mirrors providers (`provides: { mirrors: true }` and `extends: "mirrors"`, with `coherence plugin eject mirrors`). Version 4 removed the hand-written reader slots (`source`, `declares`, `topLevel` and `kept` under `syntax`): a language's declarations, imports and exports are read through `treeSitter` alone, a manifest that fills one is refused naming each, whatever version it is written for, and the `interfaces` table states `serverBounds` alone (below, the syntax slots). Version 3 brought the parser path (`treeSitter`), imports that resolve to a module of several files, the adapter's `topLevelSymbols`, and `check.json`'s `reference` map; `plugin check` holds a plugin to the reference reading and server agrees duties from 3, and tells a plugin written for 2 they are not held. |
+| `provides` | `language`: the language its adapter answers for, `declaredLanguages: true` (the bundled declared plugin, for languages a config declares), or `mirrors: true` (a replacement Mirrors reading and advice engine). A built-in name takes the built-in's place (see the swap rule). A new language needs `extensions` (or `files`), and the config's `language` must name it; the language is then read as a bundled one is, for that project: its files, test files and folders, its entrance rules, its CI steps, its parser and every syntax slot it fills. |
+| `extends` | The language whose adapter it is handed to wrap, as `base` (Convex extends `typescript`), or `"mirrors"` to wrap the Mirrors reading and advice engine. A plugin for a language of its own extends nothing. |
 | `extensions` | The files a new language is written in. An extension a built-in, a declared language, or another plugin owns is refused. |
-| `module` | The module, relative to the manifest. Required for an adapter, and for a verifier with no `command`. |
+| `module` | The module, relative to the manifest. Required for an adapter, a Mirrors provider/extender, and a verifier with no `command`. |
 | `ladder` | The rungs the adapter grades on: `top`, `because`, `rungs`, and optionally `whenVacuous`, the rung a chokepoint stands on when the refutation could not see its staged uses (absent, the earned rung stands with the verdict not run). Absent, the wrapped adapter's; with none, reference-choked alone, enforced by Coherence's check. |
 | `verifiers` | The via forms it proves (below). A `command` must name `{name}`; a command that is never told what to prove is refused. An optional `match` is a regular expression its output must match for an exit 0 to pass. |
 | `lexicon` | Its lexicon layer, relative to the manifest. |
@@ -194,6 +195,7 @@ import type { PluginModule } from "@posthog/coherence/plugin";
 const plugin: PluginModule = {
   adapter: ({ root, language, base, bounds }) => /* a LanguageAdapter */,
   verify: async ({ root, form, name, timeoutMs }) => ({ verdict: "pass", reason: "..." }),
+  mirrors: ({ root, base }) => /* a MirrorsProvider ({ read, advise? }) */,
 };
 export default plugin;
 ```
@@ -268,6 +270,8 @@ for that slot:
 | `notice` | the session start | `(root) => string` |
 | `lists` | declared mirrors, for a list in the language's files; a file of a language whose plugin fills none is read as TypeScript | `(text, name) => Literal \| undefined` |
 | `boundaries` | `scaffold import` and adoption | `BoundarySource`: a tool's declaration file read into modules, as tach's |
+| `mirrors` | the off-loop mirror reading (`query mirrors` and background refresh): extracts candidate sets, constants, imports, shapes, chains, parsers, side-effect motifs and derivation universes from a source file | `MirrorExtractor` |
+| `mirrorsAdvice` | hook-fast write-time advice and git-mined migration scanning (pure JavaScript, zero compiler or tree-sitter imports) | `MirrorAdviceSyntax` |
 
 An `EntranceSyntax`'s `manifestCandidates(read, exists, files)` is handed the
 project's files inside the bounds as its third argument, so a language whose
@@ -811,6 +815,18 @@ a form with no proof fails as nothing to check, and a proof expected to pass or
 fail that could not run leaves its duty not run with why, never pass. The
 report says `NOT RUN` when no duty failed but one did not pass.
 
+### Extending or replacing Mirrors
+
+Mirrors is pluggable at two levels, both through `@posthog/coherence/plugin`:
+
+- **Add a language to Mirrors.** Supply `syntax.mirrors` (`MirrorExtractor`, off-loop: may use a compiler or parser) and `syntax.mirrorsAdvice` (`MirrorAdviceSyntax`, hook-fast pure JavaScript with zero compiler or tree-sitter imports) on a language plugin. Coherence's bundled `typescript`, `python`, `rust` and `go` plugins each fill both slots; any custom language plugin that fills them automatically joins `query mirrors`, git-mined migrations, side-effect motifs, Scope's Mirrors tab, and write-time `PreToolUse` advice.
+- **Wrap or replace the Mirrors engine.** Write a plugin with `"extends": "mirrors"` (wraps `context.base` in config order) or `"provides": { "mirrors": true }` (replaces the bundled Mirrors provider; two plugins that both provide Mirrors are refused), exporting `mirrors({ root, base }) => ({ read, advise? })` from its `module`. Coherence keeps `.coherence/mirrors/` caching, `PreToolUse`/`PostToolUse` hooks, once-per-session deduping, declines, tuning proposals, `orient`, `query mirrors --base`, CI and Scope intact around your provider. To start from a copy of the bundled engine, run:
+
+```sh
+coherence plugin eject mirrors
+coherence plugin check ./coherence-plugins/mirrors
+```
+
 ### A lexicon layer
 
 The lexicon is a stack: Coherence's layer, then each plugin's in the config's
@@ -949,9 +965,8 @@ What the interface does not carry yet:
 - **Language knowledge still in the core.** The vocabulary's code scan reads
   many languages' declarations (`src/lifecycle/lexicon-coverage.ts`,
   `src/lifecycle/check.ts`); entrance detection's package-script rule names
-  the runners it follows, and its pyproject console scripts; the mirror
-  readers parse with the TypeScript compiler and resolve its specifiers; a
-  module's own files (a Python package's `__init__`, a Rust module's folder)
+  the runners it follows, and its pyproject console scripts; declared mirrors
+  resolve TypeScript specifiers in `src/lifecycle/mirrors.ts`; a module's own files (a Python package's `__init__`, a Rust module's folder)
   are read in `src/enforcement/check.ts`; run routes pytest; the observation
   reads Python tracebacks. The structural test names each as an exception
   with its reason, and each is a table a language plugin should own.

@@ -19,7 +19,7 @@ import { spawn } from "../../lifecycle/work-meter.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement } from "./model.ts";
-import { alarmsOf, alarmText, PARSED_LANGUAGES, restatementCounts, surfaced, unreadText, type RestatementCounts } from "./policy.ts";
+import { alarmsOf, alarmText, parsedLanguagesText, restatementCounts, surfaced, unreadText, type RestatementCounts } from "./policy.ts";
 
 /** Where the kept reading and the refresh mark live: transient, never committed. */
 export const MIRRORS_DIR = join(".coherence", "mirrors");
@@ -316,7 +316,7 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
   if (recorded === undefined) return "";
   const lines: string[] = [];
   const asOf = `the mirror reading at ${recorded.commit.slice(0, 7)}, ${recorded.at.slice(0, 16).replace("T", " ")} UTC`;
-  if (codeUnread(recorded)) lines.push(cut(`Hand lists (${asOf}; advisory): not read for ${unreadText(recorded.unread)}; the reading parses ${PARSED_LANGUAGES}.`));
+  if (codeUnread(recorded)) lines.push(cut(`Hand lists (${asOf}; advisory): not read for ${unreadText(recorded.unread)}; the reading parses ${parsedLanguagesText()}.`));
   const top = recorded.surfaced[0]?.findings[0];
   if (top !== undefined) {
     const n = recorded.surfaced.length;

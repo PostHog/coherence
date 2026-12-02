@@ -1,0 +1,11 @@
+{
+  "name": "mirrors",
+  "version": "1.16.1",
+  "pluginApi": 5,
+  "title": "Mirrors",
+  "description": "hand-list, restatement, migration, and motif reading with write-time advice",
+  "provides": {
+    "mirrors": true
+  },
+  "module": "index.ts"
+}

@@ -9,26 +9,20 @@
  * that migrated keeps boundary migrations (e.g. plugins -> plugins/api) from
  * misfiring outside their cohort.
  *
- * Rules verified across Coherence, Mnemion, PostHog (TS + Python), posthog-js
- * and posthog.com:
- *   - Multi-line TS/JS and parenthesized Python import parsing (import-scan.ts).
- *   - Same-symbol replacements (`modA::X ==> modB::X`, with `default` requiring
- *     matching module basename): >= 3 files (or >= 2 when wrapping a built-in
- *     or external package with an internal module), >= 85% directional.
- *   - Non-same-symbol swaps (`A ==> B`, surgical file diffs of <= 2 unmatched
- *     removals and <= 2 unmatched additions): >= 4 files, >= 2 commits, >= 85%
- *     directional, and netDelta(A) < 0 (total removals exceed additions).
+ * Language-agnostic: any active language plugin supplying `syntax.mirrorsAdvice`
+ * contributes its file extensions, import scanner, canonical file path, and
+ * suggestion formatter automatically.
  */
 
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "../../lifecycle/work-meter.ts";
-import { canonicalPyFile, canonicalTsFile, extractImports, formatMigrationImport, isPyCodeFile, isSameLogicalSymbol, isTsCodeFile, isTsIndexFile, lcaFolder, splitImport } from "./import-scan.ts";
+import { adviceSyntaxForFile, canonicalFile, extractImports, formatMigrationImport, isIndexFile, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
 import type { MigrationArrow } from "./model.ts";
 
 export { formatMigrationImport };
 
-/** Default first-parent history horizon: streamed and bounded so monorepos stay fast while reaching weeks of TS and Python migrations. */
+/** Default first-parent history horizon: streamed and bounded so monorepos stay fast while reaching weeks of migrations. */
 export const DEFAULT_MIGRATION_COMMITS = 2500;
 export const DEFAULT_MIGRATION_LINES = 1_500_000;
 
@@ -39,15 +33,20 @@ const GENERAL_MIN_FILES = 4;
 const GENERAL_MIN_COMMITS = 2;
 const SURGICAL_MAX_UNMATCHED = 1;
 
-const TEST_OR_SKIP_PATH = /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures?|migrations?|generated|dist|node_modules)\/|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|conftest\.py)$|\.(?:test|spec|stories|e2e|e2e-spec)\.[cm]?[jt]sx?$|(?:-fixture\.ts|\.d\.ts)$/i;
+const SKIP_PATH = /(?:^|\/)(?:tests?|__tests__|__mocks__|fixtures?|migrations?|generated|dist|node_modules)\/|\.(?:test|spec|stories|e2e|e2e-spec)\.[^/.]+$|(?:-fixture\.[^/.]+)$/i;
 
 export function isMigrationProdFile(file: string): boolean {
-  return (isTsCodeFile(file) || isPyCodeFile(file)) && !TEST_OR_SKIP_PATH.test(file);
+  const found = adviceSyntaxForFile(file);
+  if (found === undefined) return false;
+  if (SKIP_PATH.test(file)) return false;
+  const base = posix.basename(file);
+  if (found.syntax.isTestBaseName?.(base) === true) return false;
+  return true;
 }
 
 export interface FileImportDiff {
   file: string;
-  language: "ts" | "py";
+  language: string;
   isNew: boolean;
   removed: Set<string>;
   added: Set<string>;
@@ -89,6 +88,10 @@ function normDir(dir: string): string {
   return n === "." ? "" : n;
 }
 
+function stripExtAndIndex(path: string): string {
+  return path.replace(/\.[^/.]+$/, "").replace(/\/index$/, "");
+}
+
 /** Parse `compilerOptions.baseUrl` and `compilerOptions.paths` from tracked `tsconfig*.json` files at the revision. */
 export function tsAliasesOf(tsconfigs: ReadonlyMap<string, string>): TsAliasMap {
   if (tsconfigs.size === 0) return EMPTY_ALIASES;
@@ -116,7 +119,7 @@ export function tsAliasesOf(tsconfigs: ReadonlyMap<string, string>): TsAliasMap 
         const targets = rawTargets.filter((t): t is string => typeof t === "string" && t.trim() !== "");
         if (targets.length === 0) continue;
         if (pattern.endsWith("/*")) {
-          const prefix = pattern.slice(0, -1); // keep trailing "/"
+          const prefix = pattern.slice(0, -1);
           let set = prefixMap.get(prefix);
           if (set === undefined) {
             set = new Set();
@@ -137,7 +140,10 @@ export function tsAliasesOf(tsconfigs: ReadonlyMap<string, string>): TsAliasMap 
             set = new Set();
             exact.set(pattern, set);
           }
-          for (const t of targets) set.add(canonicalTsFile(normDir(posix.join(baseDir, t))));
+          for (const t of targets) {
+            const norm = normDir(posix.join(baseDir, t));
+            set.add(canonicalFile(norm) ?? stripExtAndIndex(norm));
+          }
         }
       }
     }
@@ -154,32 +160,56 @@ export function tsAliasesOf(tsconfigs: ReadonlyMap<string, string>): TsAliasMap 
 }
 
 export interface MineOptions {
-  /** Canonical tracked project modules at the reading's revision (TS canonical paths without ext, and Python dotted module names). */
+  /** Canonical tracked project modules per migration language tag (generalized across all language plugins). */
+  trackedByLang?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Real tracked file path per canonical module per migration language tag. */
+  trackedFilesByLang?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** Top-level internal root prefixes per migration language tag. */
+  internalRootsByLang?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Legacy / convenience fields kept for callers and unit tests. */
   trackedTs?: ReadonlySet<string>;
-  /** Real tracked file path per canonical TS module (e.g. "src/foo" -> "src/foo/index.ts", "src/Bar" -> "src/Bar.tsx"). */
   trackedTsFiles?: ReadonlyMap<string, string>;
   trackedPy?: ReadonlySet<string>;
-  /** Top-level internal folder prefixes for TS (e.g. "src", "plugins", "frontend") or Python package roots (e.g. "posthog", "products"). */
   internalTsRoots?: ReadonlySet<string>;
   internalPyRoots?: ReadonlySet<string>;
   /** Path aliases and baseUrls from tracked tsconfig files, for resolving `~/...`, `scenes/...`, `lib/...` liveness. */
   tsAliases?: TsAliasMap;
-  /** First path segments of tracked TS files under configured `baseUrl` roots (e.g. `scenes`, `lib`). */
+  /** First path segments of tracked files under configured `baseUrl` roots (e.g. `scenes`, `lib`). */
   baseUrlRoots?: ReadonlySet<string>;
 }
 
-interface ResolvedTsSpec {
-  /** True when `mod` matched an explicit tsconfig alias prefix/exact rule or a baseUrl folder root. */
+interface ResolvedSpec {
   internal: boolean;
-  /** Canonical tracked module path if found in `trackedTs`. */
   canonical?: string;
-  /** Real tracked file path if found in `trackedTsFiles`. */
   targetFile?: string;
 }
 
-function resolveTsSpec(mod: string, options: MineOptions): ResolvedTsSpec {
-  const tracked = options.trackedTs;
-  const files = options.trackedTsFiles;
+function trackedFor(language: string, options: MineOptions): ReadonlySet<string> | undefined {
+  const generic = options.trackedByLang?.get(language);
+  if (generic !== undefined) return generic;
+  if (language === "ts") return options.trackedTs;
+  if (language === "py") return options.trackedPy;
+  return undefined;
+}
+
+function trackedFilesFor(language: string, options: MineOptions): ReadonlyMap<string, string> | undefined {
+  const generic = options.trackedFilesByLang?.get(language);
+  if (generic !== undefined) return generic;
+  if (language === "ts") return options.trackedTsFiles;
+  return undefined;
+}
+
+function internalRootsFor(language: string, options: MineOptions): ReadonlySet<string> | undefined {
+  const generic = options.internalRootsByLang?.get(language);
+  if (generic !== undefined) return generic;
+  if (language === "ts") return options.internalTsRoots;
+  if (language === "py") return options.internalPyRoots;
+  return undefined;
+}
+
+function resolveTsSpec(mod: string, options: MineOptions): ResolvedSpec {
+  const tracked = trackedFor("ts", options);
+  const files = trackedFilesFor("ts", options);
   if (tracked?.has(mod) === true) {
     const tf = files?.get(mod);
     return { internal: true, canonical: mod, ...(tf === undefined ? {} : { targetFile: tf }) };
@@ -200,7 +230,8 @@ function resolveTsSpec(mod: string, options: MineOptions): ResolvedTsSpec {
       if (!mod.startsWith(rule.prefix)) continue;
       const tail = mod.slice(rule.prefix.length);
       for (const dir of rule.targetDirs) {
-        const cand = canonicalTsFile(normDir(`${dir}${tail}`));
+        const joined = normDir(`${dir}${tail}`);
+        const cand = canonicalFile(joined) ?? stripExtAndIndex(joined);
         if (tracked?.has(cand) === true) {
           const tf = files?.get(cand);
           return { internal: true, canonical: cand, ...(tf === undefined ? {} : { targetFile: tf }) };
@@ -210,7 +241,8 @@ function resolveTsSpec(mod: string, options: MineOptions): ResolvedTsSpec {
     }
     if (!mod.startsWith("node:") && !mod.startsWith("@") && mod.includes("/")) {
       for (const base of aliases.baseUrls) {
-        const cand = canonicalTsFile(normDir(base === "" ? mod : `${base}/${mod}`));
+        const joined = normDir(base === "" ? mod : `${base}/${mod}`);
+        const cand = canonicalFile(joined) ?? stripExtAndIndex(joined);
         if (tracked?.has(cand) === true) {
           const tf = files?.get(cand);
           return { internal: true, canonical: cand, ...(tf === undefined ? {} : { targetFile: tf }) };
@@ -220,7 +252,7 @@ function resolveTsSpec(mod: string, options: MineOptions): ResolvedTsSpec {
   }
   const first = mod.split("/")[0] ?? "";
   if (first !== "" && !mod.startsWith("node:") && !mod.startsWith("@") && mod.includes("/")) {
-    if ((options.internalTsRoots?.has(first) ?? false) || (options.baseUrlRoots?.has(first) ?? false)) {
+    if ((internalRootsFor("ts", options)?.has(first) ?? false) || (options.baseUrlRoots?.has(first) ?? false)) {
       return { internal: true };
     }
   }
@@ -230,32 +262,37 @@ function resolveTsSpec(mod: string, options: MineOptions): ResolvedTsSpec {
 interface ReplacementBucket {
   from: string;
   to: string;
-  language: "ts" | "py";
+  language: string;
   sameSymbol: boolean;
   files: Set<string>;
   commits: string[];
   commitSet: Set<string>;
 }
 
-function isInternalSpec(mod: string, language: "ts" | "py", options: MineOptions): boolean {
-  if (language === "ts") return resolveTsSpec(mod, options).internal;
-  if (options.trackedPy?.has(mod) === true) return true;
-  const first = mod.split(".")[0] ?? "";
-  return first !== "" && (options.internalPyRoots?.has(first) ?? false);
+function firstSegment(mod: string): string {
+  return mod.split(/[./:]|::/)[0] ?? "";
 }
 
-function isLiveSpec(mod: string, language: "ts" | "py", options: MineOptions): boolean {
+function isInternalSpec(mod: string, language: string, options: MineOptions): boolean {
+  if (language === "ts") return resolveTsSpec(mod, options).internal;
+  const tracked = trackedFor(language, options);
+  if (tracked?.has(mod) === true) return true;
+  const first = firstSegment(mod);
+  return first !== "" && (internalRootsFor(language, options)?.has(first) ?? false);
+}
+
+function isLiveSpec(mod: string, language: string, options: MineOptions): boolean {
   if (language === "ts") {
-    if (options.trackedTs === undefined) return true;
+    if (trackedFor("ts", options) === undefined) return true;
     const res = resolveTsSpec(mod, options);
     if (res.canonical !== undefined) return true;
-    // External / built-in module is always live; an internal path or configured alias absent from trackedTs was deleted or moved.
     return !res.internal;
   }
-  if (options.trackedPy === undefined) return true;
-  if (options.trackedPy.has(mod)) return true;
-  const first = mod.split(".")[0] ?? "";
-  return !(options.internalPyRoots?.has(first) ?? false);
+  const tracked = trackedFor(language, options);
+  if (tracked === undefined) return true;
+  if (tracked.has(mod)) return true;
+  const first = firstSegment(mod);
+  return !(internalRootsFor(language, options)?.has(first) ?? false);
 }
 
 /**
@@ -272,7 +309,7 @@ export function mineMigrations(commits: readonly CommitImportDiff[], options: Mi
     map.set(key, (map.get(key) ?? 0) + 1);
   };
 
-  const record = (from: string, to: string, language: "ts" | "py", file: string, sha: string, sameSymbol: boolean): void => {
+  const record = (from: string, to: string, language: string, file: string, sha: string, sameSymbol: boolean): void => {
     if (from === to) return;
     const key = `${language}\u0000${from}\u0000${to}`;
     let b = buckets.get(key);
@@ -333,14 +370,13 @@ export function mineMigrations(commits: readonly CommitImportDiff[], options: Mi
       if (b.files.size < minFiles) continue;
     } else {
       if (b.files.size < GENERAL_MIN_FILES || b.commits.length < GENERAL_MIN_COMMITS) continue;
-      // Non-same-symbol swaps require the old source to be shrinking net across the history window.
       if (netDelta >= 0) continue;
     }
 
     const liveTarget = isLiveSpec(toMod, b.language, options);
     if (!liveTarget) continue;
     const liveSource = isLiveSpec(fromMod, b.language, options);
-    const targetFile = b.language === "ts" ? resolveTsSpec(toMod, options).targetFile : undefined;
+    const targetFile = b.language === "ts" ? resolveTsSpec(toMod, options).targetFile : trackedFilesFor(b.language, options)?.get(toMod);
 
     out.push({
       from: b.from,
@@ -380,7 +416,9 @@ export function parseGitMigrationLog(logText: string, isIgnored: (file: string) 
   const flush = (): void => {
     if (current === undefined || file === undefined) return;
     if (!isMigrationProdFile(file) || isIgnored(file)) return;
-    const language: "ts" | "py" = isPyCodeFile(file) ? "py" : "ts";
+    const found = adviceSyntaxForFile(file);
+    if (found === undefined) return;
+    const language = found.syntax.migrationLanguage;
     const remAll = extractImports(file, minus.join("\n"));
     const addAll = extractImports(file, plus.join("\n"));
     const removed = new Set([...remAll].filter((x) => !addAll.has(x)));
@@ -416,27 +454,49 @@ export function parseGitMigrationLog(logText: string, isIgnored: (file: string) 
   return commits;
 }
 
-/** Build canonical TS and Python tracked-file sets + resolved TS paths + top-level internal roots + tsconfig alias roots from tracked paths at `rev`. */
+/** Build canonical tracked-module sets, resolved file maps, top-level internal roots, and tsconfig alias roots from tracked paths at `rev`. */
 export function trackedModulesOf(paths: readonly string[], tsAliases?: TsAliasMap): MineOptions {
-  const trackedTs = new Set<string>();
-  const trackedTsFiles = new Map<string, string>();
-  const trackedPy = new Set<string>();
-  const internalTsRoots = new Set<string>();
-  const internalPyRoots = new Set<string>();
+  const trackedByLang = new Map<string, Set<string>>();
+  const trackedFilesByLang = new Map<string, Map<string, string>>();
+  const internalRootsByLang = new Map<string, Set<string>>();
   const baseUrlRoots = new Set<string>();
   const bases = tsAliases?.baseUrls ?? [];
 
   for (const p of paths) {
-    if (isTsCodeFile(p)) {
-      const canon = canonicalTsFile(p);
-      trackedTs.add(canon);
-      // Prefer a direct file over an index file when both share a canonical stem, otherwise keep the first seen.
-      const prev = trackedTsFiles.get(canon);
-      if (prev === undefined || (isTsIndexFile(prev) && !isTsIndexFile(p))) {
-        trackedTsFiles.set(canon, p);
+    const found = adviceSyntaxForFile(p);
+    if (found === undefined) continue;
+    const tag = found.syntax.migrationLanguage;
+    const canon = found.syntax.canonicalFile(p);
+    if (canon === "") continue;
+
+    let tracked = trackedByLang.get(tag);
+    if (tracked === undefined) {
+      tracked = new Set();
+      trackedByLang.set(tag, tracked);
+    }
+    tracked.add(canon);
+
+    let files = trackedFilesByLang.get(tag);
+    if (files === undefined) {
+      files = new Map();
+      trackedFilesByLang.set(tag, files);
+    }
+    const prev = files.get(canon);
+    if (prev === undefined || (isIndexFile(prev) && !isIndexFile(p))) {
+      files.set(canon, p);
+    }
+
+    const first = firstSegment(canon);
+    if (first !== "") {
+      let roots = internalRootsByLang.get(tag);
+      if (roots === undefined) {
+        roots = new Set();
+        internalRootsByLang.set(tag, roots);
       }
-      const first = canon.split("/")[0];
-      if (first !== undefined && first !== "") internalTsRoots.add(first);
+      roots.add(first);
+    }
+
+    if (tag === "ts") {
       for (const base of bases) {
         const prefix = base === "" ? "" : `${base}/`;
         if (prefix === "" || canon.startsWith(prefix)) {
@@ -445,27 +505,22 @@ export function trackedModulesOf(paths: readonly string[], tsAliases?: TsAliasMa
           if (seg !== undefined && seg !== "" && under.includes("/")) baseUrlRoots.add(seg);
         }
       }
-    } else if (isPyCodeFile(p)) {
-      const dotted = canonicalPyFile(p);
-      if (dotted !== "") {
-        trackedPy.add(dotted);
-        const first = dotted.split(".")[0];
-        if (first !== undefined && first !== "") internalPyRoots.add(first);
-      }
     }
   }
+
   return {
-    trackedTs,
-    trackedTsFiles,
-    trackedPy,
-    internalTsRoots,
-    internalPyRoots,
+    trackedByLang,
+    trackedFilesByLang,
+    internalRootsByLang,
+    trackedTs: trackedByLang.get("ts") ?? new Set(),
+    trackedTsFiles: trackedFilesByLang.get("ts") ?? new Map(),
+    trackedPy: trackedByLang.get("py") ?? new Set(),
+    internalTsRoots: internalRootsByLang.get("ts") ?? new Set(),
+    internalPyRoots: internalRootsByLang.get("py") ?? new Set(),
     ...(tsAliases === undefined ? {} : { tsAliases }),
     ...(baseUrlRoots.size === 0 ? {} : { baseUrlRoots }),
   };
 }
-
-const CODE_PATHSPECS = ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py"];
 
 export interface MigrationRead {
   arrows: MigrationArrow[];
@@ -484,15 +539,17 @@ export async function readMigrations(
   trackedPaths: readonly string[],
   options: { maxCommits?: number; maxLines?: number; isIgnored?: (file: string) => boolean; subpath?: string; tsconfigs?: ReadonlyMap<string, string> } = {}
 ): Promise<MigrationRead> {
+  const pathspecs = migrationPathspecs();
+  if (pathspecs.length === 0) return { arrows: [] };
   const maxCommits = options.maxCommits ?? DEFAULT_MIGRATION_COMMITS;
   const maxLines = options.maxLines ?? DEFAULT_MIGRATION_LINES;
   const isIgnored = options.isIgnored ?? (() => false);
   const args = ["log", "-m", "--first-parent", "-p", "-n", String(maxCommits + 1), "--unified=0", "--no-renames", "--no-color", "--format=COHERENCE_COMMIT %H", rev, "--"];
   if (options.subpath !== undefined && options.subpath !== "" && options.subpath !== ".") {
     const clean = options.subpath.replace(/\/+$/, "");
-    for (const pat of CODE_PATHSPECS) args.push(`:(glob)${clean}/**/${pat}`);
+    for (const pat of pathspecs) args.push(`:(glob)${clean}/**/${pat}`);
   } else {
-    args.push(...CODE_PATHSPECS);
+    args.push(...pathspecs);
   }
 
   let child: ReturnType<typeof spawn>;
@@ -519,7 +576,9 @@ export async function readMigrations(
 
   const flush = (): void => {
     if (current === undefined || file === undefined || !keepFile) return;
-    const language: "ts" | "py" = isPyCodeFile(file) ? "py" : "ts";
+    const found = adviceSyntaxForFile(file);
+    if (found === undefined) return;
+    const language = found.syntax.migrationLanguage;
     const remAll = extractImports(file, minus.join("\n"));
     const addAll = extractImports(file, plus.join("\n"));
     const removed = new Set([...remAll].filter((x) => !addAll.has(x)));
@@ -537,7 +596,6 @@ export async function readMigrations(
         isNew = false;
         minus = [];
         plus = [];
-        // Check bounds at a commit's start so no commit is kept half read.
         if (commits.length >= maxCommits) break;
         if (diffLines >= maxLines) {
           lineTruncated = true;
@@ -562,7 +620,6 @@ export async function readMigrations(
         if ((line.startsWith("-") && !line.startsWith("---")) || (line.startsWith("+") && !line.startsWith("+++"))) {
           diffLines++;
           commitLines++;
-          // If a single giant commit alone exceeds maxLines, discard it mid-stream so memory stays bounded.
           if (commitLines > maxLines) {
             commits.pop();
             current = undefined;
@@ -587,7 +644,6 @@ export async function readMigrations(
   if (spawnFailed && commits.length === 0) {
     return { arrows: [], note: `git log unavailable at ${rev}; migration arrows skipped` };
   }
-  // Streamed newest-first so early termination keeps the latest history; mineMigrations expects oldest-first.
   commits.reverse();
   const aliases = options.tsconfigs === undefined ? undefined : tsAliasesOf(options.tsconfigs);
   const arrows = mineMigrations(commits, trackedModulesOf(trackedPaths, aliases));
