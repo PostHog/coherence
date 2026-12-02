@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { readEnforcementConfig } from "../../enforcement/config.ts";
 import { runHook } from "../../lifecycle/hook.ts";
 import { checkPlugin } from "../../plugins/check.ts";
@@ -64,6 +64,7 @@ async function preToolUse(root: string, session: string, file: string, content: 
   return { exit: res.exit, context: parsed.hookSpecificOutput?.additionalContext ?? "", stdout: res.stdout };
 }
 
+describe("mirrors is pluggable by language and provider: custom extractors, cross-language guards, rules digest, hook-fast plugin check, and swappable providers", () => {
 test("bundled defaults parse TypeScript alone for Mirrors, leave Python/Rust unread, keep advice.json free of reaches, and guard Python migration paths", async () => {
   const root = gitRepo({
     "coherence.config.json": JSON.stringify({ language: ["typescript", "python", "rust"] }) + "\n",
@@ -339,4 +340,5 @@ test("extends: 'mirrors' wraps base.read and base.advise, eject mirrors copies a
     "plugins/m2/index.ts": "export default {};\n",
   });
   assert.throws(() => readEnforcementConfig(conflictRoot), /plugins m1 and m2 both provide mirrors; keep one/);
+});
 });
