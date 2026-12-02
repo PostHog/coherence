@@ -241,6 +241,24 @@ test("plugin check enforces hook-fast imports on syntax.mirrorsAdvice and mirror
       "};",
       "",
     ].join("\n"),
+    "plugins/bad-effect/plugin.json": JSON.stringify({
+      name: "bad-effect",
+      version: "0.1.0",
+      pluginApi: 5,
+      provides: { language: "badeff" },
+      extensions: [".be"],
+      module: "./index.ts",
+      syntax: { mirrors: "mirrors.ts#BAD_MIRRORS" },
+    }),
+    "plugins/bad-effect/index.ts": "export default {};\n",
+    "plugins/bad-effect/mirrors.ts": [
+      "export const BAD_MIRRORS = {",
+      '  extract: ({ file }) => ({ sets: [], values: [], imports: [], effects: [{ file, line: 1, name: "wrongField", exported: true, primitives: ["a", "b"] }] }),',
+      "};",
+      "",
+    ].join("\n"),
+    "coherence.config.json": JSON.stringify({ language: "badeff", plugins: { "bad-effect": "./plugins/bad-effect" } }) + "\n",
+    "src/a.be": "fn one()\n",
   });
 
   const heavyLang = await checkPlugin(root, "./plugins/heavy");
@@ -252,6 +270,13 @@ test("plugin check enforces hook-fast imports on syntax.mirrorsAdvice and mirror
   const provDuty = heavyProv.duties.find((d) => d.name === "mirrors");
   assert.ok(provDuty !== undefined && provDuty.verdict === "fail", JSON.stringify(heavyProv.duties));
   assert.match(provDuty.reason, /statically imports heavy parser "typescript"/);
+
+  // Malformed FileMirrorFacts (e.g. `name` instead of `fn` in `effects`) fails both `plugin check` and `readMirrors` with an actionable hint.
+  const badEffCheck = await checkPlugin(root, "./plugins/bad-effect");
+  const badEffDuty = badEffCheck.duties.find((d) => d.name === "mirrors slots");
+  assert.ok(badEffDuty !== undefined && badEffDuty.verdict === "fail", JSON.stringify(badEffCheck.duties));
+  assert.match(badEffDuty.reason, /non-empty string `fn` \(found `name`; use `fn`\)/);
+  await assert.rejects(() => readMirrors(root, { history: false }), /non-empty string `fn` \(found `name`; use `fn`\)/);
 });
 
 test("extends: 'mirrors' wraps base.read and base.advise, eject mirrors copies and checks cleanly, and two mirrors providers are refused", async () => {

@@ -302,7 +302,79 @@ export function stringAlternations(text: string): { members: string[]; label: st
   return out;
 }
 
+/**
+ * Validate a language plugin extractor's `FileMirrorFacts` payload so a field
+ * typo (such as `{ name }` instead of `{ fn }` on `effects`) fails loudly at
+ * `readMirrors` and `plugin check` instead of rendering `undefined:line`.
+ */
+export function fileMirrorFactsProblems(file: string, facts: unknown): string[] {
+  const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObj(facts) || !Array.isArray(facts["sets"]) || !Array.isArray(facts["values"]) || !Array.isArray(facts["imports"])) {
+    return [`mirrors.extract(${file}) did not return { sets, values, imports }`];
+  }
+  const problems: string[] = [];
+  for (let i = 0; i < facts["sets"].length; i++) {
+    const s = facts["sets"][i];
+    if (!isObj(s) || typeof s["line"] !== "number" || typeof s["name"] !== "string" || typeof s["form"] !== "string" || !Array.isArray(s["members"]) || typeof s["origin"] !== "string" || typeof s["checked"] !== "boolean") {
+      problems.push(`mirrors.extract(${file}).sets[${i}] must have { line: number, name: string, form: string, members: string[], origin: string, checked: boolean }`);
+      break;
+    }
+  }
+  for (let i = 0; i < facts["values"].length; i++) {
+    const v = facts["values"][i];
+    if (!isObj(v) || typeof v["value"] !== "string" || !isObj(v["site"]) || typeof v["site"]["file"] !== "string" || typeof v["site"]["line"] !== "number") {
+      problems.push(`mirrors.extract(${file}).values[${i}] must have { value: string, site: { file: string, line: number } }`);
+      break;
+    }
+  }
+  for (let i = 0; i < facts["imports"].length; i++) {
+    const imp = facts["imports"][i];
+    if (!isObj(imp) || typeof imp["spec"] !== "string" || typeof imp["typeOnly"] !== "boolean" || !Array.isArray(imp["names"])) {
+      problems.push(`mirrors.extract(${file}).imports[${i}] must have { spec: string, typeOnly: boolean, names: string[] }`);
+      break;
+    }
+  }
+  if (facts["effects"] !== undefined) {
+    if (!Array.isArray(facts["effects"])) {
+      problems.push(`mirrors.extract(${file}).effects must be an array`);
+    } else {
+      for (let i = 0; i < facts["effects"].length; i++) {
+        const e = facts["effects"][i];
+        if (!isObj(e)) {
+          problems.push(`mirrors.extract(${file}).effects[${i}] must be an object`);
+          break;
+        }
+        if (typeof e["fn"] !== "string" || e["fn"] === "") {
+          const hint = typeof e["name"] === "string" ? " (found `name`; use `fn`)" : "";
+          problems.push(`mirrors.extract(${file}).effects[${i}] must have a non-empty string \`fn\`${hint}`);
+          break;
+        }
+        if (typeof e["file"] !== "string" || typeof e["line"] !== "number" || typeof e["exported"] !== "boolean" || !Array.isArray(e["primitives"]) || !e["primitives"].every((p) => typeof p === "string")) {
+          problems.push(`mirrors.extract(${file}).effects[${i}] must have { file: string, fn: string, line: number, exported: boolean, primitives: string[] }`);
+          break;
+        }
+      }
+    }
+  }
+  if (facts["universes"] !== undefined) {
+    if (!Array.isArray(facts["universes"])) {
+      problems.push(`mirrors.extract(${file}).universes must be an array`);
+    } else {
+      for (let i = 0; i < facts["universes"].length; i++) {
+        const u = facts["universes"][i];
+        if (!isObj(u) || typeof u["kind"] !== "string" || typeof u["name"] !== "string" || typeof u["file"] !== "string" || typeof u["line"] !== "number" || !Array.isArray(u["members"])) {
+          problems.push(`mirrors.extract(${file}).universes[${i}] must have { kind, name, file, line, members }`);
+          break;
+        }
+      }
+    }
+  }
+  return problems;
+}
+
 function mergeFileFacts(ctx: Context, file: string, facts: FileMirrorFacts): void {
+  const problems = fileMirrorFactsProblems(file, facts);
+  if (problems.length > 0) throw new MirrorUnable(problems.join("; "));
   const mod: ModuleFacts = {
     imports: facts.imports,
     ...(facts.dynamic === undefined || facts.dynamic.length === 0 ? {} : { dynamic: facts.dynamic }),

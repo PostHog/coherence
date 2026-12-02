@@ -491,12 +491,15 @@ async function mirrorsSlotDutiesOf(plugin: LoadedPlugin, language: string): Prom
       const projects = checkProjects(plugin, language);
       const sampleProject = "refusal" in projects ? undefined : projects[projects.length - 1]?.project;
       const run = async (scratch: string): Promise<void> => {
+        const firstExt = plugin.manifest.extensions?.[0];
         const sampleFiles: { file: string; text: string }[] =
-          sampleProject === undefined
-            ? []
-            : sampleProject.language.files
+          sampleProject !== undefined
+            ? sampleProject.language.files
                 .filter((f) => sampleProject.files[f] !== undefined)
-                .map((file) => ({ file, text: sampleProject.files[file]! }));
+                .map((file) => ({ file, text: sampleProject.files[file]! }))
+            : firstExt !== undefined
+              ? [{ file: `probe${firstExt}`, text: "" }]
+              : [];
         if (adviceAt !== undefined) {
           const advice = syntaxOf(language, "mirrorsAdvice");
           if (advice === undefined) problems.push(`syntax.mirrorsAdvice (${adviceAt}) loaded undefined`);
@@ -538,6 +541,7 @@ async function mirrorsSlotDutiesOf(plugin: LoadedPlugin, language: string): Prom
           const advice = syntaxOf(language, "mirrorsAdvice");
           if (extractor === undefined || typeof extractor.extract !== "function") problems.push(`syntax.mirrors (${mirrorsAt}) exports no extract() function`);
           else {
+            const { fileMirrorFactsProblems } = await import("../readings/mirrors/mirrors.ts");
             let exercised = 0;
             let sets = 0;
             let imports = 0;
@@ -545,8 +549,9 @@ async function mirrorsSlotDutiesOf(plugin: LoadedPlugin, language: string): Prom
               if (advice?.acceptsFile?.(file) === false) continue;
               exercised++;
               const facts = await extractor.extract({ root: scratch, file, text, isTest: false });
-              if (facts === null || typeof facts !== "object" || !Array.isArray(facts.sets) || !Array.isArray(facts.values) || !Array.isArray(facts.imports)) {
-                problems.push(`mirrors.extract(${file}) did not return { sets, values, imports }`);
+              const factProblems = fileMirrorFactsProblems(file, facts);
+              if (factProblems.length > 0) {
+                problems.push(...factProblems);
                 continue;
               }
               sets += facts.sets.length;
