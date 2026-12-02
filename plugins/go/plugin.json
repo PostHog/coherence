@@ -32,9 +32,7 @@
     "privateName": "^\\P{Lu}"
   },
   "syntax": {
-    "entrances": "go-entrances.ts#GO_ENTRANCES",
-    "mirrors": "go-mirrors.ts#GO_MIRRORS",
-    "mirrorsAdvice": "go-mirrors-advice.ts#GO_MIRRORS_ADVICE"
+    "entrances": "go-entrances.ts#GO_ENTRANCES"
   },
   "ladder": {
     "top": "visibility-choked",

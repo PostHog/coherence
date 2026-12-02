@@ -131,7 +131,6 @@
     "entrances": "python-entrances.ts#PYTHON_ENTRANCES",
     "interfaces": "python-scope.ts#PYTHON_INTERFACES",
     "boundaries": "tach-boundaries.ts#TACH_BOUNDARIES",
-    "mirrors": "python-mirrors.ts#PYTHON_MIRRORS",
     "mirrorsAdvice": "python-mirrors-advice.ts#PYTHON_MIRRORS_ADVICE"
   }
 }

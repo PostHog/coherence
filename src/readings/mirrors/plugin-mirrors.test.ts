@@ -1,11 +1,19 @@
 /**
  * Pluggable Mirrors (pluginApi 5):
- *   1. Language-agnostic Mirrors extraction and hook-fast write-time advice
- *      through bundled language plugins (Python, Rust, opt-in Go) and a
- *      custom third-party language plugin.
- *   2. Wrapping (`extends: "mirrors"`), replacing (`provides: { mirrors: true }`),
- *      ejecting (`coherence plugin eject mirrors`), checking (`plugin check`),
- *      and refusing two conflicting Mirrors providers.
+ *   1. Bundled defaults keep Python/Rust/Go out of Mirrors extraction until
+ *      measured (leaving Python migration-arrow scanning intact and rejecting
+ *      invalid Python module paths like dot-folders or hyphenated scripts).
+ *   2. A custom third-party language plugin supplies `syntax.mirrors` and
+ *      `syntax.mirrorsAdvice`, cross-language restatements/advice never suggest
+ *      same-language compiler ties or imports, and `advice.json` omits `reaches`
+ *      while cycle checks still work via `importsOf`.
+ *   3. `rulesDigest` hashes active extractor and provider modules so edits or
+ *      swaps invalidate `--refresh` and `--base`.
+ *   4. `plugin check` enforces the hook-fast import rule on `syntax.mirrorsAdvice`
+ *      and `provides: { mirrors: true }` providers, and validates `syntax.mirrors`.
+ *   5. Wrapping (`extends: "mirrors"`), replacing (`provides: { mirrors: true }`),
+ *      ejecting (`coherence plugin eject mirrors`), and refusing two conflicting
+ *      Mirrors providers.
  */
 
 import assert from "node:assert/strict";
@@ -19,7 +27,9 @@ import { runHook } from "../../lifecycle/hook.ts";
 import { checkPlugin } from "../../plugins/check.ts";
 import { ejectPlugin, PACKAGE_SPECIFIER } from "../../plugins/eject.ts";
 import { mirrorsCommand } from "./cli.ts";
-import { readMirrors } from "./mirrors.ts";
+import { formatMigrationImport } from "./import-scan.ts";
+import { readMirrors, rulesDigest } from "./mirrors.ts";
+import { lastMirrorsScope } from "./recorded.ts";
 
 const roots: string[] = [];
 
@@ -54,137 +64,45 @@ async function preToolUse(root: string, session: string, file: string, content: 
   return { exit: res.exit, context: parsed.hookSpecificOutput?.additionalContext ?? "", stdout: res.stdout };
 }
 
-test("bundled Python plugin feeds Mirrors readings (restatements, universes, motifs) and hook-fast Python write-time advice", async () => {
-  const fillers: Record<string, string> = {};
-  for (let i = 1; i <= 26; i++) fillers[`app/pad_${i}.py`] = `PAD_${i} = ${i}\n`;
+test("bundled defaults parse TypeScript alone for Mirrors, leave Python/Rust unread, keep advice.json free of reaches, and guard Python migration paths", async () => {
   const root = gitRepo({
-    ...fillers,
-    "coherence.config.json": JSON.stringify({ language: "python" }) + "\n",
-    "app/kinds.py": [
-      "from enum import StrEnum",
-      "from typing import Literal",
-      "",
-      'ZQ_LINE_EXT = ".zqpyjsonl"',
-      'ZQ_STAGES = ["zqalpha", "zqbeta", "zqgamma", "zqdelta"]',
-      "",
-      "class ZqChannel(StrEnum):",
-      '    EMAIL = "zq_chan_email"',
-      '    WEBHOOK = "zq_chan_webhook"',
-      '    SLACK = "zq_chan_slack"',
-      "",
-      'ZqPlan = Literal["zq_plan_free", "zq_plan_pro", "zq_plan_enterprise"]',
-      "",
-      "ZQ_HANDLERS = {",
-      '    "zq_act_open": 1,',
-      '    "zq_act_close": 2,',
-      '    "zq_act_archive": 3,',
-      "}",
-      "",
-    ].join("\n"),
-    "app/use.py": [
-      'COPY_STAGES = ["zqalpha", "zqbeta", "zqgamma"]',
-      'EXT = ".zqpyjsonl"',
-      "",
-    ].join("\n"),
-    "app/io_one.py": "import os\nimport tempfile\nimport shutil\ndef write_one(p, d):\n    fd = tempfile.NamedTemporaryFile(delete=False)\n    os.fsync(fd.fileno())\n    shutil.move(fd.name, p)\n",
-    "app/io_two.py": "import os\nimport tempfile\nimport shutil\ndef write_two(p, d):\n    fd = tempfile.NamedTemporaryFile(delete=False)\n    os.fsync(fd.fileno())\n    shutil.move(fd.name, p)\n",
-    "app/io_three.py": "import os\nimport tempfile\nimport shutil\ndef write_three(p, d):\n    fd = tempfile.NamedTemporaryFile(delete=False)\n    os.fsync(fd.fileno())\n    shutil.move(fd.name, p)\n",
+    "coherence.config.json": JSON.stringify({ language: ["typescript", "python", "rust"] }) + "\n",
+    "src/a.ts": 'import { MID } from "./mid.ts";\nexport const ZQ_HOME = ["zqalpha", "zqbeta", "zqgamma"];\nexport const USED = MID;\n',
+    "src/mid.ts": 'import { OTHER } from "./b.ts";\nexport const MID = OTHER;\n',
+    "src/b.ts": 'export const OTHER = 1;\n',
+    "app/kinds.py": 'ZQ_PY_LIST = ["zqalpha", "zqbeta", "zqgamma"]\n',
+    "crates/lib.rs": 'pub const ZQ_RS_LIST: &[&str] = &["zqalpha", "zqbeta", "zqgamma"];\n',
   });
 
   const io = { out: (): void => {}, err: (): void => {} };
   assert.equal(await mirrorsCommand(root, [], io), 0);
   const reading = await readMirrors(root, { history: false });
-  assert.equal(reading.read, 31, "all 31 .py files are parsed by the bundled Python plugin");
-  assert.deepEqual(reading.unread, {}, "no .py files left unread");
+  assert.equal(reading.read, 3, "only TypeScript files are parsed by default");
+  assert.deepEqual(reading.unread, { ".py": 1, ".rs": 1 }, "Python and Rust stay unread until calibrated");
+  assert.equal(reading.advice?.reaches, undefined, "advice.json omits materialized reaches closure");
 
-  const drift = reading.restatements.find((r) => r.kind === "drift");
-  assert.ok(drift !== undefined, "detects drifted Python list across files");
-  assert.deepEqual(drift.odd, { member: "zqdelta", lacks: "app/use.py:1" });
-  const constant = reading.restatements.find((r) => r.kind === "constant" && r.value === ".zqpyjsonl");
-  assert.ok(constant !== undefined, "detects restated Python named constant");
-  assert.ok((reading.motifs?.length ?? 0) >= 1, "detects repeated Python stdlib side-effect motif");
-  assert.ok(reading.motifs!.some((m) => m.primitives.includes("py:tempfile::NamedTemporaryFile") && m.primitives.includes("py:shutil::move")));
+  // Transitive cycle detection still fires on demand through importsOf (src/a.ts -> src/mid.ts -> src/b.ts).
+  const cycleAdv = await preToolUse(root, "cycle-s1", "src/b.ts", 'export const OTHER = 1;\nexport function compute() { return 1; }\nexport function compute2() { return 2; }\nconst COPY = ["zqalpha", "zqbeta", "zqgamma"];\n');
+  assert.match(cycleAdv.context, /src\/a\.ts imports src\/b\.ts, so importing back would make a cycle/);
 
-  // Hook-fast Python write-time advice: named list, named constant, StrEnum universe, Literal universe, dict registry universe.
-  const listAdv = await preToolUse(root, "py-s1", "app/new_list.py", 'MINE = ["zqalpha", "zqbeta", "zqgamma", "zqdelta"]\n');
-  assert.equal(listAdv.exit, 0);
-  assert.match(listAdv.context, /`ZQ_STAGES` in app\/kinds\.py:5\. Reuse it: from app\.kinds import ZQ_STAGES/);
+  // Python migration-only advice stays silent on non-migration writes (never fires TS constant/list advice into .py files).
+  const pyWrite = await preToolUse(root, "py-quiet-s1", "app/other.py", 'COPY = ["zqalpha", "zqbeta", "zqgamma"]\n');
+  assert.equal(pyWrite.context, "", "Python stays silent for non-migration advice");
 
-  const constAdv = await preToolUse(root, "py-s2", "app/new_const.py", 'SUFFIX = ".zqpyjsonl"\n');
-  assert.match(constAdv.context, /`ZQ_LINE_EXT` in app\/kinds\.py:4\. Reuse it: from app\.kinds import ZQ_LINE_EXT/);
-
-  const enumAdv = await preToolUse(root, "py-s3", "app/new_enum.py", 'CHANS = ["zq_chan_email", "zq_chan_webhook", "zq_chan_slack"]\n');
-  assert.match(enumAdv.context, /Hand list:.*`class ZqChannel` in app\/kinds\.py:7.*\[e\.value for e in ZqChannel\]/);
-
-  const litAdv = await preToolUse(root, "py-s4", "app/new_lit.py", 'PLANS = ["zq_plan_free", "zq_plan_pro", "zq_plan_enterprise"]\n');
-  assert.match(litAdv.context, /Hand list:.*`ZqPlan` in app\/kinds\.py:12.*typing\.get_args\(ZqPlan\)/);
-
-  const dictAdv = await preToolUse(root, "py-s5", "app/new_dict.py", 'ACTS = ["zq_act_open", "zq_act_close", "zq_act_archive"]\n');
-  assert.match(dictAdv.context, /Hand list:.*keys of `ZQ_HANDLERS` in app\/kinds\.py:14.*list\(ZQ_HANDLERS\.keys\(\)\)/);
+  // Non-importable Python paths (leading dot folder, hyphenated dir) never format invalid Python `from .agents...` syntax.
+  const badPyPath = formatMigrationImport(
+    { language: "py", to: ".agents.skills.survey-sdk-audit.scripts.repos::KNOWN_REPOS", targetFile: ".agents/skills/survey-sdk-audit/scripts/repos.py" },
+    "app/use.py",
+    false
+  );
+  assert.ok(!badPyPath.startsWith("from .agents"), `must not emit invalid Python relative import: ${badPyPath}`);
+  const goodPyPath = formatMigrationImport({ language: "py", to: "app.shared.repos::KNOWN_REPOS", targetFile: "app/shared/repos.py" }, "app/use.py", false);
+  assert.equal(goodPyPath, "from app.shared.repos import KNOWN_REPOS");
 });
 
-test("bundled Rust plugin and opt-in bundled Go plugin feed Mirrors readings and write-time advice", async () => {
-  const rustFillers: Record<string, string> = {};
-  for (let i = 1; i <= 26; i++) rustFillers[`src/pad_${i}.rs`] = `pub const PAD_${i}: usize = ${i};\n`;
-  const rustRoot = gitRepo({
-    ...rustFillers,
-    "coherence.config.json": JSON.stringify({ language: "rust" }) + "\n",
-    "src/kinds.rs": [
-      'pub const ZQ_TOKEN: &str = "zq-rust-shared-token";',
-      'pub const ZQ_MODES: &[&str] = &["zqfast", "zqbalanced", "zqstrict"];',
-      "",
-    ].join("\n"),
-    "src/use.rs": [
-      'const COPY_MODES: &[&str] = &["zqfast", "zqbalanced", "zqstrict"];',
-      'pub fn tok() -> &\'static str { "zq-rust-shared-token" }',
-      "",
-    ].join("\n"),
-    "src/io1.rs": "pub fn f1() { let _ = std::fs::write(\"a\", \"b\"); let _ = std::process::Command::new(\"x\"); }\n",
-    "src/io2.rs": "pub fn f2() { let _ = std::fs::write(\"a\", \"b\"); let _ = std::process::Command::new(\"x\"); }\n",
-    "src/io3.rs": "pub fn f3() { let _ = std::fs::write(\"a\", \"b\"); let _ = std::process::Command::new(\"x\"); }\n",
-  });
-  const io = { out: (): void => {}, err: (): void => {} };
-  assert.equal(await mirrorsCommand(rustRoot, [], io), 0);
-  const rustReading = await readMirrors(rustRoot, { history: false });
-  assert.equal(rustReading.read, 31);
-  assert.ok(rustReading.restatements.some((r) => r.kind === "copy" && r.members?.includes("zqfast")));
-  assert.ok(rustReading.restatements.some((r) => r.kind === "constant" && r.value === "zq-rust-shared-token"));
-  assert.ok(rustReading.motifs!.some((m) => m.primitives.includes("rs:std::fs::write") && m.primitives.includes("rs:std::process::Command::new")));
-  const rustAdv = await preToolUse(rustRoot, "rs-s1", "src/extra.rs", 'const M: &[&str] = &["zqfast", "zqbalanced", "zqstrict"];\n');
-  assert.match(rustAdv.context, /`ZQ_MODES` in src\/kinds\.rs:2\. Reuse it: use crate::kinds::ZQ_MODES;/);
-
-  const goRoot = gitRepo({
-    "coherence.config.json": JSON.stringify({ language: "go", plugins: { go: "bundled" } }) + "\n",
-    "pkg/kinds/kinds.go": [
-      "package kinds",
-      'const ZqGoToken = "zq-go-shared-token"',
-      'var ZqRoles = []string{"zqadmin", "zqeditor", "zqviewer"}',
-      "var ZqRegistry = map[string]int{",
-      '\t"zq_reg_one": 1,',
-      '\t"zq_reg_two": 2,',
-      '\t"zq_reg_three": 3,',
-      "}",
-      "",
-    ].join("\n"),
-    "pkg/use/use.go": [
-      "package use",
-      'var CopyRoles = []string{"zqadmin", "zqeditor", "zqviewer"}',
-      'func Tok() string { return "zq-go-shared-token" }',
-      "",
-    ].join("\n"),
-  });
-  assert.equal(await mirrorsCommand(goRoot, [], io), 0);
-  const goReading = await readMirrors(goRoot, { history: false });
-  assert.equal(goReading.read, 2);
-  assert.ok(goReading.restatements.some((r) => r.kind === "copy" && r.members?.includes("zqadmin")));
-  assert.ok(goReading.restatements.some((r) => r.kind === "constant" && r.value === "zq-go-shared-token"));
-  const goAdv = await preToolUse(goRoot, "go-s1", "pkg/extra/extra.go", 'package extra\nvar R = []string{"zq_reg_one", "zq_reg_two", "zq_reg_three"}\n');
-  assert.match(goAdv.context, /Hand list:.*keys of `ZqRegistry` in pkg\/kinds\/kinds\.go:4/);
-});
-
-test("a custom third-party language plugin supplies syntax.mirrors and syntax.mirrorsAdvice for a brand-new language", async () => {
+test("a custom language plugin supplies syntax.mirrors and syntax.mirrorsAdvice, cross-language fixes never suggest compiler ties or same-language imports, and rulesDigest tracks plugin edits", async () => {
   const root = gitRepo({
-    "coherence.config.json": JSON.stringify({ language: "zz", plugins: { zz: "./plugins/zz" } }) + "\n",
+    "coherence.config.json": JSON.stringify({ language: ["typescript", "zz"], plugins: { zz: "./plugins/zz" } }) + "\n",
     "plugins/zz/plugin.json": JSON.stringify({
       name: "zz",
       version: "0.1.0",
@@ -206,10 +124,10 @@ test("a custom third-party language plugin supplies syntax.mirrors and syntax.mi
       "    const identifiers = [...text.matchAll(/\\b[A-Za-z_]\\w*\\b/g)].map((m) => m[0]);",
       "    const strings = [...text.matchAll(/\"([^\"]+)\"/g)].map((m) => m[1]);",
       "    text.split('\\n').forEach((line, i) => {",
-      "      const m = /^list\\s+(\\w+)\\s*=\\s*\\[(.+)\\]$/.exec(line);",
+      "      const m = /^(priv\\s+)?list\\s+(\\w+)\\s*=\\s*\\[(.+)\\]$/.exec(line);",
       "      if (m) {",
-      "        const members = [...m[2].matchAll(/\"([^\"]+)\"/g)].map((q) => q[1]);",
-      "        sets.push({ line: i + 1, name: m[1], form: 'array', members, origin: `${file}:${i + 1}`, checked: false, topLevel: true, exported: true, usedAsSet: true });",
+      "        const members = [...m[3].matchAll(/\"([^\"]+)\"/g)].map((q) => q[1]);",
+      "        sets.push({ line: i + 1, name: m[2], form: 'array', members, origin: `${file}:${i + 1}`, checked: false, topLevel: true, exported: m[1] === undefined, usedAsSet: true });",
       "      }",
       "    });",
       "    return { sets, values: [], imports: [], identifiers, strings };",
@@ -234,18 +152,105 @@ test("a custom third-party language plugin supplies syntax.mirrors and syntax.mi
       "};",
       "",
     ].join("\n"),
-    "src/a.zz": 'list ZQ_VERBS = ["zqcreate", "zqupdate", "zqdelete"]\n',
+    "src/a.zz": 'priv list ZQ_VERBS = ["zqcreate", "zqupdate", "zqdelete"]\nlist ZQ_SUB = ["zqone", "zqtwo", "zqthree"]\n',
     "src/b.zz": 'list ZQ_OTHER = ["zqcreate", "zqupdate", "zqdelete"]\n',
+    "src/whole.ts": 'export const ZQ_WHOLE = ["zqone", "zqtwo", "zqthree", "zqfour", "zqfive"];\n',
   });
 
   const io = { out: (): void => {}, err: (): void => {} };
   assert.equal(await mirrorsCommand(root, [], io), 0);
   const reading = await readMirrors(root, { history: false });
-  assert.ok(reading.read >= 2, "both .zz files are read by the custom language plugin");
-  assert.ok(reading.restatements.some((r) => r.kind === "copy" && r.members?.includes("zqcreate")));
+  assert.equal(reading.read, 6, "reads both .zz files, src/whole.ts, and the three plugin .ts files");
+  const zzCopy = reading.restatements.find((r) => r.kind === "copy" && r.members?.includes("zqcreate"));
+  assert.ok(zzCopy !== undefined, "finds copy across .zz files");
+  assert.doesNotMatch(zzCopy.source, /export it in/, "non-TS private home does not use TypeScript export syntax");
 
-  const adv = await preToolUse(root, "zz-s1", "src/c.zz", 'list ZQ_THIRD = ["zqcreate", "zqupdate", "zqdelete"]\n');
-  assert.match(adv.context, /`ZQ_VERBS` in src\/a\.zz:1.*Reuse it: import ZQ_VERBS from src\/a\.zz/);
+  // Cross-language subset (.ts whole vs .zz subset): never says "type ... so the compiler holds it" or suggests importing across languages.
+  const crossSubset = reading.restatements.find((r) => r.kind === "subset" && r.members?.includes("zqone"));
+  assert.ok(crossSubset !== undefined, "finds cross-language subset");
+  assert.doesNotMatch(crossSubset.source, /so the compiler holds it/, "never suggests a cross-language compiler type tie");
+  assert.match(crossSubset.source, /test or generated file/, "recommends one source plus a test or generated file");
+  assert.match(crossSubset.source, /cannot import from/, "explains why cross-language import is not possible");
+
+  // Same-language write-time advice for private .zz home uses language-neutral phrasing (not TS `export it there as`).
+  const zzAdv = await preToolUse(root, "zz-s1", "src/c.zz", 'list ZQ_THIRD = ["zqcreate", "zqupdate", "zqdelete"]\n');
+  assert.match(zzAdv.context, /`ZQ_VERBS` in src\/a\.zz:1.*make `ZQ_VERBS` public there first, then import ZQ_VERBS from src\/a\.zz/);
+  assert.doesNotMatch(zzAdv.context, /export it there as/);
+
+  // Cross-language write-time advice (.zz file copying .ts list) recommends one source + test/generated file, never a TS import.
+  const crossAdv = await preToolUse(root, "zz-s2", "src/d.zz", 'list ZQ_W = ["zqone", "zqtwo", "zqthree", "zqfour", "zqfive"]\n');
+  assert.match(crossAdv.context, /Keep one source \(src\/whole\.ts:1\) and hold src\/d\.zz equal to it by a test or generated file/);
+
+  // rulesDigest covers active extractor modules: editing zz-mirrors.ts changes rulesDigest and causes --refresh to re-run.
+  const beforeRules = rulesDigest(root);
+  assert.equal(lastMirrorsScope(root)?.rules, beforeRules);
+  writeFileSync(join(root, "plugins/zz/zz-mirrors.ts"), readFileSync(join(root, "plugins/zz/zz-mirrors.ts"), "utf8") + "\n// extractor rule change\n");
+  const afterRules = rulesDigest(root);
+  assert.notEqual(afterRules, beforeRules, "editing an active language extractor changes rulesDigest");
+  assert.equal(await mirrorsCommand(root, ["--refresh"], io), 0);
+  assert.equal(lastMirrorsScope(root)?.rules, afterRules, "--refresh re-reads and records the new rules digest");
+});
+
+test("plugin check enforces hook-fast imports on syntax.mirrorsAdvice and mirrors providers, and checks bundled typescript and python slots", async () => {
+  // Bundled python's migration-only mirrorsAdvice passes `mirrors slots`.
+  const pyCheck = await checkPlugin(process.cwd(), "python");
+  const pySlots = pyCheck.duties.find((d) => d.name === "mirrors slots");
+  assert.ok(pySlots !== undefined && pySlots.verdict === "pass", JSON.stringify(pyCheck.duties));
+  assert.match(pySlots.reason, /migrations only/);
+
+  // A custom language plugin whose mirrorsAdvice statically imports "typescript" fails `mirrors slots`.
+  const root = gitRepo({
+    "plugins/heavy/plugin.json": JSON.stringify({
+      name: "heavy",
+      version: "0.1.0",
+      pluginApi: 5,
+      provides: { language: "heavy" },
+      extensions: [".hv"],
+      module: "./index.ts",
+      syntax: { mirrorsAdvice: "advice.ts#HEAVY_ADVICE" },
+    }),
+    "plugins/heavy/index.ts": "export default {};\n",
+    "plugins/heavy/advice.ts": [
+      'import ts from "typescript";',
+      "export const HEAVY_ADVICE = {",
+      '  migrationLanguage: "hv",',
+      '  migrationPathspecs: ["*.hv"],',
+      "  migrationsOnly: true,",
+      "  commentLead: /^\\s*#/,",
+      "  extractImports: () => { void ts; return new Set(); },",
+      "  canonicalFile: (f) => f,",
+      "  formatMigrationImport: (a) => a.to,",
+      "};",
+      "",
+    ].join("\n"),
+    "plugins/heavy-provider/plugin.json": JSON.stringify({
+      name: "heavy-provider",
+      version: "0.1.0",
+      pluginApi: 5,
+      provides: { mirrors: true },
+      module: "./index.ts",
+    }),
+    "plugins/heavy-provider/index.ts": [
+      'import ts from "typescript";',
+      "export default {",
+      "  mirrors: ({ base }) => ({",
+      "    read: async (r, o) => { void ts; return base.read(r, o); },",
+      "    advise: (i) => base.advise(i),",
+      "  }),",
+      "};",
+      "",
+    ].join("\n"),
+  });
+
+  const heavyLang = await checkPlugin(root, "./plugins/heavy");
+  const heavyDuty = heavyLang.duties.find((d) => d.name === "mirrors slots");
+  assert.ok(heavyDuty !== undefined && heavyDuty.verdict === "fail", JSON.stringify(heavyLang.duties));
+  assert.match(heavyDuty.reason, /statically imports heavy parser "typescript"/);
+
+  const heavyProv = await checkPlugin(root, "./plugins/heavy-provider");
+  const provDuty = heavyProv.duties.find((d) => d.name === "mirrors");
+  assert.ok(provDuty !== undefined && provDuty.verdict === "fail", JSON.stringify(heavyProv.duties));
+  assert.match(provDuty.reason, /statically imports heavy parser "typescript"/);
 });
 
 test("extends: 'mirrors' wraps base.read and base.advise, eject mirrors copies and checks cleanly, and two mirrors providers are refused", async () => {
@@ -293,33 +298,32 @@ test("extends: 'mirrors' wraps base.read and base.advise, eject mirrors copies a
     "src/a.ts": 'export const ZQ_EJECT = ["zqone", "zqtwo", "zqthree"];\n',
     "src/b.ts": 'export const ZQ_EJECT_COPY = ["zqone", "zqtwo", "zqthree"];\n',
   });
+  const baseDigest = rulesDigest(ejectRoot);
   const ejected = ejectPlugin(ejectRoot, "mirrors");
   assert.equal(ejected.folder, "./coherence-plugins/mirrors");
   const ejectedIndex = readFileSync(join(ejectRoot, "coherence-plugins", "mirrors", "index.ts"), "utf8");
-  assert.match(ejectedIndex, new RegExp(`from "${PACKAGE_SPECIFIER}"`), "ejected mirrors imports from @posthog/coherence/plugin");
+  assert.match(ejectedIndex, new RegExp(`from "${PACKAGE_SPECIFIER}"`), "ejected mirrors imports types from @posthog/coherence/plugin");
 
   const bundledCheck = await checkPlugin(process.cwd(), "mirrors");
   assert.deepEqual(bundledCheck.duties.map((d) => [d.name, d.verdict]), [["mirrors", "pass"]], JSON.stringify(bundledCheck.duties));
   const ejectedCheck = await checkPlugin(ejectRoot, "./coherence-plugins/mirrors");
   assert.deepEqual(ejectedCheck.duties.map((d) => [d.name, d.verdict]), [["mirrors", "pass"]], JSON.stringify(ejectedCheck.duties));
 
-  // Edit the ejected copy to completely replace advice with a custom message and verify it runs end-to-end:
+  // Edit the ejected copy to completely replace advice with a custom message and verify it runs end-to-end and changes rulesDigest:
   writeFileSync(
     join(ejectRoot, "coherence-plugins", "mirrors", "index.ts"),
     [
-      `import { defaultMirrorsProvider } from "${PACKAGE_SPECIFIER}";`,
+      `import type { MirrorsContext } from "${PACKAGE_SPECIFIER}";`,
       "export default {",
-      "  mirrors: () => {",
-      "    const base = defaultMirrorsProvider();",
-      "    return {",
-      "      read: async (root, opts) => ({ ...(await base.read(root, opts)), sets: 999 }),",
-      '      advise: () => [{ family: "ejected:one", cls: "constant", home: { name: "EJECTED", file: "src/a.ts", line: 1, exported: true }, values: [], text: "From ejected mirrors provider." }],',
-      "    };",
-      "  },",
+      "  mirrors: ({ base }: MirrorsContext) => ({",
+      "    read: async (root: string, opts?: Record<string, unknown>) => ({ ...(await base!.read(root, opts)), sets: 999 }),",
+      '    advise: () => [{ family: "ejected:one", cls: "constant" as const, home: { name: "EJECTED", file: "src/a.ts", line: 1, exported: true }, values: [], text: "From ejected mirrors provider." }],',
+      "  }),",
       "};",
       "",
     ].join("\n")
   );
+  assert.notEqual(rulesDigest(ejectRoot), baseDigest, "editing ejected mirrors provider changes rulesDigest");
   assert.equal(await mirrorsCommand(ejectRoot, [], io), 0);
   const replaced = await readMirrors(ejectRoot, { history: false });
   assert.equal(replaced.sets, 999, "ejected replacement mirrors provider owns read()");

@@ -274,6 +274,40 @@ export function activeLanguages(): string[] {
   return providers().map((p) => p.language);
 }
 
+/**
+ * Absolute paths of every active plugin module that affects Mirrors rules for
+ * `root`: each active language plugin's `syntax.mirrors` and
+ * `syntax.mirrorsAdvice` modules plus the active Mirrors provider and any
+ * `extends: "mirrors"` wrappers.
+ */
+export function mirrorsRuleFiles(root?: string): string[] {
+  const collect = (): string[] => {
+    const out: string[] = [];
+    const addSlot = (plugin: LoadedPlugin | undefined, slot: "mirrors" | "mirrorsAdvice"): void => {
+      const at = plugin?.manifest.syntax?.[slot];
+      if (at === undefined) return;
+      out.push(resolve(plugin!.dir, at.split("#")[0]!));
+    };
+    for (const { language } of providers()) {
+      const swap = swapsNow().get(language);
+      const base = baseProvider(language);
+      addSlot(fills(swap, "mirrors") ? swap : base, "mirrors");
+      addSlot(fills(swap, "mirrorsAdvice") ? swap : base, "mirrorsAdvice");
+      for (const ext of extendersOf(language)) {
+        addSlot(ext, "mirrors");
+        addSlot(ext, "mirrorsAdvice");
+      }
+    }
+    const mirrorsProvider = mirrorsSwapPlugin(root) ?? bundledMirrorsProvider();
+    if (mirrorsProvider?.manifest.module !== undefined) out.push(resolve(mirrorsProvider.dir, mirrorsProvider.manifest.module));
+    for (const ext of mirrorsExtenderPlugins(root)) {
+      if (ext.manifest.module !== undefined) out.push(resolve(ext.dir, ext.manifest.module));
+    }
+    return [...new Set(out)].sort();
+  };
+  return root === undefined ? collect() : forProject(root, collect);
+}
+
 /** Display titles (or names) of languages whose active plugin fills `slot`. */
 export function languageTitlesWithSlot(slot: SyntaxSlot): string[] {
   const titles: string[] = [];

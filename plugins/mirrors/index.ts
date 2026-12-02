@@ -8,18 +8,21 @@
  *
  * To wrap instead of replacing, write a plugin with `"extends": "mirrors"`
  * and delegate to `context.base`.
+ *
+ * Imports types only so hooks load zero extra modules when this provider is
+ * active.
  */
 
-import { defaultMirrorsProvider, type MirrorsContext, type MirrorsProvider, type PluginModule } from "../../src/plugins/api.ts";
+import type { MirrorsContext, MirrorsProvider, PluginModule } from "../../src/plugins/api.ts";
 
 export function createMirrorsProvider(context: MirrorsContext): MirrorsProvider {
-  const base = context.base ?? defaultMirrorsProvider();
   return {
     async read(root, options) {
-      return base.read(root, options);
+      if (context.base === undefined) throw new Error("mirrors provider requires a base provider or a custom read() implementation");
+      return context.base.read(root, options);
     },
     advise(input) {
-      return base.advise?.(input) ?? [];
+      return context.base?.advise?.(input) ?? [];
     },
   };
 }

@@ -26,7 +26,7 @@ import { declaredLanguageOf, type DeclaredLanguage } from "../../adapters/declar
 import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
 import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../enforcement/config.ts";
-import { activeLanguages, forProject, languageOfFile, mirrorsExtenderPlugins, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
+import { activeLanguages, forProject, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
 import { MANIFEST } from "../../plugins/plugin.ts";
 import { moduleOf } from "../../plugins/registry.ts";
 import { parseSpec } from "../../spec/grammar.ts";
@@ -110,23 +110,45 @@ interface Context {
   activeExtractors: readonly MirrorExtractor[];
 }
 
+const CORE_RULE_MODULES = ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs", "model", "advice", "import-scan"] as const;
+
 /**
- * The rules the reading applies, as a digest of the modules that apply them:
- * a count is compared with another only under the same rules, and a change
- * to any of them is a change of rules, whatever its commit says.
+ * The rules a mirror reading applies for `root`, as a digest of the core
+ * modules plus every active language plugin's Mirrors extractor/advice modules
+ * and active Mirrors provider/extender modules: changing an extractor or
+ * swapping a provider changes the digest so `--base` compares like with like
+ * and `--refresh` re-runs.
  */
-export const RULES: string = (() => {
+export function rulesDigest(root?: string, options?: { register?: boolean }): string {
+  if (root !== undefined && options?.register !== false) {
+    try {
+      readEnforcementConfig(root);
+    } catch {
+      // Unreadable config falls back to bundled defaults.
+    }
+  }
   const here = fileURLToPath(import.meta.url);
   const hash = createHash("sha256");
-  for (const name of ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs", "model", "advice", "import-scan"]) {
+  for (const name of CORE_RULE_MODULES) {
     try {
       hash.update(readFileSync(join(dirname(here), `${name}${extname(here)}`)));
     } catch {
       hash.update(name);
     }
   }
+  for (const file of mirrorsRuleFiles(root)) {
+    hash.update("\0");
+    try {
+      hash.update(readFileSync(file));
+    } catch {
+      hash.update(file);
+    }
+  }
   return hash.digest("hex").slice(0, 12);
-})();
+}
+
+/** The default (bundled) Mirrors rules digest. */
+export const RULES: string = rulesDigest();
 
 function git(root: string, args: string[], input?: string): Buffer {
   return execFileSync("git", args, { cwd: root, maxBuffer: 1024 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"], ...(input === undefined ? {} : { input }) });
@@ -850,25 +872,12 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     const tDeps = u.kind === "keys" ? typeDirect.get(u.file) : undefined;
     universes.push({ ...u, ...(tDeps === undefined ? {} : { typeDeps: tDeps }) });
   }
-  const reaches: Record<string, string[]> = {};
-  for (const file of new Set([...constants, ...lists, ...rules, ...parsers, ...universes].map((h) => h.file))) {
-    const seen = new Set<string>();
-    const stack = [...(direct.get(file) ?? [])];
-    while (stack.length > 0 && seen.size < 400) {
-      const next = stack.pop()!;
-      if (seen.has(next)) continue;
-      seen.add(next);
-      stack.push(...(direct.get(next) ?? []));
-    }
-    if (seen.size > 0) reaches[file] = [...seen];
-  }
   const reader = (files: readonly string[]): Map<string, string> => readAll(ctx.root, ctx.rev, files);
   const programs = ctx.activeExtractors.flatMap((ex) => ex.programs?.(ctx.root, ctx.rev, a.paths, ctx.isTest, reader) ?? []);
   const runs = [...new Set(ctx.activeExtractors.flatMap((ex) => ex.scriptsRun?.(ctx.root, ctx.rev, a.paths, reader) ?? []))].sort();
   return {
     version: ADVICE_VERSION,
     commit: a.commit,
-    reaches,
     importsOf: Object.fromEntries([...direct].filter(([, to]) => to.length > 0)),
     programs,
     runs,
@@ -1308,6 +1317,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
       derived,
       packages,
       platform,
+      languageOf: (file) => languageOfFile(file),
       ...(commits === undefined ? {} : { standingOf: standingBy(commits) }),
     });
     phase("restatements");
@@ -1337,7 +1347,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     const precedent = testNamed[0]?.test;
     const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform, rarity, ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows), restatements });
     phase("advice");
-    return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: codeFiles.size, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: RULES, migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
+    return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: codeFiles.size, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: rulesDigest(root, { register: false }), migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
   });
 }
 

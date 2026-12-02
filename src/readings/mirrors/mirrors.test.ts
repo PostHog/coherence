@@ -265,7 +265,7 @@ test("files in a language the reading does not parse are counted by extension, s
     let out = "";
     const io = { out: (text: string): void => { out += text; }, err: (text: string): void => { out += text; } };
     assert.equal(await mirrorsCommand(root, [], io), 0);
-    assert.match(out, /in \d+ ms; not read: 4 \.swift files, 1 \.pyi file \(the reading parses TypeScript and JavaScript, Python, Rust and Markdown\)/);
+    assert.match(out, /in \d+ ms; not read: 4 \.swift files, 1 \.pyi file \(the reading parses TypeScript and JavaScript and Markdown\)/);
     out = "";
     assert.equal(await mirrorsCommand(root, ["--json"], io), 0);
     assert.deepEqual(JSON.parse(out).unread, { ".swift": 4, ".pyi": 1 });
@@ -275,7 +275,7 @@ test("files in a language the reading does not parse are counted by extension, s
     assert.ok(kept !== undefined);
     assert.deepEqual(kept.unread, { ".swift": 4, ".pyi": 1 });
     const text = orientMirrorText(kept, "coherence");
-    assert.match(text, new RegExp(`^Hand lists \\(the mirror reading at ${head.slice(0, 7)}, \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC; advisory\\): not read for 4 \\.swift files, 1 \\.pyi file; the reading parses TypeScript and JavaScript, Python, Rust and Markdown\\.$`));
+    assert.match(text, new RegExp(`^Hand lists \\(the mirror reading at ${head.slice(0, 7)}, \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} UTC; advisory\\): not read for 4 \\.swift files, 1 \\.pyi file; the reading parses TypeScript and JavaScript and Markdown\\.$`));
     assert.ok(text.length <= ORIENT_LINE_LIMIT);
 
     // A project mostly parsed code with a few stray unread files: orient adds nothing, and query mirrors still says them.

@@ -106,8 +106,6 @@
   "syntax": {
     "entrances": "rust-entrances.ts#RUST_ENTRANCES",
     "interfaces": "rust-scope.ts#RUST_INTERFACES",
-    "lists": "rust-lists.ts#rustListOf",
-    "mirrors": "rust-mirrors.ts#RUST_MIRRORS",
-    "mirrorsAdvice": "rust-mirrors-advice.ts#RUST_MIRRORS_ADVICE"
+    "lists": "rust-lists.ts#rustListOf"
   }
 }

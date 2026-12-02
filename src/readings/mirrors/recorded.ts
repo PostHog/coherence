@@ -58,7 +58,7 @@ function writeAtomically(path: string, text: string): void {
   renameSync(temporary, path);
 }
 
-/** 2: bounded mirror reading kept for Scope beside the hook's tiny reading.json, with authoritative drifted count and deduplicated rawMotifFiles. */
+/** 2: bounded mirror reading kept for Scope beside orient's reading.json, with authoritative drifted count and deduplicated rawMotifFiles. */
 const SCOPE_VERSION = 2;
 const SCOPE_RESTATEMENTS_CAP = 200;
 const SCOPE_APART_CAP = 100;
@@ -105,7 +105,7 @@ function cap<T>(items: readonly T[], limit: number): { kept: T[]; omitted: numbe
   return items.length <= limit ? { kept: [...items], omitted: 0 } : { kept: items.slice(0, limit), omitted: items.length - limit };
 }
 
-/** Keep a reading for the hooks (tiny `reading.json`) and for Scope (bounded `scope.json`). */
+/** Keep a reading for orient (`reading.json`) and a bounded projection for Scope (`scope.json`). */
 export function recordMirrors(root: string, reading: MirrorReading, now: () => Date = () => new Date()): RecordedMirrors {
   const at = now().toISOString();
   const alarms = alarmsOf(reading.groups);

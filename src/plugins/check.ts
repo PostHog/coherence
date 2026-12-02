@@ -56,7 +56,7 @@ import { declarationsOf, importsOf, isSourceFile } from "../economy/source.ts";
 import { DEFAULT_TEST_FOLDERS } from "../enforcement/config.ts";
 import { performRun } from "../enforcement/run.ts";
 import { detectedEntrances, readComponentInterfaces } from "../readings/scope/component-interfaces.ts";
-import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers } from "./languages.ts";
+import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "./languages.ts";
 import { DUTY_SINCE, type LoadedPlugin } from "./plugin.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "./registry.ts";
 import { proveVia, viaForm } from "./verify.ts";
@@ -238,8 +238,8 @@ type ReadingDuty = (typeof READING_DUTIES)[number];
 
 /** One duty's outcome. */
 export interface Duty {
-  /** A language plugin's duties, a mirrors plugin's duty, or a verifier's one per form it declares, as a bullet writes it ("[quint run]"). */
-  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | "mirrors" | ReadingDuty | `[${string}]`;
+  /** A language plugin's duties, optional mirrors slot/provider duties, or a verifier's one per form it declares, as a bullet writes it ("[quint run]"). */
+  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | "mirrors" | "mirrors slots" | ReadingDuty | `[${string}]`;
   verdict: "pass" | "fail" | "not run";
   reason: string;
 }
@@ -378,20 +378,210 @@ export async function checkPlugin(root: string, given: string): Promise<PluginCh
   const plugin = pluginAt(root, given);
   // A plugin that extends a language without providing it is held to that language's duties, as the adapter it wraps is.
   const isMirrors = plugin.manifest.provides?.mirrors === true || plugin.manifest.extends === "mirrors";
+  const hasMirrorsSlots = plugin.manifest.syntax?.mirrors !== undefined || plugin.manifest.syntax?.mirrorsAdvice !== undefined;
   const language = plugin.manifest.provides?.language ?? (plugin.manifest.extends === "mirrors" ? undefined : plugin.manifest.extends);
   const verifies = (plugin.manifest.verifiers ?? []).length > 0;
   if (language === undefined && !verifies && !isMirrors) throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language or mirrors nor proves a via form, so it owes no duty plugin check holds`);
   const languageDuties = language === undefined ? [] : await languageDutiesOf(plugin, language);
+  const mirrorsSlotDuties = language !== undefined && hasMirrorsSlots ? await mirrorsSlotDutiesOf(plugin, language) : [];
   const mirrorsDuties = isMirrors ? await mirrorsDutiesOf(plugin) : [];
   const verifierDuties = verifies ? await verifierDutiesOf(plugin) : [];
   const roles = [language, ...(isMirrors ? ["mirrors"] : []), ...(verifies ? ["verifier"] : [])].filter((r): r is string => r !== undefined);
-  return { plugin, language: roles.join(" + "), duties: [...languageDuties, ...mirrorsDuties, ...verifierDuties] };
+  return { plugin, language: roles.join(" + "), duties: [...languageDuties, ...mirrorsSlotDuties, ...mirrorsDuties, ...verifierDuties] };
 }
 
-/** A Mirrors provider/extender plugin held to a minimal scratch git repo: its module exports `mirrors`, `read` returns a valid MirrorReading, and `advise` (when present) returns an Advice array. */
+/** Heavy parsers/compilers and off-loop Mirrors modules forbidden from hook-fast runtime closures. */
+const HEAVY_IMPORT = /^(?:typescript|web-tree-sitter|tree-sitter(?:[-/].*)?|@babel\/parser|oxc-parser|@swc\/core|esbuild)(?:\/.*)?$/;
+
+function stripJsComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
+}
+
+/** Whether a named import/export specifier list contains only `type ...` specifiers (erased at runtime). */
+function allTypeSpecifiers(braced: string): boolean {
+  const parts = braced.split(",").map((p) => p.trim()).filter((p) => p !== "");
+  return parts.length > 0 && parts.every((p) => /^type\s+/.test(p));
+}
+
+/** Static runtime import/require specifiers of a JS/TS module (erased `import type` / `export type` excluded). */
+function staticRuntimeSpecifiers(source: string): string[] {
+  const clean = stripJsComments(source);
+  const specs: string[] = [];
+  const importExport = /\b(?:import|export)\s+(type\s+)?([\s\S]*?)\s+from\s+["']([^"']+)["']/g;
+  for (const m of clean.matchAll(importExport)) {
+    if (m[1] !== undefined) continue;
+    const clause = m[2]!.trim();
+    if (clause.startsWith("{") && clause.endsWith("}") && allTypeSpecifiers(clause.slice(1, -1))) continue;
+    specs.push(m[3]!);
+  }
+  const bareImport = /(?:^|[;\n])\s*import\s+["']([^"']+)["']/g;
+  for (const m of clean.matchAll(bareImport)) specs.push(m[1]!);
+  const req = /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
+  for (const m of clean.matchAll(req)) specs.push(m[1]!);
+  return specs;
+}
+
+function resolveLocalFile(fromFile: string, spec: string): string | undefined {
+  const base = resolve(dirname(fromFile), spec);
+  for (const candidate of [base, `${base}.ts`, `${base}.mts`, `${base}.js`, `${base}.mjs`, join(base, "index.ts"), join(base, "index.js")]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Check the static runtime import closure of a hook-fast plugin module:
+ * refuses heavy parsers/compilers (`typescript`, `web-tree-sitter`, `tree-sitter*`, etc.)
+ * and, when `forbidMirrorsCore` is true, refuses importing Coherence's off-loop reading
+ * (`mirrors.ts` or runtime `@posthog/coherence/plugin` / `src/plugins/api.ts`).
+ */
+export function heavyStaticImportsOf(entryFile: string, options: { forbidMirrorsCore?: boolean } = {}): string[] {
+  const forbidCore = options.forbidMirrorsCore !== false;
+  const visited = new Set<string>();
+  const violations: string[] = [];
+  const walk = (file: string): void => {
+    const abs = resolve(file);
+    if (visited.has(abs)) return;
+    visited.add(abs);
+    let text: string;
+    try {
+      text = readFileSync(abs, "utf8");
+    } catch {
+      return;
+    }
+    for (const spec of staticRuntimeSpecifiers(text)) {
+      if (HEAVY_IMPORT.test(spec)) {
+        violations.push(`${abs} statically imports heavy parser "${spec}"`);
+        continue;
+      }
+      const stem = spec.replace(/\.[^/.]+$/, "");
+      if (forbidCore && (spec === "@posthog/coherence/plugin" || stem === "src/plugins/api" || stem.endsWith("/src/plugins/api") || stem === "readings/mirrors/mirrors" || stem.endsWith("/readings/mirrors/mirrors"))) {
+        violations.push(`${abs} statically imports off-loop module "${spec}" (use import type or lazy import() inside read())`);
+        continue;
+      }
+      if (spec.startsWith(".")) {
+        const next = resolveLocalFile(abs, spec);
+        if (next !== undefined) {
+          const nextStem = next.replace(/\.[^/.]+$/, "");
+          if (forbidCore && (nextStem.endsWith(join("src", "plugins", "api")) || nextStem.endsWith(join("readings", "mirrors", "mirrors")))) {
+            violations.push(`${abs} statically imports off-loop module "${spec}"`);
+            continue;
+          }
+          walk(next);
+        }
+      }
+    }
+  };
+  walk(entryFile);
+  return violations;
+}
+
+/** Hold a language plugin's optional `syntax.mirrors` and `syntax.mirrorsAdvice` slots to their shape and hook-fast import rule. */
+async function mirrorsSlotDutiesOf(plugin: LoadedPlugin, language: string): Promise<Duty[]> {
+  return [
+    await guarded("mirrors slots", async (): Promise<Duty> => {
+      const problems: string[] = [];
+      const notes: string[] = [];
+      const adviceAt = plugin.manifest.syntax?.mirrorsAdvice;
+      if (adviceAt !== undefined) {
+        const adviceFile = resolve(plugin.dir, adviceAt.split("#")[0]!);
+        const heavy = heavyStaticImportsOf(adviceFile, { forbidMirrorsCore: true });
+        if (heavy.length > 0) return { name: "mirrors slots", verdict: "fail", reason: `mirrorsAdvice violates hook-fast rule: ${heavy.join("; ")}` };
+      }
+      const projects = checkProjects(plugin, language);
+      const sampleProject = "refusal" in projects ? undefined : projects[projects.length - 1]?.project;
+      const run = async (scratch: string): Promise<void> => {
+        const sampleFiles: { file: string; text: string }[] =
+          sampleProject === undefined
+            ? []
+            : sampleProject.language.files
+                .filter((f) => sampleProject.files[f] !== undefined)
+                .map((file) => ({ file, text: sampleProject.files[file]! }));
+        if (adviceAt !== undefined) {
+          const advice = syntaxOf(language, "mirrorsAdvice");
+          if (advice === undefined) problems.push(`syntax.mirrorsAdvice (${adviceAt}) loaded undefined`);
+          else {
+            if (typeof advice.migrationLanguage !== "string" || advice.migrationLanguage === "") problems.push("mirrorsAdvice.migrationLanguage must be a non-empty string");
+            if (!Array.isArray(advice.migrationPathspecs)) problems.push("mirrorsAdvice.migrationPathspecs must be an array");
+            if (!(advice.commentLead instanceof RegExp)) problems.push("mirrorsAdvice.commentLead must be a RegExp");
+            if (typeof advice.extractImports !== "function") problems.push("mirrorsAdvice.extractImports must be a function");
+            if (typeof advice.canonicalFile !== "function") problems.push("mirrorsAdvice.canonicalFile must be a function");
+            if (typeof advice.formatMigrationImport !== "function") problems.push("mirrorsAdvice.formatMigrationImport must be a function");
+            if (advice.migrationsOnly !== true) {
+              for (const fn of ["stripComments", "extractLists", "formatImport", "formatUniverseAdvice", "importedNames", "definedNames"] as const) {
+                if (typeof advice[fn] !== "function") problems.push(`mirrorsAdvice.${fn} must be a function when migrationsOnly is not set`);
+              }
+            }
+            let exercised = 0;
+            for (const { file, text } of sampleFiles) {
+              if (advice.acceptsFile?.(file) === false) continue;
+              exercised++;
+              const canon = advice.canonicalFile(file);
+              if (typeof canon !== "string") problems.push(`mirrorsAdvice.canonicalFile(${file}) did not return a string`);
+              const imps = advice.extractImports(file, text);
+              if (!(imps instanceof Set)) problems.push(`mirrorsAdvice.extractImports(${file}) did not return a Set`);
+              if (advice.migrationsOnly !== true && advice.stripComments !== undefined && advice.extractLists !== undefined && advice.definedNames !== undefined) {
+                const stripped = advice.stripComments(text);
+                if (typeof stripped !== "string") problems.push(`mirrorsAdvice.stripComments(${file}) did not return a string`);
+                const lists = advice.extractLists(stripped);
+                if (!Array.isArray(lists)) problems.push(`mirrorsAdvice.extractLists(${file}) did not return an array`);
+                const defs = advice.definedNames(text);
+                if (!(defs instanceof Set)) problems.push(`mirrorsAdvice.definedNames(${file}) did not return a Set`);
+              }
+            }
+            notes.push(`mirrorsAdvice hook-fast (${advice.migrationsOnly === true ? "migrations only" : "full"}, ${exercised} file(s))`);
+          }
+        }
+        const mirrorsAt = plugin.manifest.syntax?.mirrors;
+        if (mirrorsAt !== undefined) {
+          const extractor = syntaxOf(language, "mirrors");
+          const advice = syntaxOf(language, "mirrorsAdvice");
+          if (extractor === undefined || typeof extractor.extract !== "function") problems.push(`syntax.mirrors (${mirrorsAt}) exports no extract() function`);
+          else {
+            let exercised = 0;
+            let sets = 0;
+            let imports = 0;
+            for (const { file, text } of sampleFiles) {
+              if (advice?.acceptsFile?.(file) === false) continue;
+              exercised++;
+              const facts = await extractor.extract({ root: scratch, file, text, isTest: false });
+              if (facts === null || typeof facts !== "object" || !Array.isArray(facts.sets) || !Array.isArray(facts.values) || !Array.isArray(facts.imports)) {
+                problems.push(`mirrors.extract(${file}) did not return { sets, values, imports }`);
+                continue;
+              }
+              sets += facts.sets.length;
+              imports += facts.imports.length;
+            }
+            notes.push(`mirrors extracted ${sets} set(s), ${imports} import(s) over ${exercised} file(s)`);
+          }
+        }
+      };
+      if (sampleProject !== undefined) {
+        await inScratch(sampleProject, plugin, language, run);
+      } else {
+        const scratch = realpathSync(mkdtempSync(join(tmpdir(), "coherence-plugin-mslots-")));
+        try {
+          registerProjectPlugins(scratch, isDefault(plugin) ? [] : [plugin]);
+          await forProject(scratch, () => run(scratch));
+        } finally {
+          rmSync(scratch, { recursive: true, force: true });
+        }
+      }
+      return problems.length === 0
+        ? { name: "mirrors slots", verdict: "pass", reason: notes.join("; ") }
+        : { name: "mirrors slots", verdict: "fail", reason: problems.join("; ") };
+    }),
+  ];
+}
+
+/** A Mirrors provider/extender plugin held to a minimal scratch git repo: its module exports `mirrors`, obeys the hook-fast rule when providing `advise`, `read` returns a valid MirrorReading, and `advise` (when present) returns an Advice array. */
 async function mirrorsDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
   return [
     await guarded("mirrors", async (): Promise<Duty> => {
+      if (plugin.manifest.module !== undefined) {
+        const heavy = heavyStaticImportsOf(resolve(plugin.dir, plugin.manifest.module), { forbidMirrorsCore: true });
+        if (heavy.length > 0) return { name: "mirrors", verdict: "fail", reason: `mirrors provider violates hook-fast rule: ${heavy.join("; ")}` };
+      }
       const mod = await moduleOf(plugin);
       if (typeof mod.mirrors !== "function") return { name: "mirrors", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no mirrors factory` };
       const { execFileSync } = await import("node:child_process");
@@ -413,7 +603,7 @@ async function mirrorsDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
           const advised = provider.advise({ root: scratch, file: "src/c.ts", text: 'export const C = ["zqalpha", "zqbeta", "zqgamma"];\n', index: reading.advice });
           if (!Array.isArray(advised)) return { name: "mirrors", verdict: "fail", reason: `plugin ${plugin.name}'s advise() did not return an Advice[]` };
         }
-        return { name: "mirrors", verdict: "pass", reason: `read() returned a valid reading (${reading.sets} sets, ${reading.restatements.length} restatements)${typeof provider.advise === "function" ? " and advise() answered" : ""}` };
+        return { name: "mirrors", verdict: "pass", reason: `read() returned a valid reading (${reading.sets} sets, ${reading.restatements.length} restatements)${typeof provider.advise === "function" ? " and advise() answered hook-fast" : ""}` };
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }

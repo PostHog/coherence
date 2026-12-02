@@ -174,6 +174,8 @@ export const TYPESCRIPT_MIRRORS_ADVICE: MirrorAdviceSyntax = {
   canonicalFile: canonicalTsFile,
   isIndexFile: (file) => TS_INDEX_EXT.test(file),
   formatImport,
+  formatPrivatePrefix: (home) => `export it there as \`${home.name}\` first, then `,
+  formatPrivateSource: (home) => `; ${home.name} is not exported: export it in ${home.file} first, then import { ${home.name} } from it`,
   formatMigrationImport(arrow, fromFile, importExtension) {
     const at = arrow.to.lastIndexOf("::");
     const [mod, sym] = at < 0 ? [arrow.to, ""] : [arrow.to.slice(0, at), arrow.to.slice(at + 2)];

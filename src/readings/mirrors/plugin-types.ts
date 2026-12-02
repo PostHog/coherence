@@ -151,14 +151,19 @@ export interface MirrorAdviceSyntax {
   migrationLanguage: string;
   /** Git glob pathspecs for migration history scanning (e.g. `["*.py"]`). */
   migrationPathspecs: readonly string[];
+  /**
+   * When true, this plugin participates in git-mined migration arrows only
+   * (no constant/list/rule/parser/universe write-time advice for this language).
+   */
+  migrationsOnly?: true;
   /** Whether a file matched by the language's file rule is accepted for advice and migrations (default: true). */
   acceptsFile?(file: string): boolean;
   /** Line-start regex matching comments, used to check leading `@generated` headers. */
   commentLead: RegExp;
   /** Strip comments from source text while preserving string literals and line count. */
-  stripComments(text: string): string;
+  stripComments?(text: string): string;
   /** Find string list/set/tuple literals of 3+ strings in comment-stripped code. */
-  extractLists(code: string): AdviceListMatch[];
+  extractLists?(code: string): AdviceListMatch[];
   /** Extract canonical `"<module>::<symbol>"` value imports from file text. */
   extractImports(file: string, text: string): Set<string>;
   /** Canonical module identifier for a tracked file (e.g. `"src/foo"`, `"app.models"`). */
@@ -166,15 +171,19 @@ export interface MirrorAdviceSyntax {
   /** Whether a tracked file is a package/module index file (e.g. `index.ts`, `__init__.py`, `mod.rs`). */
   isIndexFile?(file: string): boolean;
   /** Format an import statement for reusing `home` from `fromFile`. */
-  formatImport(fromFile: string, home: Home, importExtension: boolean): string;
+  formatImport?(fromFile: string, home: Home, importExtension: boolean): string;
+  /** Format the prefix shown before `formatImport` when `home.exported` is false (e.g. `"export it there as \`NAME\` first, then "` in TypeScript). */
+  formatPrivatePrefix?(home: Home): string;
+  /** Format the suffix appended to a restatement's source when the chosen home is not public/exported. */
+  formatPrivateSource?(home: Pick<Home, "name" | "file">): string;
   /** Format a migration target import suggestion for `fromFile`. */
   formatMigrationImport(arrow: Pick<MigrationArrow, "language" | "to" | "targetFile">, fromFile: string, importExtension: boolean): string;
   /** Format write-time advice for a hand list matching a declared derivation universe. */
-  formatUniverseAdvice(u: AdviceUniverse, fromFile: string, writtenSize: number, importExtension: boolean, across: boolean, missing?: string): string;
+  formatUniverseAdvice?(u: AdviceUniverse, fromFile: string, writtenSize: number, importExtension: boolean, across: boolean, missing?: string): string;
   /** Names already imported in `text` or `existing`, so advice stays quiet when already imported. */
-  importedNames(text: string, existing: string): Set<string>;
+  importedNames?(text: string, existing: string): Set<string>;
   /** Top-level names defined in `text` (for move-vs-duplicate checks at session stop). */
-  definedNames(text: string): Set<string>;
+  definedNames?(text: string): Set<string>;
   /** Whether a file's text is mostly facts (constants and types, little or no logic). */
   mostlyFacts?(text: string): boolean;
   /** Whether a quoted string plays a constant's role (false for list members, map keys, markup attributes, enum definitions). */

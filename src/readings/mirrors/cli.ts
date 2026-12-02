@@ -22,7 +22,7 @@
 
 import { execFileSync } from "../../lifecycle/work-meter.ts";
 import type { Io } from "../../journal/cli.ts";
-import { MirrorUnable, readMirrors, RULES, type MirrorReading } from "./mirrors.ts";
+import { MirrorUnable, readMirrors, rulesDigest, type MirrorReading } from "./mirrors.ts";
 import { keptDeclines, recordAdviceIndex, tuningAt, tuningProposals, tuningText } from "./advice.ts";
 import { alarmsOf, baseComparisonText, compareWithBase, MIRRORS_USAGE, paradigmsText, proposalsOf, readingText, restatementCounts, restatementsText, surfaced } from "./policy.ts";
 import { earlierCounts, lastMirrors, lastMirrorsScope, recordCounts, recordMirrors } from "./recorded.ts";
@@ -84,7 +84,7 @@ export async function mirrorsCommand(root: string, argv: readonly string[], io: 
   if (parsed.refresh) {
     const head = headCommit(root);
     const scope = lastMirrorsScope(root);
-    if (head === undefined || (lastMirrors(root)?.commit === head && scope?.commit === head && scope.rules === RULES)) return 0;
+    if (head === undefined || (lastMirrors(root)?.commit === head && scope?.commit === head && scope.rules === rulesDigest(root))) return 0;
   }
   // Only HEAD with the default options is what orient may stand on.
   const keep = parsed.rev === undefined && parsed.history && !parsed.all;

@@ -66,4 +66,4 @@ export { effectMotifsOf, extractEffectFunctions, type FunctionEffects } from "..
 export { adviceMigrationsOf, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf } from "../readings/mirrors/migrations.ts";
 export { extractImports, formatMigrationImport, inScope, isSameLogicalSymbol, lcaFolder, splitImport } from "../readings/mirrors/import-scan.ts";
 export { ADVICE_CLASSES, ADVICE_VERSION, adviceFor, adviceForCore, adviceForProvider, loadAdvice, mostlyFacts, pathEntry, recordAdviceIndex, sameRole, sessionAdvice, structured, tuningAt, tuningOf, tuningProposals, withoutComments, type Advice, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Decline, type Home, type TuningProposal } from "../readings/mirrors/advice.ts";
-export { MirrorUnable, RULES, defaultMirrorsProvider, readMirrors, readMirrorsCore, regexAlternations, stringAlternations } from "../readings/mirrors/mirrors.ts";
+export { MirrorUnable, RULES, defaultMirrorsProvider, readMirrors, readMirrorsCore, regexAlternations, rulesDigest, stringAlternations } from "../readings/mirrors/mirrors.ts";

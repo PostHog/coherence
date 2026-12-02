@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync,
 import { dirname, join, posix } from "node:path";
 import { fileStemOf } from "../../journal/session-token.ts";
 import { globPattern } from "../../enforcement/config.ts";
-import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
+import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
 import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
 import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, splitImport } from "./import-scan.ts";
 import type { MigrationArrow } from "./model.ts";
@@ -495,7 +495,7 @@ export interface Advice {
 /** Whether a text binds a name at its top level: delegates to the file's language plugin when `file` is given. */
 export function definesName(text: string, name: string, file?: string): boolean {
   const found = file === undefined ? undefined : adviceSyntaxForFile(file);
-  if (found !== undefined) return found.syntax.definedNames(text).has(name);
+  if (found?.syntax.definedNames !== undefined) return found.syntax.definedNames(text).has(name);
   return definedNamesFallback(text).has(name);
 }
 
@@ -605,18 +605,42 @@ function factsIn(text: string): boolean {
   return facts >= 2 && code <= 1 && !/^(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b/m.test(text);
 }
 
+/** Bounded on-demand reachability over `importsOf` (falling back to optional precomputed `reaches`), so `advice.json` never pays for a materialized transitive closure. */
+function doesReach(loaded: Loaded, from: string, target: string): boolean {
+  if (loaded.index.reaches?.[from]?.includes(target) === true) return true;
+  const edges = loaded.index.importsOf;
+  if (edges === undefined) return false;
+  const seen = new Set<string>();
+  const stack = [...(edges[from] ?? [])];
+  while (stack.length > 0 && seen.size < 400) {
+    const next = stack.pop()!;
+    if (next === target) return true;
+    if (seen.has(next)) continue;
+    seen.add(next);
+    stack.push(...(edges[next] ?? []));
+  }
+  return false;
+}
+
 const APART = new Set(["plugins", "bench", "mods"]);
 
 function reuse(loaded: Loaded, from: string, home: Home, syntax: MirrorAdviceSyntax, whole = ""): string {
+  const fromLang = languageOfFile(from);
+  const homeLang = languageOfFile(home.file);
+  if (fromLang !== undefined && homeLang !== undefined && fromLang !== homeLang) {
+    return `Keep one source (${home.file}:${home.line}) and hold ${from} equal to it by a test or generated file${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
+  }
   const top = (f: string): string => f.split("/")[0] ?? "";
   if (APART.has(top(home.file)) && !APART.has(top(from))) return `Keep it in the core: name it in ${from}, and hold ${home.file}'s \`${home.name}\` equal to it by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
   const back = APART.has(top(from)) && top(from) !== top(home.file) ? undefined : reversed(loaded, from, home, whole);
   if (back !== undefined) return back;
-  if (loaded.index.reaches?.[home.file]?.includes(from) === true) return `${home.file} imports ${from}, so importing back would make a cycle: move \`${home.name}\` to a module both can import, and import it in both.`;
+  if (doesReach(loaded, home.file, from)) return `${home.file} imports ${from}, so importing back would make a cycle: move \`${home.name}\` to a module both can import, and import it in both.`;
   const move = joinsPrograms(loaded, from, home);
   if (move !== undefined) return move;
   const across = top(from) !== top(home.file) && (APART.has(top(from)) || APART.has(top(home.file)));
-  const steps = `${home.exported ? "" : `export it there as \`${home.name}\` first, then `}${syntax.formatImport(from, home, loaded.index.importExtension)}`;
+  const privatePrefix = home.exported ? "" : (syntax.formatPrivatePrefix?.(home) ?? `make \`${home.name}\` public there first, then `);
+  const importStep = syntax.formatImport?.(from, home, loaded.index.importExtension) ?? `import \`${home.name}\` from ${home.file}`;
+  const steps = `${privatePrefix}${importStep}`;
   if (!across) return `Reuse it: ${steps}.`;
   return `Reuse it: ${steps}; if ${from} cannot import from ${home.file}, hold the copy equal by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
 }
@@ -722,9 +746,12 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
     }
   }
 
+  // Migration-only language plugins (e.g. Python before full Mirrors calibration) stop after migration arrows.
+  if (syntax.migrationsOnly === true || syntax.extractLists === undefined) return [...out.values()];
+
   let imported: Set<string> | undefined;
   const imports = (name: string): boolean => {
-    imported ??= syntax.importedNames(text, existing);
+    imported ??= syntax.importedNames?.(text, existing) ?? new Set<string>();
     return imported.has(name);
   };
   const dirs = loaded.index.packageDirs ?? [];
@@ -733,12 +760,12 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
   const runs = new Set(loaded.index.runs ?? []);
   const skip = (home: Home & { copies: string[] }): boolean => home.file === file || home.copies.includes(file) || imports(home.name) || packageOf(home.file) !== mine || runs.has(home.file) || tuning?.files.some((f) => f.test(home.file)) === true;
 
-  const code = syntax.stripComments(text);
+  const code = syntax.stripComments !== undefined ? syntax.stripComments(text) : text;
   let bound: Set<string> | undefined;
   const add = (cls: AdviceClass, home: Home & { copies: string[] }, body: string, values: string[] = []): void => {
     const family = `${cls}:${home.file}:${home.name}`;
     if (out.has(family) || tuning?.off.includes(cls) === true || tunedValues(tuning, values)) return;
-    bound ??= syntax.definedNames(text);
+    bound ??= syntax.definedNames?.(text) ?? new Set<string>();
     out.set(family, { family, cls, home: { name: home.name, file: home.file, line: home.line, exported: home.exported }, values, text: `${body} ${reuse(loaded, file, home, syntax, existing === "" ? text : existing)}`, ...(bound.has(home.name) ? { second: true as const } : {}) });
   };
 
@@ -763,7 +790,7 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
     if (equal.length > 0) {
       const named = equal.filter((l) => l.unnamed !== true);
       if (named.length > 0) {
-        const { home: l, also } = oneHome(loaded, named, (bound ??= syntax.definedNames(text)));
+        const { home: l, also } = oneHome(loaded, named, (bound ??= syntax.definedNames?.(text) ?? new Set<string>()));
         add("list", l, `Restatement: this list is \`${l.name}\` in ${l.file}:${l.line}${also}.`, [...l.members]);
       } else {
         const l = equal[0]!;
@@ -791,12 +818,14 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
 
     if (tuning?.off.includes("universe") === true || (existing !== "" && existing.includes(list.raw))) continue;
     let matchedUniverse = false;
-    if (loaded.byUniverseMember.size > 0) {
+    if (loaded.byUniverseMember.size > 0 && syntax.formatUniverseAdvice !== undefined) {
       const overlap = new Map<AdviceUniverse, number>();
       for (const mem of written) {
         for (const u of loaded.byUniverseMember.get(mem) ?? []) {
+          const uLang = languageOfFile(u.file);
+          if (uLang !== undefined && uLang !== found.language) continue;
           if (u.file === file || packageOf(u.file) !== mine || runs.has(u.file) || tuning?.files.some((f) => f.test(u.file)) === true) continue;
-          if (loaded.index.reaches?.[u.file]?.includes(file) === true || loaded.index.importsOf?.[u.file]?.includes(file) === true || u.typeDeps?.includes(file) === true) continue;
+          if (doesReach(loaded, u.file, file) || loaded.index.importsOf?.[u.file]?.includes(file) === true || u.typeDeps?.includes(file) === true) continue;
           if (u.kind === "enum" && (code.includes(`Object.values(${u.name})`) || code.includes(`in ${u.name}`))) continue;
           if (u.kind === "keys" && (code.includes(`Object.keys(${u.name})`) || code.includes(`${u.name}.keys()`))) continue;
           overlap.set(u, (overlap.get(u) ?? 0) + 1);
@@ -864,7 +893,7 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
     for (const r of syntax.extractRegexes(code)) {
       const matched = (loaded.byRegex.get(exactRegexKey(r.pattern, r.flags)) ?? []).filter((h) => !skip(h));
       if (matched.length === 0) continue;
-      const { home: h, also } = oneHome(loaded, matched, (bound ??= syntax.definedNames(text)));
+      const { home: h, also } = oneHome(loaded, matched, (bound ??= syntax.definedNames?.(text) ?? new Set<string>()));
       add("rule", h, `Restatement: this pattern is \`${h.name}\` in ${h.file}:${h.line}${also}.`);
     }
   }
@@ -872,7 +901,7 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
     for (const members of syntax.extractEqualsChains(code)) {
       const matched = (loaded.bySet.get(setKey(members)) ?? []).filter((h) => !skip(h));
       if (matched.length === 0) continue;
-      const { home: h, also } = oneHome(loaded, matched, (bound ??= syntax.definedNames(text)));
+      const { home: h, also } = oneHome(loaded, matched, (bound ??= syntax.definedNames?.(text) ?? new Set<string>()));
       add("rule", h, `Restatement: this chain of string tests accepts what \`${h.name}\` in ${h.file}:${h.line} accepts${also}.`);
     }
   }
