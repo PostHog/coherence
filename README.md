@@ -36,10 +36,24 @@ For the full setup, adopting one folder of a monorepo, and platform requirements
 - Machine-checkable **specs** keep the documentation of your architecture in agreement with the code it describes
 - Perturbation-based **test validation**, called refutation, ensures your agents didn’t write fake tests
 - **Chokepoints** use your language server to ensure that security-sensitive surfaces are precisely documented and monitored. If an agent bypasses your defined security checks, it's warned immediately.
+- **Mirrors** catch duplicated definitions, hand-typed lists, and retired imports before an edit lands—pointing agents to the existing export, replacement import, or type to derive from
 - Agent **decisions and practices** are stored alongside project code, distilling millions of tokens of context into easy-to-read summaries, preventing re-litigation and re-discovery of settled directions
 - A web UI for **understanding your project and its history as it evolves**: a 3D view of its components and how much each changes, with agents' reads and edits lit as they happen, and a view of how components connect and where work enters
 
 When an agent starts diverging from your project's architecture goals, Coherence can detect and warn that agent in the same turn, spending less inference at review time. Instead of accreting entropy and slop, your agents build a compass toward order and complexity reduction.
+
+### Mirrors
+
+Agents tend to re-type lists, constants, parsers, and old imports instead of reusing what the codebase already has. **Mirrors** catches four classes of drift:
+
+| Mirror | Example | How it's detected |
+|---|---|---|
+| **Duplicated definitions** *(restatements)* | Copying `["public", "unlisted", "private"]`, a constant, a regex, or a JSON parser into another file | Parses production code for repeated lists, constants, regexes, `===` chains, and parsers; skips tests, generated code, and platform words; ranks drifted copies first |
+| **Hand-typed lists** *(hand lists)* | Writing `["pass", "fail", "not run"]` when `type Verdict`, an enum, an object's keys, or a folder's files already define it | Compares written string arrays against exported union types, string enums, registry object keys, and sibling files in the same folder |
+| **Import migrations** *(migration arrows)* | Re-introducing `node:child_process::spawnSync` after a folder moved to an internal `work-meter` wrapper | Streams git history (TS/JS and Python) for one-way import swaps where the old import is shrinking within a folder |
+| **Repeated I/O patterns** *(motifs)* | Hand-rolling `mkdirSync + writeFileSync + renameSync` when `writeAtomically` already wraps it | Clusters rare I/O and browser API combinations repeated across 3+ files and pairs them with any existing exported wrapper |
+
+**How it works:** `coherence query mirrors` runs in the background against git objects at `HEAD` and writes two small snapshots under `.coherence/mirrors/`—`advice.json` for hooks and `scope.json` for Scope's **Mirrors** tab. On every edit (`PreToolUse`), Coherence runs a ~2 ms plain-text check against `advice.json` (no LLM, no compiler pass), speaks once per issue per session, never blocks, and can be tuned in `coherence.config.json`.
 
 ## Make it yours
 

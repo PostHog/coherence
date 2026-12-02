@@ -548,3 +548,87 @@ test("a write that binds the home's own name is said at the stop, and only when 
     }
   }
 });
+
+test("write-time advice discourages first-time hand lists that mirror a declared union, enum, registry object, or local folder", async () => {
+  const root = await warmed({
+    "packages/other/package.json": JSON.stringify({ name: "zqother" }),
+    "src/flow/stages.ts": 'export type ZqStage = "zqdraft" | "zqreview" | "zqshipped" | "zqarchived";\n',
+    "src/flow/channels.ts": 'export enum ZqChannel { Email = "zqemail", Slack = "zqslack", Webhook = "zqwebhook" }\n',
+    "src/flow/driver-types.ts": 'export type ZqDriver = "zqpg" | "zqsqlite" | "zqduck";\nexport const DRIVER_COUNT = 3;\n',
+    "src/flow/drivers.ts": 'import type { ZqDriver } from "./driver-types.ts";\nexport const ZQ_DRIVERS: Record<ZqDriver, number> = { zqpg: 1, zqsqlite: 2, zqduck: 3 };\n',
+    "src/flow/config-shape.ts": 'export interface ZqCfg { zqhost: string; zqport: string; zqdb: string }\nexport const DEFAULT_ZQ_CFG: ZqCfg = { zqhost: "localhost", zqport: "5432", zqdb: "app" };\n',
+    "src/mods/alpha.ts": "export const a = 1;\n",
+    "src/mods/beta.ts": "export const b = 2;\n",
+    "src/mods/gamma.ts": "export const g = 3;\n",
+    "src/mods/delta.ts": "export const d = 4;\n",
+    "src/mods/epsilon.ts": "export const e = 5;\n",
+    "src/mods/zeta.ts": "export const z = 6;\n",
+  });
+  try {
+    const say = async (file: string, content: string): Promise<string> => {
+      rmSync(join(root, ".coherence", "mirrors", "advised"), { recursive: true, force: true });
+      return (await preToolUse(root, "Write", { file_path: join(root, file), content })).context;
+    };
+
+    // 1. Exported string-literal union: exact match anywhere in same package, local 1-missing near match in same folder; cross-folder partial, same-file, and other-package stay quiet.
+    assert.match(
+      await say("src/feature/board.ts", 'export const STAGES = ["zqdraft", "zqreview", "zqshipped", "zqarchived"];\n'),
+      /Hand list: these match `type ZqStage` in src\/flow\/stages\.ts:1\. Export a `const` tuple \(`as const`\) there, derive `type ZqStage = \(typeof …\)\[number\]`/,
+      "exact union hand list is discouraged with tuple-derivation guidance"
+    );
+    assert.match(
+      await say("src/flow/summary.ts", 'export const ACTIVE = ["zqdraft", "zqreview", "zqshipped"];\n'),
+      /Hand list: these match 3 of 4 members of `type ZqStage` in src\/flow\/stages\.ts:1 \(missing "zqarchived"\)/,
+      "local 1-missing near match catches already-drifted first-time hand list"
+    );
+    assert.equal(await say("src/feature/partial.ts", 'export const ACTIVE = ["zqdraft", "zqreview", "zqshipped"];\n'), "", "cross-folder partial subset stays silent");
+    assert.equal(await say("src/flow/stages.ts", 'export const ZQ_STAGES = ["zqdraft", "zqreview", "zqshipped", "zqarchived"] as const;\n'), "", "same file stays silent");
+    assert.equal(await say("packages/other/board.ts", 'export const STAGES = ["zqdraft", "zqreview", "zqshipped", "zqarchived"];\n'), "", "another package stays silent");
+
+    // 2. Exported string enum: suggests Object.values(Enum); silent when already using Object.values.
+    assert.match(
+      await say("src/feature/notify.ts", 'export const CHANNELS = ["zqemail", "zqslack", "zqwebhook"];\n'),
+      /Hand list: these match `enum ZqChannel` in src\/flow\/channels\.ts:1\. Reuse it: import \{ ZqChannel \} from "\.\.\/flow\/channels\.ts", then derive with `Object\.values\(ZqChannel\)`/,
+      "string enum hand list suggests Object.values"
+    );
+    assert.equal(
+      await say("src/feature/notify-ok.ts", 'import { ZqChannel } from "../flow/channels.ts";\nexport const CHANNELS = Object.values(ZqChannel);\nconst fallback = ["zqemail", "zqslack", "zqwebhook"];\n'),
+      "",
+      "file already calling Object.values stays silent"
+    );
+
+    // 3. Exported registry object keys: suggests Object.keys(REGISTRY); upstream source file (type-only dep) and named record shapes stay silent.
+    assert.match(
+      await say("src/feature/db.ts", 'export const DRIVERS = ["zqpg", "zqsqlite", "zqduck"];\n'),
+      /Hand list: these match `type ZqDriver` in src\/flow\/driver-types\.ts:1/,
+      "when both union and Record<Union> exist, union wins on priority"
+    );
+    const loaded = loadAdvice(root)!;
+    const keysOnly = { ...loaded, byUniverseMember: new Map([...loaded.byUniverseMember].map(([k, v]) => [k, v.filter((u) => u.kind === "keys")])) };
+    const keysHit = adviceFor(keysOnly, "src/feature/db.ts", 'export const DRIVERS = ["zqpg", "zqsqlite", "zqduck"];\n');
+    assert.equal(keysHit.length, 1);
+    assert.match(keysHit[0]!.text, /keys of `ZQ_DRIVERS` in src\/flow\/drivers\.ts:2\. Reuse it: import \{ ZQ_DRIVERS \} from "\.\.\/flow\/drivers\.ts", then derive with `Object\.keys\(ZQ_DRIVERS\)`/);
+    assert.deepEqual(
+      adviceFor(keysOnly, "src/flow/driver-types.ts", 'export const DRIVERS = ["zqpg", "zqsqlite", "zqduck"];\n'),
+      [],
+      "upstream source file imported via import type is never flagged against downstream Record<SourceType, ...>"
+    );
+    assert.equal(await say("src/feature/cfg.ts", 'export const FIELDS = ["zqhost", "zqport", "zqdb"];\n'), "", "object typed as a named record interface is never a registry universe");
+
+    // 4. On-demand local folder check: 5 of 6 sibling filenames in src/mods/ fire; unrelated/generic strings stay silent.
+    assert.match(
+      await say("src/mods/registry.ts", 'export const ALL = ["alpha", "beta", "gamma", "delta", "epsilon"];\n'),
+      /Hand list: these match 5 of 6 files in `src\/mods\/`\. Derive the list from the folder or a registry/,
+      "on-demand local folder check catches hand-enumerated sibling filenames"
+    );
+    assert.equal(await say("src/mods/other.ts", 'export const OTHER = ["one", "two", "three", "four", "five"];\n'), "", "unrelated strings stay silent");
+
+    // 5. Tuning: restatements.advice.off: ["universe"] silences universe advice while leaving named list advice active.
+    writeFileSync(join(root, "coherence.config.json"), JSON.stringify({ restatements: { advice: { off: ["universe"] } } }));
+    assert.equal(await say("src/feature/board.ts", 'export const STAGES = ["zqdraft", "zqreview", "zqshipped", "zqarchived"];\n'), "", "off: universe silences union advice");
+    assert.equal(await say("src/mods/registry.ts", 'export const ALL = ["alpha", "beta", "gamma", "delta", "epsilon"];\n'), "", "off: universe silences local folder advice");
+    assert.match(await say("src/feature/stdio.ts", 'export const MY = ["zqpipe", "zqignore", "zqinherit", "zqoverlapped"];\n'), /this list is `STDIO`/, "off: universe leaves list advice active");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
