@@ -47,6 +47,7 @@ export function whenText(trigger: PracticeTrigger): string {
   if (trigger.kind === "command") return `When you run \`${trigger.words}\``;
   if (trigger.kind === "edit") return `When you edit \`${trigger.glob}\`${trigger.adding ? ` adding \`${trigger.adding}\`` : ""}`;
   if (trigger.kind === "defect") return `When a defect is recorded, classified or closed as \`${trigger.class}\``;
+  if (trigger.kind === "revise") return "When committing a revision without closure";
   return "On purpose";
 }
 
@@ -68,7 +69,7 @@ export function whenYou(practices: readonly Pick<ScopePractice, "id" | "triggers
       lines.set(when, line);
     }
   }
-  const order: Record<PracticeTrigger["kind"], number> = { command: 0, edit: 1, defect: 2, explicit: 3 };
+  const order: Record<PracticeTrigger["kind"], number> = { command: 0, edit: 1, defect: 2, revise: 3, explicit: 4 };
   return [...lines.values()].sort((a, b) => order[a.kind] - order[b.kind] || a.when.localeCompare(b.when));
 }
 

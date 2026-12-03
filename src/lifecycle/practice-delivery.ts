@@ -14,13 +14,16 @@
 
 import { readProjectText, spawnSync } from "../core/index.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
-import { loadSpecModel, projectPractices, type SpecModel } from "../spec/model.ts";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { SPEC_SUFFIX, loadSpecModel, projectPractices, type SpecModel } from "../spec/model.ts";
 import { PRACTICE_SUFFIX, firedBy, parsePractices, renderPractice, triggerText, type ToolUse } from "../spec/practice.ts";
 import { KERNEL_PREFIX, isCoherenceTree, kernelPractices, type ModelPractice } from "../spec/practices.ts";
+import { isTestPath } from "../adapters/adapter.ts";
 import { configIgnore, underIgnored } from "../adapters/project-files.ts";
+import { DEFAULT_TEST_FOLDERS, enforcedLanguageOf, readEnforcementConfig, type EnforcementConfig } from "../enforcement/config.ts";
+import { forProject, languageOfFile } from "../plugins/languages.ts";
 import { loadJournal } from "../journal/store.ts";
-import type { Enactment } from "../journal/record.ts";
+import type { Enactment, JournalRecord } from "../journal/record.ts";
 import { holdsProject, projectRoot, within } from "./project.ts";
 import { shellCommandOf, simpleCommands, type SimpleCommand } from "./shell-writes.ts";
 import { fileStemOf } from "../core/index.ts";
@@ -102,6 +105,470 @@ function useByRoot(root: string, cwd: string, use: ToolUse): Map<string, ToolUse
   return out;
 }
 
+/* ----------------------------------------------------------- revise */
+
+/** Global git options before the subcommand that consume the next word as their value. */
+const GIT_GLOBAL_VALUED: ReadonlySet<string> = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--super-prefix",
+  "--list-cmds",
+]);
+
+/** `git commit` long options that require the next word when written without `=`. */
+const COMMIT_LONG_VALUED: ReadonlySet<string> = new Set([
+  "--message",
+  "--file",
+  "--reuse-message",
+  "--reedit-message",
+  "--fixup",
+  "--squash",
+  "--template",
+  "--author",
+  "--date",
+  "--cleanup",
+  "--trailer",
+  "--pathspec-from-file",
+]);
+
+/** `git commit` short options that consume the rest of the cluster or the next word. */
+const COMMIT_SHORT_VALUED = "mFCct";
+
+/** `git commit` flags that inspect without creating a commit. */
+const COMMIT_NOOP_FLAGS: ReadonlySet<string> = new Set(["--dry-run", "--short", "--porcelain", "--long", "-h", "--help", "--version"]);
+
+interface ParsedGitCommand {
+  subcommand: string;
+  args: string[];
+  /** Effective working directory after applying any `-C <dir>` flags onto `baseDir`. */
+  dir: string;
+}
+
+interface ParsedGitAdd {
+  dir: string;
+  all: boolean;
+  update: boolean;
+  paths: string[];
+}
+
+interface ParsedGitCommit {
+  dir: string;
+  all: boolean;
+  amend: boolean;
+  include: boolean;
+  paths: string[];
+  /** `git add` commands appearing earlier in the same shell call (cleared by `git reset`). */
+  priorAdds: ParsedGitAdd[];
+}
+
+function parseGitCommand(cmd: SimpleCommand, cwd: string): ParsedGitCommand | undefined {
+  const words = cmd.words;
+  let start = 0;
+  while (start < words.length && (/^[A-Za-z_]\w*=/.test(words[start]!) || ["sudo", "command", "nohup", "time", "env"].includes(words[start]!))) start += 1;
+  const program = words[start];
+  if (program === undefined || program.split("/").at(-1) !== "git") return undefined;
+  let dir = cmd.dir === undefined || cmd.dir === "" ? cwd : resolve(cwd, cmd.dir);
+  let i = start + 1;
+  while (i < words.length) {
+    const word = words[i]!;
+    if (word === "--") {
+      i += 1;
+      break;
+    }
+    if (!word.startsWith("-")) break;
+    if (word === "-C") {
+      const next = words[i + 1];
+      if (next !== undefined) dir = resolve(dir, next);
+      i += 2;
+      continue;
+    }
+    if (word.startsWith("-C") && word.length > 2) {
+      dir = resolve(dir, word.slice(2));
+      i += 1;
+      continue;
+    }
+    if (GIT_GLOBAL_VALUED.has(word)) {
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  const subcommand = words[i];
+  if (subcommand === undefined) return undefined;
+  return { subcommand, args: words.slice(i + 1), dir };
+}
+
+function parseGitCommitArgs(dir: string, args: readonly string[], priorAdds: ParsedGitAdd[]): ParsedGitCommit | undefined {
+  let all = false;
+  let amend = false;
+  let include = false;
+  let ended = false;
+  const paths: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i]!;
+    if (ended) {
+      paths.push(word);
+      continue;
+    }
+    if (word === "--") {
+      ended = true;
+      continue;
+    }
+    if (COMMIT_NOOP_FLAGS.has(word)) return undefined;
+    if (word === "--all") {
+      all = true;
+      continue;
+    }
+    if (word === "--amend") {
+      amend = true;
+      continue;
+    }
+    if (word === "--include") {
+      include = true;
+      continue;
+    }
+    if (word === "--only") {
+      include = false;
+      continue;
+    }
+    if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      if (eq === -1 && COMMIT_LONG_VALUED.has(word)) i += 1;
+      continue;
+    }
+    if (word.startsWith("-") && word.length > 1) {
+      for (let k = 1; k < word.length; k += 1) {
+        const ch = word[k]!;
+        if (ch === "h") return undefined;
+        if (ch === "a") all = true;
+        else if (ch === "i") include = true;
+        else if (ch === "o") include = false;
+        else if (COMMIT_SHORT_VALUED.includes(ch)) {
+          if (k === word.length - 1) i += 1;
+          break;
+        } else if (ch === "S" || ch === "u") {
+          // Optional inline value (-S<keyid>, -uno): never consumes next word, but stops cluster scan.
+          if (k < word.length - 1) break;
+        }
+      }
+      continue;
+    }
+    paths.push(word);
+  }
+  return { dir, all, amend, include, paths, priorAdds: [...priorAdds] };
+}
+
+function parseGitAddArgs(dir: string, args: readonly string[]): ParsedGitAdd | undefined {
+  let all = false;
+  let update = false;
+  let ended = false;
+  const paths: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i]!;
+    if (ended) {
+      paths.push(word);
+      continue;
+    }
+    if (word === "--") {
+      ended = true;
+      continue;
+    }
+    if (word === "--dry-run" || word === "-n" || word === "-h" || word === "--help") return undefined;
+    if (word === "--all" || word === "--no-ignore-removal") {
+      all = true;
+      continue;
+    }
+    if (word === "--update") {
+      update = true;
+      continue;
+    }
+    if (word.startsWith("--")) {
+      if (word === "--pathspec-from-file" || word === "--chmod") i += 1;
+      continue;
+    }
+    if (word.startsWith("-") && word.length > 1) {
+      for (let k = 1; k < word.length; k += 1) {
+        const ch = word[k]!;
+        if (ch === "n" || ch === "h") return undefined;
+        if (ch === "A") all = true;
+        else if (ch === "u") update = true;
+      }
+      continue;
+    }
+    paths.push(word);
+  }
+  return { dir, all, update, paths };
+}
+
+function extractGitCommits(commands: readonly SimpleCommand[], cwd: string): ParsedGitCommit[] {
+  const commits: ParsedGitCommit[] = [];
+  let priorAdds: ParsedGitAdd[] = [];
+  for (const cmd of commands) {
+    const parsed = parseGitCommand(cmd, cwd);
+    if (parsed === undefined) continue;
+    if (parsed.subcommand === "add") {
+      const add = parseGitAddArgs(parsed.dir, parsed.args);
+      if (add !== undefined) priorAdds.push(add);
+    } else if (parsed.subcommand === "reset") {
+      priorAdds = [];
+    } else if (parsed.subcommand === "commit") {
+      const commit = parseGitCommitArgs(parsed.dir, parsed.args, priorAdds);
+      if (commit !== undefined) commits.push(commit);
+    }
+  }
+  return commits;
+}
+
+function gitLine(cwd: string, args: readonly string[]): string | undefined {
+  const out = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (out.status !== 0) return undefined;
+  const trimmed = out.stdout.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function gitNullLines(cwd: string, args: readonly string[]): string[] | undefined {
+  const out = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (out.status !== 0) return undefined;
+  return out.stdout.split("\0").filter((entry) => entry !== "");
+}
+
+function pathsForRoot(root: string, cmdDir: string, rawPaths: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of rawPaths) {
+    if (raw === "") continue;
+    if (raw.startsWith(":")) {
+      if (resolve(cmdDir) === resolve(root)) out.push(raw);
+      continue;
+    }
+    const abs = resolve(cmdDir, raw);
+    if (!within(root, abs)) continue;
+    const rel = relative(root, abs).split(sep).join("/");
+    out.push(rel === "" ? "." : rel);
+  }
+  return out;
+}
+
+function candidateFilesForCommit(root: string, commit: ParsedGitCommit): Set<string> {
+  const files = new Set<string>();
+  const addAll = (list: string[] | undefined): void => {
+    for (const f of list ?? []) files.add(f);
+  };
+  if (!within(root, commit.dir) && !within(commit.dir, root)) return files;
+
+  const commitPaths = pathsForRoot(root, commit.dir, commit.paths);
+  if (commit.paths.length > 0 && !commit.include) {
+    if (commitPaths.length > 0) {
+      addAll(gitNullLines(root, ["diff", "--cached", "--name-only", "-z", "--relative", "--", ...commitPaths]));
+      addAll(gitNullLines(root, ["diff", "--name-only", "-z", "--relative", "--", ...commitPaths]));
+    }
+    return files;
+  }
+
+  addAll(gitNullLines(root, ["diff", "--cached", "--name-only", "-z", "--relative"]));
+  if (commit.all) {
+    addAll(gitNullLines(root, ["diff", "--name-only", "-z", "--relative"]));
+  }
+  if (commitPaths.length > 0) {
+    addAll(gitNullLines(root, ["diff", "--name-only", "-z", "--relative", "--", ...commitPaths]));
+  }
+  for (const add of commit.priorAdds) {
+    if (!within(root, add.dir) && !within(add.dir, root)) continue;
+    const addPaths = pathsForRoot(root, add.dir, add.paths);
+    if (add.all || addPaths.includes(".")) {
+      addAll(gitNullLines(root, ["diff", "--name-only", "-z", "--relative"]));
+      addAll(gitNullLines(root, ["ls-files", "--others", "--exclude-standard", "-z"]));
+    } else if (add.update) {
+      if (addPaths.length > 0) addAll(gitNullLines(root, ["diff", "--name-only", "-z", "--relative", "--", ...addPaths]));
+      else addAll(gitNullLines(root, ["diff", "--name-only", "-z", "--relative"]));
+    } else if (addPaths.length > 0) {
+      addAll(gitNullLines(root, ["diff", "--name-only", "-z", "--relative", "--", ...addPaths]));
+      addAll(gitNullLines(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...addPaths]));
+    }
+  }
+  return files;
+}
+
+/**
+ * The merge-base between HEAD and this branch's upstream or default base branch,
+ * strictly behind HEAD, or undefined when no earlier branch commits exist.
+ */
+function branchMergeBase(root: string, headSha: string): string | undefined {
+  const currentBranch = gitLine(root, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  const originHead = gitLine(root, ["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
+  const defaultNames = new Set<string>(["main", "master"]);
+  if (originHead !== undefined) {
+    const slash = originHead.indexOf("/");
+    if (slash !== -1) defaultNames.add(originHead.slice(slash + 1));
+  }
+
+  const candidates: string[] = [];
+  const upstream = gitLine(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
+  let hasDedicatedUpstream = false;
+  if (upstream !== undefined) {
+    // A feature branch tracking its own remote copy (origin/<branch>) is not the branch's fork point.
+    const isSameFeatureRemote = currentBranch !== undefined && !defaultNames.has(currentBranch) && upstream.endsWith(`/${currentBranch}`);
+    if (!isSameFeatureRemote) {
+      candidates.push(upstream);
+      if (currentBranch !== undefined && upstream !== currentBranch && !upstream.endsWith(`/${currentBranch}`)) {
+        hasDedicatedUpstream = true;
+      }
+    }
+  }
+  if (!hasDedicatedUpstream) {
+    for (const ref of [originHead, "origin/main", "origin/master", "main", "master"]) {
+      if (ref === undefined || ref === currentBranch) continue;
+      if (!candidates.includes(ref)) candidates.push(ref);
+    }
+  }
+
+  const seenRefShas = new Set<string>();
+  const bases: string[] = [];
+  for (const ref of candidates) {
+    const refSha = gitLine(root, ["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+    if (refSha === undefined || seenRefShas.has(refSha)) continue;
+    seenRefShas.add(refSha);
+    const base = gitLine(root, ["merge-base", "HEAD", refSha]);
+    if (base === undefined) continue;
+    if (base === headSha) {
+      if (hasDedicatedUpstream) return undefined;
+      continue;
+    }
+    if (!bases.includes(base)) bases.push(base);
+  }
+  if (bases.length === 0) return undefined;
+  let closest = bases[0]!;
+  for (let i = 1; i < bases.length; i += 1) {
+    const candidate = bases[i]!;
+    if (spawnSync("git", ["merge-base", "--is-ancestor", closest, candidate], { cwd: root, encoding: "utf8" }).status === 0) {
+      closest = candidate;
+    }
+  }
+  return closest;
+}
+
+function previouslyModifiedOnBranch(root: string, amend: boolean): ReadonlySet<string> {
+  const head = gitLine(root, ["rev-parse", "--verify", "-q", "HEAD"]);
+  if (head === undefined) return new Set();
+  const modified = new Set<string>();
+  if (amend) {
+    for (const f of gitNullLines(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--relative", "--root", "HEAD"]) ?? []) {
+      modified.add(f);
+    }
+  }
+  const base = branchMergeBase(root, head);
+  if (base !== undefined) {
+    for (const f of gitNullLines(root, ["diff", "--name-only", "-z", "--relative", base, "HEAD"]) ?? []) {
+      modified.add(f);
+    }
+  }
+  return modified;
+}
+
+/**
+ * Inspect git state for a `git commit` command to see whether it stages a
+ * revision of production source without a staged spec: returns a factual
+ * trigger reason when conditions 1, 2(a or b), and no-staged-spec hold, or
+ * undefined otherwise. Spawns zero git processes when no `git commit` is present.
+ */
+function gitRevisionReason(root: string, commands: readonly SimpleCommand[], cwd: string): string | undefined {
+  const commits = extractGitCommits(commands, cwd);
+  if (commits.length === 0) return undefined;
+
+  let config: EnforcementConfig | undefined;
+  try {
+    config = readEnforcementConfig(root);
+  } catch {
+    config = undefined;
+  }
+  const testFolders = config?.testFolders ?? DEFAULT_TEST_FOLDERS;
+  const ignored = new Set(configIgnore(root));
+
+  for (const commit of commits) {
+    const candidateFiles = candidateFilesForCommit(root, commit);
+    if (candidateFiles.size === 0) continue;
+    // Condition 3(a): a staged *.spec.md file counts as closure in the commit itself.
+    if ([...candidateFiles].some((f) => f.endsWith(SPEC_SUFFIX))) continue;
+
+    const prodFiles: string[] = [];
+    const testFiles: string[] = [];
+    forProject(root, () => {
+      const isSource = (file: string): boolean => (config !== undefined && enforcedLanguageOf(file, config) !== undefined) || languageOfFile(file) !== undefined;
+      for (const file of candidateFiles) {
+        if (file === ".coherence" || file.startsWith(".coherence/")) continue;
+        if (file.endsWith(SPEC_SUFFIX) || file.endsWith(PRACTICE_SUFFIX)) continue;
+        if (underIgnored(file, ignored)) continue;
+        if (!isSource(file)) continue;
+        if (isTestPath(file, testFolders)) testFiles.push(file);
+        else prodFiles.push(file);
+      }
+    });
+    // Condition 1: at least one production source file.
+    if (prodFiles.length === 0) continue;
+    // Condition 2(b): production source + test file staged together (checked first to save git spawns).
+    if (testFiles.length > 0) return "revise (staged code + test without closure)";
+    // Condition 2(a): staged production source file already modified earlier on this branch (or in HEAD on --amend).
+    const earlier = previouslyModifiedOnBranch(root, commit.amend);
+    if (prodFiles.some((f) => earlier.has(f))) return "revise (staged branch revision without closure)";
+  }
+  return undefined;
+}
+
+interface SessionClosure {
+  /** True when the session already recorded a defect, decision, or resolution. */
+  closed: boolean;
+  /** Practice ids the session has already enacted. */
+  enacted: ReadonlySet<string>;
+}
+
+function sessionClosure(root: string, session: string | undefined): SessionClosure {
+  if (session === undefined) return { closed: false, enacted: new Set() };
+  let records: JournalRecord[];
+  try {
+    records = loadJournal(root).records.filter((r) => r.session === session);
+  } catch {
+    return { closed: false, enacted: new Set() };
+  }
+  const closed = records.some((r) => r.kind === "defect" || r.kind === "decision" || r.kind === "resolution");
+  const enacted = new Set(records.filter((r): r is Enactment => r.kind === "enactment").map((r) => r.practice));
+  return { closed, enacted };
+}
+
+export interface RevisionDetection {
+  revising: true;
+  reason: string;
+}
+
+/**
+ * Whether a shell command is a `git commit` revising production source without
+ * closure recorded yet (no staged spec, and no session defect/decision/resolution
+ * or enactment of `practiceId` in `.coherence/journal/`). Spawns zero git
+ * processes for any non-`git commit` command.
+ */
+export function detectRevision(
+  root: string,
+  session: string | undefined,
+  practiceId: string | undefined,
+  command: string | readonly SimpleCommand[],
+  cwd: string = root,
+): RevisionDetection | undefined {
+  let commands: readonly SimpleCommand[];
+  if (typeof command === "string") {
+    if (!/\bgit\b/.test(command) || !/\bcommit\b/.test(command)) return undefined;
+    commands = simpleCommands(command);
+  } else {
+    commands = command;
+  }
+  const reason = gitRevisionReason(root, commands, cwd);
+  if (reason === undefined) return undefined;
+  const closure = sessionClosure(root, session);
+  if (closure.closed || (practiceId !== undefined && closure.enacted.has(practiceId))) return undefined;
+  return { revising: true, reason };
+}
+
 export interface PracticeContext {
   text: string;
   /** Keep the firings once the text has reached the host. */
@@ -120,8 +587,30 @@ export function practiceContext(root: string, session: string | undefined, use: 
     } catch {
       continue;
     }
+    // Check `when: revise` only when a practice uses it and the tool use runs a `git commit`.
+    let reviseReason: string | undefined;
+    let closure: SessionClosure | undefined;
+    if (part.revising !== true && practices.some((p) => p.triggers.some((t) => t.kind === "revise"))) {
+      const partCommands: readonly SimpleCommand[] | undefined =
+        part.commands !== undefined
+          ? (part.commands as readonly SimpleCommand[])
+          : part.command !== undefined && /\bgit\b/.test(part.command) && /\bcommit\b/.test(part.command)
+            ? simpleCommands(part.command)
+            : undefined;
+      if (partCommands !== undefined) {
+        reviseReason = gitRevisionReason(at, partCommands, cwd);
+        if (reviseReason !== undefined) {
+          closure = sessionClosure(at, session);
+          if (closure.closed) reviseReason = undefined;
+        }
+      }
+    }
     for (const practice of practices) {
-      const trigger = firedBy(practice, part);
+      const effective: ToolUse =
+        reviseReason !== undefined && !(closure?.enacted.has(practice.id) ?? false)
+          ? { ...part, revising: true, reviseReason }
+          : part;
+      const trigger = firedBy(practice, effective);
       if (trigger !== undefined) fired.push({ practice, trigger, at });
     }
   }

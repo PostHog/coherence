@@ -1548,3 +1548,9 @@ layer: composers
   kinds: read
   checklist: scoped-reads declared as review reads the sources the project names
   checklist: redaction dismissed: an environment file is never read as a source, and every other line shown is from a file the project named as where its meaning is written
+- a revise trigger fires on unclosed code revisions at commit: A when: revise practice trigger fires on PreToolUse for a git commit when staged changes (or tracked changes under -a/--all or a chained git add) include at least one non-test, non-spec, non-.coherence/ source file of a recognized language, and either a staged source file was already modified earlier on the current branch since its merge-base (or in HEAD under --amend) or a source file and a test file are staged together, with no *.spec.md file staged and no defect, decision, resolution, or enactment of that practice recorded by this session in the journal; non-commit commands spawn no git revision checks, and close a defect ships with when: revise as a kernel practice.
+  over: a feature branch revising a previously modified source file, a staged source-and-test pair, a staged spec file, a session defect, decision, resolution and enactment, a fresh unrelated source file, test-only and docs-only commits, --dry-run, and non-commit commands counted for git spawns
+  via: when: revise fires on git commit for staged branch revisions and staged code + test without closure, stays silent with closure or non-code commits, and spawns no git revision checks on non-commit commands
+  because: review feedback arrives through human prompts, pull request comments, CI failures, or peer agents without passing through a Coherence defect command, so close a defect never fired when an agent went straight to editing code, adding a test, and committing; a tool-agnostic git-commit trigger closes that gap for every adopter at zero git cost on non-commit tool calls
+  crossing: harness -> reading
+  kinds: none

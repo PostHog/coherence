@@ -537,7 +537,9 @@ component's methods, one bullet each, in the same grammar, with no headings:
 ```
 
 `when:` names what fires the practice: a command's words, an edited path's
-glob with the text the edit adds, or `explicit`. A command's words are
+glob with the text the edit adds, a defect's class (`defect <class or family>`),
+`revise` (a `git commit` revising production source without a staged spec or
+session journal closure), or `explicit`. A command's words are
 adjacent whole words of one simple command, never text inside a quoted
 argument or a heredoc's body; a word with `*` or `?` is a glob over one word,
 so `command resolved df-*` fires when `resolved` is followed at once by an

@@ -4,10 +4,11 @@
  * practice per bullet, in the spec's bullet grammar:
  *
  *   - <name>: <sentence>
- *     when: command <words> | edit <glob> [adding <text>] | defect <class or family> | explicit
+ *     when: command <words> | edit <glob> [adding <text>] | defect <class or family> | revise | explicit
  *       (a command word with * or ? is a glob over one word: command resolved df-*;
  *       defect <name> fires on a command that records, classifies or closes a
- *       defect with --class <name>)
+ *       defect with --class <name>; revise fires on a git commit revising
+ *       production source without closure recorded yet)
  *     step: <what to do>
  *       leaves: <the evidence the step leaves>       optional; belongs to the step above it, at any indentation
  *     pitfall: <a way this practice has failed> (<record id or commit>)
@@ -48,6 +49,8 @@ export type Trigger =
   | { kind: "edit"; glob: string; adding: string | undefined }
   /** A defect of one class or family: fired by a command that records, classifies or closes a defect with --class naming it. */
   | { kind: "defect"; class: string }
+  /** A git commit revising production source without closure recorded yet (no staged spec, no session closure in the journal). */
+  | { kind: "revise" }
   | { kind: "explicit" };
 
 export interface PracticeStep {
@@ -119,6 +122,10 @@ function parseTriggers(value: string): { triggers: Trigger[]; problem: string | 
       triggers.push({ kind: "explicit" });
       continue;
     }
+    if (raw === "revise") {
+      triggers.push({ kind: "revise" });
+      continue;
+    }
     const command = /^command\s+(.+)$/.exec(raw);
     if (command !== null) {
       triggers.push({ kind: "command", words: command[1]!.trim() });
@@ -135,7 +142,7 @@ function parseTriggers(value: string): { triggers: Trigger[]; problem: string | 
       triggers.push({ kind: "edit", glob: edit[1]!, adding: edit[2]?.trim() });
       continue;
     }
-    return { triggers, problem: `"${raw}" is not a trigger; when: takes command <words>, edit <glob> [adding <text>], defect <class or family>, or explicit, separated by |` };
+    return { triggers, problem: `"${raw}" is not a trigger; when: takes command <words>, edit <glob> [adding <text>], defect <class or family>, revise, or explicit, separated by |` };
   }
   if (triggers.length === 0) return { triggers, problem: "when: names no trigger; write explicit for a practice no tool use fires" };
   return { triggers, problem: undefined };
@@ -148,7 +155,10 @@ function normalize(text: string): string {
 /** The version: the triggers, steps (with what each leaves) and pitfalls, normalized and hashed. */
 export function practiceVersion(practice: Pick<Practice, "triggers" | "steps" | "pitfalls">): string {
   const parts = [
-    ...practice.triggers.map((t) => `when ${t.kind === "command" ? `command ${t.words}` : t.kind === "edit" ? `edit ${t.glob}${t.adding ? ` adding ${t.adding}` : ""}` : t.kind === "defect" ? `defect ${t.class}` : "explicit"}`),
+    ...practice.triggers.map(
+      (t) =>
+        `when ${t.kind === "command" ? `command ${t.words}` : t.kind === "edit" ? `edit ${t.glob}${t.adding ? ` adding ${t.adding}` : ""}` : t.kind === "defect" ? `defect ${t.class}` : t.kind === "revise" ? "revise" : "explicit"}`,
+    ),
     ...practice.steps.map((s) => `step ${normalize(s.text)}${s.leaves ? ` leaves ${normalize(s.leaves)}` : ""}`),
     ...practice.pitfalls.map((p) => `pitfall ${normalize(p.text)}`),
   ];
@@ -317,6 +327,10 @@ export interface ToolUse {
   commands?: readonly { words: readonly string[] }[];
   writes: string[];
   added: string;
+  /** True when a git commit is revising production code without closure recorded yet. */
+  revising?: boolean;
+  /** Factual label for why revising matched (e.g. staged branch revision or staged code + test without closure). */
+  reviseReason?: string;
 }
 
 /**
@@ -383,6 +397,9 @@ export function firedBy(practice: Practice, use: ToolUse): string | undefined {
       const matched = use.commands === undefined ? commandMatches(trigger.words, use.command) : use.commands.some((c) => commandWordsMatch(trigger.words, c.words));
       if (matched) return `command ${trigger.words}`;
     }
+    if (trigger.kind === "revise" && use.revising === true) {
+      return use.reviseReason ?? "revise";
+    }
     if (trigger.kind === "edit") {
       const file = use.writes.find((w) => globMatches(trigger.glob, w));
       if (file === undefined) continue;
@@ -398,6 +415,7 @@ export function triggerText(trigger: Trigger): string {
   if (trigger.kind === "command") return trigger.words;
   if (trigger.kind === "edit") return `edit ${trigger.glob}${trigger.adding ? ` adding ${trigger.adding}` : ""}`;
   if (trigger.kind === "defect") return `defect ${trigger.class}`;
+  if (trigger.kind === "revise") return "revise";
   return "explicit";
 }
 
