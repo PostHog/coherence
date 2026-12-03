@@ -57,7 +57,7 @@ import { DEFAULT_TEST_FOLDERS } from "../enforcement/config.ts";
 import { performRun } from "../enforcement/run.ts";
 import { detectedEntrances, readComponentInterfaces } from "../readings/scope/component-interfaces.ts";
 import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "./languages.ts";
-import { DUTY_SINCE, type LoadedPlugin } from "./plugin.ts";
+import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "./plugin.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "./registry.ts";
 import { proveVia, viaForm } from "./verify.ts";
 
@@ -308,6 +308,21 @@ const DUTIES = ["file rule", "declarations", "answers agree", "reference reading
 
 /** Every duty plugin check holds a language plugin to, in the order it reports them: what docs/plugins.md's duty table must list. */
 export const LANGUAGE_DUTIES = [...DUTIES, ...READING_DUTIES, "one answer each"] as const;
+
+/**
+ * Every member of SYNTAX_SLOTS mapped to the plugin check duty that holds it.
+ * Typed against SyntaxSlot so adding a new syntax slot fails to compile until
+ * plugin check names the duty that verifies it.
+ */
+export const CHECKED_SYNTAX_SLOTS: Readonly<Record<SyntaxSlot, Duty["name"]>> = {
+  entrances: "entrances",
+  interfaces: "interfaces",
+  notice: "one answer each",
+  lists: "one answer each",
+  boundaries: "one answer each",
+  mirrors: "mirrors slots",
+  mirrorsAdvice: "mirrors slots",
+};
 
 /** The check projects a plugin is held over: the minimum (the bundled plugin's check.json for its language, as the installed package ships it, which no copy edits) and, when it adds to that, the plugin's own. */
 export function checkProjects(plugin: LoadedPlugin, language: string): { label: string; project: CheckProject }[] | { refusal: string } {

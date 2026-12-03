@@ -33,7 +33,8 @@ import { appendWhole, storeLines } from "../journal/append.ts";
 import { shardFor } from "../journal/shards.ts";
 import { isStoreFile, storeDir } from "../journal/stores.ts";
 import type { PeerReading } from "./peers.ts";
-import { heldSites, noteRunAppend, noteSitesAppend, runFileIdentity, type HeldSites } from "./run-index.ts";
+import { heldSites, isTransientDeferral, noteRunAppend, noteSitesAppend, runFileIdentity, type HeldSites } from "./run-index.ts";
+export { isTransientDeferral };
 import { SESSION_TOKEN, sessionRefusal } from "../journal/session-token.ts";
 
 export const RUNS_DIR = storeDir("runs");
@@ -477,6 +478,7 @@ export function latestByEnforcement(runs: readonly RunRecord[]): Map<string, Lat
   const latest = new Map<string, Latest>();
   for (const run of runs) {
     for (const entry of run.invariants) {
+      if (isTransientDeferral(entry)) continue;
       latest.set(entryKey(entry.component, entry.name, entry.form), { ...entry, at: run.at, commit: run.commit, session: run.session });
     }
   }

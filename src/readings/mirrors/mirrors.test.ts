@@ -12,7 +12,7 @@ import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
 import { Counts, Rarity } from "./rarity.ts";
 import { NO_EXCLUSIONS, sourceOf, type RestatementInput } from "./restatements.ts";
-import { lastMirrors, MIRRORS_DIR, ORIENT_LINE_LIMIT, orientMirrorText, recordMirrors } from "./recorded.ts";
+import { lastMirrors, MIRRORS_DIR, ORIENT_LINE_LIMIT, orientMirrorText, RECORDED_SURFACED_CAP, recordMirrors } from "./recorded.ts";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -187,6 +187,22 @@ test("only cross-file groups sharing three or more names and scoring 20 or more 
     const kept = recordMirrors(root, reading);
     assert.deepEqual(kept.surfaced.map((g) => g.rank), [4], "the kept reading, which orient reads, holds the surfaced groups alone");
     assert.equal(kept.groups, 4);
+    assert.equal(kept.surfacedCount, undefined, "uncapped readings omit surfacedCount");
+
+    // A large repo with hundreds of surfaced groups caps reading.json while keeping exact surfacedCount and orient count.
+    const total = RECORDED_SURFACED_CAP + 35;
+    const many = Array.from({ length: total }, (_, i) =>
+      group(i + 1, 100 - i * 0.1, [finding(ref(`src/a${i}.ts`, `LIST_${i}`, three), ref(`src/b${i}.ts`, `LIST_${i}`, three))])
+    );
+    const capped = recordMirrors(root, readingOf(many));
+    assert.equal(capped.surfaced.length, RECORDED_SURFACED_CAP, "reading.json caps surfaced groups at RECORDED_SURFACED_CAP");
+    assert.equal(capped.surfacedCount, total, "exact surfaced total is preserved beside the capped slice");
+    assert.equal(capped.groups, total);
+    const persisted = lastMirrors(root)!;
+    assert.equal(persisted.surfaced.length, RECORDED_SURFACED_CAP);
+    assert.equal(persisted.surfacedCount, total);
+    assert.match(orientMirrorText(persisted, "coherence"), new RegExp(`${total} groups of lists kept by hand`), "orient reports the exact total surfaced count");
+    assert.match(orientMirrorText(persisted, "coherence"), /LIST_0 \(src\/a0\.ts:1\)/, "orient still names the top-ranked group");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

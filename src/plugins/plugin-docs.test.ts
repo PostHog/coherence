@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { LANGUAGE_DUTIES } from "./check.ts";
+import { CHECKED_SYNTAX_SLOTS, LANGUAGE_DUTIES } from "./check.ts";
 import { parsedOf, syntaxOf } from "./languages.ts";
 import { ADAPTER_METHODS, INTERFACE_FACTS, MANIFEST_KEYS, PLUGIN_API, SYNTAX_SLOTS, TREE_SITTER_KEYS, type PluginManifest } from "./plugin.ts";
 import { BUNDLED_DIR, readManifest } from "./registry.ts";
@@ -47,6 +47,11 @@ test("docs/plugins.md's tables list exactly what the code holds: the duties plug
   assert.deepEqual(sorted(tableNames("Duty")), sorted(LANGUAGE_DUTIES), "the duty table");
   assert.deepEqual(sorted(tableNames("Key")), sorted(MANIFEST_KEYS), "the manifest key table, the first headed Key");
   assert.deepEqual(sorted(tableNames("Slot")), sorted(SYNTAX_SLOTS), "the syntax slot table");
+  assert.deepEqual(sorted(Object.keys(CHECKED_SYNTAX_SLOTS)), sorted(SYNTAX_SLOTS), "every syntax slot names a plugin check duty");
+  const knownDuties = new Set<string>([...LANGUAGE_DUTIES, "mirrors", "mirrors slots"]);
+  for (const [slot, duty] of Object.entries(CHECKED_SYNTAX_SLOTS)) {
+    assert.ok(knownDuties.has(duty), `syntax slot ${slot} names unknown duty ${duty}`);
+  }
   // The second Key table is treeSitter's.
   const second = DOC.split("\n").findIndex((l, i, all) => l.trim().startsWith("| Key |") && all.slice(0, i).some((m) => m.trim().startsWith("| Key |")));
   const treeKeys: string[] = [];

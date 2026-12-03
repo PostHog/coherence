@@ -132,6 +132,22 @@ test("an invariant whose latest run could not check it names that cause before t
   const entry = (at: string, rest: Partial<RunEntry>): RunRecord => record(at, [{ component: "src/widget", name: "the door holds", form: "chokepoint", verdict: "pass", grade: "reference-choked", refutation: "automatic", bypasses: [], testReferences: 0, files: [], latency: 1, reason: "every reference inside door", ...rest }]);
   appendRun(root, entry("2026-10-05T09:00:00.000Z", { state: "invariant" }));
   assert.deepEqual(messages(root), []);
+
+  // Transient warm-server deferrals from edit/stop hooks must not overwrite the passing chokepoint or demote the invariant.
+  for (const [i, reason] of [
+    "instrument unavailable: no language server was loaded for this project, so one is starting now; this turn's stop checks this edit",
+    "instrument unavailable: the language server is still loading; the next stop checks these edits",
+    "instrument unavailable: the language server is still loading; the coordinator's next stop checks these edits",
+  ].entries()) {
+    appendRun(root, entry(`2026-10-05T09:0${i + 1}:00.000Z`, { verdict: "not run", refutation: "missing", ungraded: true, reason }));
+    assert.deepEqual(loadSpecModel(root, { seed }).components[0]!.invariants.map((inv) => inv.state), ["invariant"], `transient deferral must keep invariant state: ${reason}`);
+    assert.deepEqual(messages(root), [], `transient deferral must produce no floor problem: ${reason}`);
+  }
+
+  // A real instrument inability (none could be started) or ambiguous declaration still demotes and reports the cause.
+  appendRun(root, entry("2026-10-05T09:30:00.000Z", { verdict: "not run", refutation: "missing", ungraded: true, reason: "instrument unavailable: no language server was loaded for this project, and none could be started, so nothing checks this edit" }));
+  assert.equal(messages(root).length, 1, "none-could-be-started is not a transient deferral");
+
   appendRun(root, entry("2026-10-05T10:00:00.000Z", { verdict: "not run", refutation: "missing", reason: "protected thing turn is declared in 2 places" }));
   const lapsed = messages(root);
   assert.equal(lapsed.length, 1, lapsed.join("\n"));

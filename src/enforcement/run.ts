@@ -24,7 +24,7 @@ import type { ChokepointFrom } from "../spec/grammar.ts";
 import { loadSpecModel, type ModelInvariant, type SpecModel } from "../spec/model.ts";
 import { checkChokepoint, type ChokepointResult } from "./check.ts";
 import { enforcedLanguageOf, readEnforcementConfig, setupClaims, type EnforcementConfig } from "./config.ts";
-import { appendRun, entryKey, loadRuns, machineLoad, type Form, type RunEntry, type RunRecord } from "./record.ts";
+import { appendRun, entryKey, isTransientDeferral, loadRuns, machineLoad, type Form, type RunEntry, type RunRecord } from "./record.ts";
 import { enforcesOf } from "../spec/floor.ts";
 import { connectAdapter, type RemoteAdapter } from "./server.ts";
 import { peerReadingText, readPeerFiles } from "./peers.ts";
@@ -567,7 +567,9 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
   };
   if (options.grade === false) for (const entry of record.invariants) entry.ungraded = true;
   else gradeRecord(root, record);
-  const file = appendRun(root, record);
+  // A transient warm-server deferral from an edit or stop hook will be checked at a later stop, so never persist it as a failed/missing run entry.
+  const persisted = options.grade === false ? record.invariants.filter((entry) => !isTransientDeferral(entry)) : record.invariants;
+  const file = persisted.length === 0 && record.invariants.length > 0 ? undefined : appendRun(root, persisted.length === record.invariants.length ? record : { ...record, invariants: persisted });
   const outcome: RunOutcome = { record, file, details, instrumentReason, instrumentDied: needsAdapter && instrumentReason !== undefined };
   if (batched.size > 0) {
     // Read against the whole store: a test is slower only against its own earlier runs.

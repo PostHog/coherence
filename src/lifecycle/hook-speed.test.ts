@@ -21,6 +21,7 @@ import { countingGit } from "../adapters/git-count-fixture.ts";
 import { lastHookWork } from "./work-meter.ts";
 import { serve, serverPaths, type Serving } from "../enforcement/server.ts";
 import { withWarmAdapter } from "../enforcement/run.ts";
+import { loadRuns } from "../enforcement/record.ts";
 
 function repo(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "coherence-hook-speed-"));
@@ -118,6 +119,7 @@ test("the instrument starts at the first edit whose check finds no server loaded
     assert.match(subagentStop.stdout, /the language server is still loading; the coordinator's next stop checks these edits/, "a subagent that stops before the server loads hands its check on");
     const early = await runHook("Stop", { cwd: root, session_id: "s1" }, root, options);
     assert.match(early.stdout, /the language server is still loading; the next stop checks these edits/, "a stop with no server listening starts it again and keeps the check");
+    assert.deepEqual(loadRuns(root).records, [], "transient warm-server deferrals never pollute the run store or demote invariants");
     serving = await serve(root, { idleMs: 120_000 });
     await withWarmAdapter(root, async () => {});
     const stop = await runHook("Stop", { cwd: root, session_id: "s1" }, root, options);
