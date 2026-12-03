@@ -817,15 +817,168 @@ report says `NOT RUN` when no duty failed but one did not pass.
 
 ### Extending or replacing Mirrors
 
-Mirrors is pluggable at two levels, both through `@posthog/coherence/plugin`:
+Mirrors is pluggable at two levels, both typed through `@posthog/coherence/plugin`:
 
-- **Add a language to Mirrors.** Supply `syntax.mirrors` (`MirrorExtractor`, off-loop: may use a compiler or parser) and `syntax.mirrorsAdvice` (`MirrorAdviceSyntax`, hook-fast pure JavaScript with zero compiler or tree-sitter imports; set `migrationsOnly: true` for migration-arrow scanning alone) on a language plugin. Coherence's bundled `typescript` plugin fills both slots and `python` fills migration-only `mirrorsAdvice` (bundled Python, Rust and Go extractors stay out until each passes a held-out precision measurement); any custom language plugin that fills both slots automatically joins `query mirrors`, git-mined migrations, side-effect motifs, Scope's Mirrors tab, and write-time `PreToolUse` advice. `coherence plugin check` runs a `mirrors slots` duty on any language plugin filling either slot, verifying extractor shapes and refusing heavy compiler or tree-sitter imports in `mirrorsAdvice`.
-- **Wrap or replace the Mirrors engine.** Write a plugin with `"extends": "mirrors"` (wraps `context.base` in config order) or `"provides": { "mirrors": true }` (replaces the bundled Mirrors provider; two plugins that both provide Mirrors are refused), exporting `mirrors({ root, base }) => ({ read, advise? })` from its `module`. Coherence keeps `.coherence/mirrors/` caching, `PreToolUse`/`PostToolUse` hooks, once-per-session deduping, declines, tuning proposals, `orient`, `query mirrors --base`, CI and Scope intact around your provider, and hashes active extractor and provider modules into the reading's rules digest so changes invalidate cached readings. To start from a copy of the bundled engine, run:
+1. **Wrap or replace the Mirrors engine** (`extends: "mirrors"` or `provides: { mirrors: true }`) to filter findings, adjust thresholds, or add custom write-time advice rules while keeping `.coherence/mirrors/` caching, `PreToolUse`/`PostToolUse` hooks, once-per-session deduping, declines, tuning proposals, `orient`, `query mirrors --base`, CI, and Scope intact.
+2. **Add a language to Mirrors** (`syntax.mirrors` + `syntax.mirrorsAdvice`) so a language plugin joins `query mirrors`, git-mined migrations, side-effect motifs, Scope's Mirrors tab, and write-time `PreToolUse` advice without changing Coherence's core.
+
+#### 1. Wrap or replace the Mirrors engine
+
+To start from a copy of the bundled engine, eject it and run `plugin check`:
 
 ```sh
 coherence plugin eject mirrors
 coherence plugin check ./coherence-plugins/mirrors
 ```
+
+To wrap the bundled engine instead of replacing it, declare `"extends": "mirrors"` (wrappers compose in config order; two plugins that both declare `"provides": { "mirrors": true }` are refused):
+
+```json
+{
+  "name": "mirrors-policy",
+  "version": "0.1.0",
+  "pluginApi": 5,
+  "extends": "mirrors",
+  "module": "./index.ts"
+}
+```
+
+```ts
+import type { MirrorsContext, MirrorsProvider, PluginModule } from "@posthog/coherence/plugin";
+
+export default {
+  mirrors({ base }: MirrorsContext): MirrorsProvider {
+    return {
+      async read(root, options) {
+        const reading = await base!.read(root, options);
+        return {
+          ...reading,
+          restatements: reading.restatements.filter((r) => !r.value.startsWith("legacy_")),
+        };
+      },
+      advise(input) {
+        const baseAdvice = base?.advise?.(input) ?? [];
+        return baseAdvice.filter((a) => !a.home.file.startsWith("vendor/"));
+      },
+    };
+  },
+} satisfies PluginModule;
+```
+
+Keep top-level imports from `@posthog/coherence/plugin` as `import type` only: hooks load a Mirrors provider's `module` on writes, and `plugin check` refuses static runtime imports of heavy parsers (`typescript`, `web-tree-sitter`, `tree-sitter*`) or off-loop reading modules. If `read()` needs runtime helpers, load them lazily with `await import("@posthog/coherence/plugin")` inside `async read()`.
+
+#### 2. Add a language to Mirrors
+
+Coherence's bundled `typescript` plugin fills both slots and `python` fills migration-only `mirrorsAdvice` (bundled Python, Rust and Go extractors stay out until each passes a held-out precision measurement). Any language plugin can join Mirrors by filling two slots under `syntax`:
+
+```json
+{
+  "name": "cpp",
+  "version": "0.1.0",
+  "pluginApi": 5,
+  "title": "C++",
+  "provides": { "language": "cpp" },
+  "extensions": [".cpp", ".cc", ".hpp", ".h"],
+  "module": "./index.ts",
+  "syntax": {
+    "mirrors": "cpp-mirrors.ts#CPP_MIRRORS",
+    "mirrorsAdvice": "cpp-mirrors-advice.ts#CPP_MIRRORS_ADVICE"
+  }
+}
+```
+
+- **`syntax.mirrors` (`MirrorExtractor`, off-loop)** runs only during `query mirrors` and background refreshes, never inside hooks, so it may use a compiler or tree-sitter parser. Return `FileMirrorFacts` per tracked file:
+
+```ts
+import { posix } from "node:path";
+import type { FileMirrorFacts, MirrorExtractor } from "@posthog/coherence/plugin";
+
+export const CPP_MIRRORS: MirrorExtractor = {
+  extract({ file, text, isTest }): FileMirrorFacts {
+    const isHeader = /\.(?:h|hpp)$/.test(file);
+    const imports = [...text.matchAll(/^\s*#\s*include\s*"([^"]+)"/gm)].map((m) => ({
+      spec: m[1]!,
+      typeOnly: false,
+      names: [],
+    }));
+    if (isTest) return { sets: [], values: [], imports };
+
+    return {
+      // Candidate sets: enums, string arrays, map keys, switch cases.
+      // Mark compiler-checked switches (e.g. `case CardType::INSIGHT:`) with
+      // `checked: true` and `elementType: "CardType"` so they count as held.
+      sets: [
+        /* { line, name, form: "enum", members, origin, checked: false, topLevel: true, exported: isHeader, usedAsSet: true } */
+      ],
+      // Named constants and string literals (skip #include lines and log statements).
+      values: [
+        /* { value: "firmware.bin", site: { file, line, bound: "ASSET_NAME", exported: isHeader, topLevel: true } } */
+      ],
+      imports,
+      // Optional: header enums / registries that write-time hand lists should derive from.
+      universes: [
+        /* { kind: "enum", name: "CardType", file, line, members } */
+      ],
+      // Optional: bounded side-effect primitives per function (use `fn`, not `name`).
+      effects: [
+        /* { file, fn: "EventQueue::subscribe", line, exported: true, primitives: ["cpp:freertos::xSemaphoreTake", "cpp:freertos::xSemaphoreGive"] } */
+      ],
+      // Required for rarity scoring: words and strings in the file feed IDF weights.
+      identifiers: [...text.matchAll(/\b[A-Za-z_]\w{2,}\b/g)].map((m) => m[0]!),
+      strings: [...text.matchAll(/"((?:\\.|[^"\\\n])*)"/g)].map((m) => m[1]!),
+    };
+  },
+  resolveImport(tracked, from, spec) {
+    for (const dir of [posix.dirname(from), "include", "src", "."]) {
+      const candidate = posix.normalize(posix.join(dir, spec));
+      if (tracked.has(candidate)) return candidate;
+    }
+    return undefined;
+  },
+  prior: () => ["std", "string", "vector", "const", "static", "return", "error", "status"],
+};
+```
+
+- **`syntax.mirrorsAdvice` (`MirrorAdviceSyntax`, hook-fast)** runs inside `PreToolUse` and `PostToolUse` hooks and during git-mined migration scanning. It must be pure JavaScript with `import type` only (zero compiler or tree-sitter imports). Set `migrationsOnly: true` if your language only participates in git-mined migration arrows:
+
+```ts
+import type { MirrorAdviceSyntax } from "@posthog/coherence/plugin";
+
+export const CPP_MIRRORS_ADVICE: MirrorAdviceSyntax = {
+  migrationLanguage: "cpp",
+  migrationPathspecs: ["*.cpp", "*.cc", "*.h", "*.hpp"],
+  acceptsFile: (file) => !/(?:^|\/)(?:fonts|sprites)\//.test(file),
+  commentLead: /^\s*(?:\/\/|\/\*|\*)/,
+  stripComments: (text) => text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/\/\/[^\n]*/g, ""),
+  extractLists: (code) =>
+    [...code.matchAll(/\{\s*((?:"(?:\\.|[^"\\\n])*"\s*,\s*){2,}"(?:\\.|[^"\\\n])*"\s*,?)\s*\}/g)].map((m) => ({
+      raw: m[0]!,
+      members: [...m[1]!.matchAll(/"((?:\\.|[^"\\\n])*)"/g)].map((q) => q[1]!),
+      index: m.index ?? 0,
+      asSet: false,
+    })),
+  extractImports: (_file, text) =>
+    new Set([...text.matchAll(/^\s*#\s*include\s*"([^"]+)"/gm)].map((m) => `${m[1]!.replace(/\.(?:h|hpp)$/, "")}::*`)),
+  canonicalFile: (file) => file.replace(/^(?:src|include)\//, "").replace(/\.(?:cpp|cc|h|hpp)$/, ""),
+  formatImport: (_fromFile, home) => `#include "${home.file.replace(/^(?:src|include)\//, "")}" and use \`${home.name}\``,
+  formatPrivatePrefix: (home) => `expose \`${home.name}\` in a shared header first, then `,
+  formatPrivateSource: (home) => `; ${home.name} is file-local: declare it in a header beside ${home.file} first, then #include it`,
+  formatMigrationImport: (arrow) => `#include "${arrow.targetFile ?? `${arrow.to.split("::")[0]}.h`}"`,
+  formatUniverseAdvice: (u) => `Hand list: these match \`${u.name}\` in ${u.file}:${u.line}. Reuse \`#include "${u.file}"\` instead of enumerating names by hand.`,
+  importedNames: (text, existing) => new Set([...`${text}\n${existing}`.matchAll(/^\s*#\s*include\s*"([^"]+)"/gm)].map((m) => m[1]!)),
+  definedNames: (text) => new Set([...text.matchAll(/^\s*#\s*define\s+([A-Za-z_]\w*)\b/gm)].map((m) => m[1]!)),
+  sameRole: (code, at) => !/^\s*#\s*include\s*$/.test(code.slice(code.lastIndexOf("\n", at - 1) + 1, at)),
+};
+```
+
+#### Key rules and gotchas for Mirrors plugins
+
+- **Hook-fast imports (`import type` only):** `coherence plugin check` runs a `mirrors slots` duty on any language plugin filling `syntax.mirrors` or `syntax.mirrorsAdvice` (even before it has a `check.json`) and a `mirrors` duty on Mirrors providers. Both duties refuse static runtime imports of heavy parsers (`typescript`, `web-tree-sitter`, `tree-sitter*`, `@babel/parser`, `oxc-parser`, `@swc/core`, `esbuild`) or off-loop reading modules (`mirrors.ts`, runtime `@posthog/coherence/plugin`).
+- **Runtime payload validation:** Both `plugin check` and `readMirrors` validate every returned `FileMirrorFacts` field (`sets`, `values`, `imports`, `effects`, `universes`, `chains`, `parsers`, `declarations`, `shapes`) and fail loudly on mismatches (for example, returning `{ name }` instead of `{ fn }` in `effects`).
+- **Rarity needs `identifiers`, `strings`, and `prior()`:** Mirrors scores restatements by token rarity (18-bit minimum). If `extract()` omits `identifiers` and `strings`, values and lists will not reach the threshold. Provide common language keywords in `prior()` so small repos still filter generic words.
+- **Mark compiler-checked constructs:** Set `checked: true` (and `elementType` when typed against a named enum/type) on language constructs the compiler already checks (such as a C++ `switch` over an `enum class`) so they count as held rather than unheld restatements.
+- **Language-specific phrasing and cross-language copies:** Supply `formatPrivatePrefix` and `formatPrivateSource` if your language does not use `export`, and validate module paths in `formatMigrationImport` (skipping dot-folders or non-importable script paths). When a restatement or write spans two different languages (for example, a C++ `enum` and a JavaScript web portal object), Coherence automatically recommends one source plus a test or generated file instead of a same-language import or compiler tie.
+- **Automatic rules-digest invalidation:** Coherence hashes every active language plugin's `mirrors` and `mirrorsAdvice` modules plus active Mirrors provider/extender modules into `rulesDigest`, so editing your plugin automatically invalidates `--refresh` and shows rules-changed deltas in `--base`.
 
 ### A lexicon layer
 

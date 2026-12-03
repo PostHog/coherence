@@ -1,6 +1,6 @@
 {
   "name": "python",
-  "version": "1.16.1",
+  "version": "1.17.0",
   "pluginApi": 5,
   "title": "Python",
   "description": "through Pyright, with tach's module boundaries where a project draws them",

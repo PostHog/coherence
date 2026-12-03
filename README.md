@@ -53,7 +53,7 @@ Agents tend to re-type lists, constants, parsers, and old imports instead of reu
 | **Import migrations** *(migration arrows)* | Re-introducing `node:child_process::spawnSync` after a folder moved to an internal `work-meter` wrapper | Streams git history (TS/JS and Python) for one-way import swaps where the old import is shrinking within a folder |
 | **Repeated I/O patterns** *(motifs)* | Hand-rolling `mkdirSync + writeFileSync + renameSync` when `writeAtomically` already wraps it | Clusters rare I/O and browser API combinations repeated across 3+ files and pairs them with any existing exported wrapper |
 
-**How it works:** `coherence query mirrors` runs in the background against git objects at `HEAD` and writes two small snapshots under `.coherence/mirrors/`—`advice.json` for hooks and `scope.json` for Scope's **Mirrors** tab. On every edit (`PreToolUse`), Coherence runs a ~2 ms plain-text check against `advice.json` (no LLM, no compiler pass), speaks once per issue per session, never blocks, and can be tuned in `coherence.config.json`.
+**How it works:** `coherence query mirrors` runs in the background against git objects at `HEAD` and writes two small snapshots under `.coherence/mirrors/`—`advice.json` for hooks and `scope.json` for Scope's **Mirrors** tab. On every edit (`PreToolUse`), Coherence runs a ~2 ms plain-text check against `advice.json` (no LLM, no compiler pass), speaks once per issue per session, never blocks, and can be tuned in `coherence.config.json` or extended to new languages and custom policies via plugins ([docs/plugins.md](docs/plugins.md#extending-or-replacing-mirrors)).
 
 ## Make it yours
 
