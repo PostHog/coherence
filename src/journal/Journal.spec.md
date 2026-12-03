@@ -1,6 +1,7 @@
 # Journal
 
 Compression: append-only files per session of attributed, durable outcomes, a new one for each commit a checkout writes from, read back as one timeline.
+layer: engines
 
 ## invariants
 - a citation reaches another branch: A --cite of a record another branch has committed is accepted and printed with that branch, journal <id> shows such a record as it stands there and says where, and a citation of it names its branch; an id found neither in the stores nor on any branch is still refused.

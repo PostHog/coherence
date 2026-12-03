@@ -56,12 +56,13 @@ import { reachNote, refreshLatest, startUpdateCheck, versionText } from "./lifec
 
 // Each verb loads its own modules when it runs: a hook pays for the hook alone, never for every command the binary knows.
 async function usage(): Promise<string> {
-  const [{ LEXICON_WORK_USAGE }, { SPEC_USAGE }, { SCAFFOLD_USAGE }, { ENFORCEMENT_USAGE }, { ECONOMY_USAGE }, { QUERY_USAGE }, { SCOPE_USAGE }, { HOOK_EVENTS, ANTIGRAVITY_EVENTS }, { HOSTS }, { CI_USAGE }, { TELEMETRY_USAGE }, { JOURNAL_USAGE }] = await Promise.all([
+  const [{ LEXICON_WORK_USAGE }, { SPEC_USAGE }, { SCAFFOLD_USAGE }, { ENFORCEMENT_USAGE }, { ECONOMY_USAGE }, { BOUNDARIES_USAGE }, { QUERY_USAGE }, { SCOPE_USAGE }, { HOOK_EVENTS, ANTIGRAVITY_EVENTS }, { HOSTS }, { CI_USAGE }, { TELEMETRY_USAGE }, { JOURNAL_USAGE }] = await Promise.all([
     import("./lifecycle/lexicon-cli.ts"),
     import("./spec/cli.ts"),
     import("./scaffold/cli.ts"),
     import("./enforcement/cli.ts"),
     import("./economy/cli.ts"),
+    import("./economy/boundaries.ts"),
     import("./readings/query/cli.ts"),
     import("./readings/scope/cli.ts"),
     import("./lifecycle/hook-events.ts"),
@@ -78,6 +79,7 @@ ${SPEC_USAGE}
 ${SCAFFOLD_USAGE}
 ${ENFORCEMENT_USAGE}
 ${ECONOMY_USAGE}
+${BOUNDARIES_USAGE}
 ${QUERY_USAGE}
 ${SCOPE_USAGE}
   coherence plugin eject <name> [--to <dir>]   copy a bundled plugin's source and its check.json into the project (coherence-plugins/<name> by default) and point the config's plugins at the copy, which then answers in the bundled plugin's place
@@ -659,6 +661,8 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
       return pluginCommand(call, rest, root);
     case "mass":
       return (await import("./economy/cli.ts")).massCommand(rest, io);
+    case "boundaries":
+      return (await import("./economy/boundaries.ts")).boundariesCommand(rest, io);
     case "query":
       return (await import("./readings/query/cli.ts")).queryCommand(rest, io);
     case "hook":

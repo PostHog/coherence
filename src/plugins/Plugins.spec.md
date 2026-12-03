@@ -1,6 +1,7 @@
 # Plugins
 
 One interface and registry for what a project adds to Coherence: a language adapter (new, or wrapping a built-in), syntax tables for the readings, a verifier that proves bullets through a via form, and a lexicon layer. A plugin is a folder with a plugin.json manifest, read as data, and a module imported only where its code runs. docs/plugins.md is the author's guide.
+layer: substrate
 
 ## invariants
 - a plugin's adapter answers for the language it extends: A plugin that extends a language wraps the adapter that answers for it, the core's own or a providing plugin's, so a chokepoint in that language is graded through the plugin's adapter, and every run entry it grades names the plugin and its version.

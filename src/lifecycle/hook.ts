@@ -608,6 +608,94 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
  * relative path is written from: the root, unless the project is nested below
  * the folder holding the host's settings.
  */
+/** Write-time boundary steering before a write lands: checks incoming imports against cached component cycles, layers, and exposed surfaces. */
+async function boundaryBeforeWrite(root: string, input: HookInput, host: string): Promise<string> {
+  const raw = writtenTexts(input);
+  if (raw.length === 0) return "";
+  const writes = raw.flatMap(({ name, text }) => {
+    const absolute = resolve(host, name);
+    if (!within(root, absolute)) return [];
+    const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+    return [{ file, text }];
+  });
+  if (writes.length === 0) return "";
+  try {
+    const { checkBoundaryWrites, formatWriteBoundaryFindings } = await import("../economy/boundaries.ts");
+    const findings = checkBoundaryWrites(root, writes);
+    return formatWriteBoundaryFindings(findings);
+  } catch {
+    return "";
+  }
+}
+
+/** Post-write boundary check over the full written files on disk (catches multi-line imports and shell edits). */
+async function boundaryAfterWrite(root: string, written: readonly string[]): Promise<string> {
+  if (written.length === 0) return "";
+  try {
+    const { checkBoundaryWrites, formatWriteBoundaryFindings, loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
+    if (written.some((f) => f.endsWith(".spec.md") || f === CONFIG_FILE)) {
+      if (loadBoundaryCache(root) !== undefined) refreshBoundaryCache(root);
+      return "";
+    }
+    const writes = written.flatMap((file) => {
+      try {
+        return [{ file, text: readFileSync(resolve(root, file), "utf8") }];
+      } catch {
+        return [];
+      }
+    });
+    if (writes.length === 0) return "";
+    return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes));
+  } catch {
+    return "";
+  }
+}
+
+/** Boundary check at Stop / SubagentStop over changed files; unbaselined findings not excused by an unable wall count toward SubagentStop refusal. */
+async function boundaryStopText(root: string, changed: readonly string[], walls: readonly Unable[], model?: SpecModel): Promise<{ text: string; owed: number }> {
+  if (changed.length === 0) return { text: "", owed: 0 };
+  try {
+    const { checkBoundaryWrites, refreshBoundaryCache } = await import("../economy/boundaries.ts");
+    const cache = refreshBoundaryCache(root, model);
+    if (cache === undefined || cache.components.length < 2) return { text: "", owed: 0 };
+    const writes = changed.flatMap((file) => {
+      try {
+        return [{ file, text: readFileSync(resolve(root, file), "utf8") }];
+      } catch {
+        return [];
+      }
+    });
+    if (writes.length === 0) return { text: "", owed: 0 };
+    const findings = checkBoundaryWrites(root, writes, cache);
+    if (findings.length === 0) return { text: "", owed: 0 };
+    const lines: string[] = [];
+    let owed = 0;
+    for (const f of findings) {
+      const wall = excusedBy(walls, [f.fromFile, f.toFile, f.key]);
+      lines.push(`  [${f.kind}] ${f.fromFile} -> ${f.toFile}: ${f.detail}`);
+      lines.push(`    ${f.guidance}`);
+      if (wall === undefined) owed += 1;
+      else lines.push(`    ${ADVISORY(wall)}`);
+    }
+    return { text: lines.join("\n"), owed };
+  } catch {
+    return { text: "", owed: 0 };
+  }
+}
+
+/** Compact orient line describing declared layers and exposed surfaces when present (reads already-loaded model only). */
+async function boundaryBlock(root: string): Promise<string> {
+  const held = specModelOrNull(root);
+  if ("error" in held) return "";
+  if ((held.layers?.length ?? 0) === 0 && !held.components.some((c) => (c.exposes?.length ?? 0) > 0)) return "";
+  try {
+    const { boundaryOrientText } = await import("../economy/boundaries.ts");
+    return boundaryOrientText(held);
+  } catch {
+    return "";
+  }
+}
+
 /** Write-time advice before a writing tool's write lands: its text, and the file's text now, looked up in the kept index; silent when none is kept. */
 async function adviceBeforeWrite(root: string, session: string | undefined, input: HookInput, host: string): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
@@ -1073,7 +1161,7 @@ export async function startReading(root: string, input: HookInput = {}, report?:
   const journal = loadJournal(root).records;
   // What other sessions settled and left open, which this one did not see happen, rides after the work it owns.
   const carried = carryBlock(journal, loadOrders(root), sessionOf(input), commands);
-  const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
+  const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + (await boundaryBlock(root)) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
   const { attentionText, lexiconCoverage } = await import("./lexicon-coverage.ts");
   const reading=report ?? await lexiconCoverage(root);
   // The ranked short list, or nothing: a total nobody can act on trains a reader to skip the line.
@@ -1711,10 +1799,12 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const near = decisionsNear(root, session, writes, cli);
         // Before a write lands: a copy of a fact the project already names is told its home, looked up in the kept advice index, never the reading (advice.ts).
         const advised = writes.length > 0 ? await adviceBeforeWrite(root, session, input, host) : { text: "", commit: () => {} };
-        const context = await voiced(root, input, [practice.text, near.text, advised.text].filter((t) => t !== "").join("\n"), voice);
+        // Before a write lands: an incoming import that would create a component cycle, cross upward across layers, or reach past exposes: is flagged now.
+        const boundaryPre = writes.length > 0 ? await boundaryBeforeWrite(root, input, host) : "";
+        const context = await voiced(root, input, [practice.text, near.text, advised.text, boundaryPre].filter((t) => t !== "").join("\n"), voice);
         if (context === "") return { stdout: "", stderr: "", exit: 0 };
         const stdout = JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n";
-        const told = voice.override === undefined && (practice.text !== "" || near.text !== "" || advised.text !== "");
+        const told = voice.override === undefined && (practice.text !== "" || near.text !== "" || advised.text !== "" || boundaryPre !== "");
         return { stdout, stderr: "", exit: 0, ...(told ? { commit: () => { if (practice.text !== "") practice.commit(); near.commit(); if (advised.text !== "") advised.commit(); } } : {}) };
       }
       case "UserPromptSubmit":
@@ -1732,6 +1822,8 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const mirror = event === "PostToolUse" && written.length > 0 ? (await import("./mirrors.ts")).mirrorAlarm(root, written, session) : { text: "", commit: () => {} };
         // A spec or practice file this edit wrote is parsed again, alone, and its problems said now: never the whole model at an edit.
         const specAtEdit = event === "PostToolUse" && written.length > 0 ? (await import("./spec-at-edit.ts")).specAlarm(root, written, session, await cliName(root)) : { text: "", commit: () => {} };
+        // Full-file boundary check after a write lands (catches multi-line edits and shell writes, and refreshes cache on spec edits).
+        const boundaryPost = event === "PostToolUse" && written.length > 0 ? await boundaryAfterWrite(root, written) : "";
         // The full reading walks the whole corpus (seconds on a real project), so it runs only at a prompt when the tree moved since this
         // session's last reading, and it keeps the vocabulary state an edit reads (vocabulary-state.ts). An edit reads the files it wrote
         // against that state, never the corpus; with no state valid for this code and lexicon, it takes the full reading once, which keeps one.
@@ -1801,7 +1893,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const shellAdvice = event === "PostToolUse" && writerNaming(input.tool_name) === "command" ? await adviceAfterShell(root, session) : { text: "", commit: () => {} };
         // What a writing tool wrote is folded into the session's overlay, so a home it defines is known to the session's later writes.
         if (event === "PostToolUse" && written.length > 0 && writerNaming(input.tool_name) !== "command") await foldAfterWrite(root, session, written);
-        const context = await voiced(root, input, [lastStop,feed.text,edit,specAtEdit.text,mirror.text,shellAdvice.text,vocabularyNote,vocabulary].filter(Boolean).join("\n"), voice);
+        const context = await voiced(root, input, [lastStop,feed.text,edit,specAtEdit.text,boundaryPost,mirror.text,shellAdvice.text,vocabularyNote,vocabulary].filter(Boolean).join("\n"), voice);
         // A mirror that agrees again is forgotten at once: nothing was said that must first reach the host.
         if (mirror.text === "") mirror.commit();
         if (specAtEdit.text === "") specAtEdit.commit();
@@ -1836,6 +1928,8 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const walls = unableWalls(root, input);
         const spec = specStopText(root, changed.files, walls);
         const lexicon = await lexiconStopText(report, walls);
+        const heldModel = specModelOrNull(root);
+        const boundary = await boundaryStopText(root, changed.files, walls, "error" in heldModel ? undefined : heldModel);
         const workText = workStopText(root, input);
         const { baselinePath, deliverCandidates, priorBaseline } = await import("./lexicon-cli.ts");
         const { currentReading } = await import("./vocabulary-state.ts");
@@ -1848,7 +1942,6 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const changedText = changed.failure === undefined ? "" : `Changed files: not known (${changed.failure}); the lexicon check ran over nothing`;
         const gapText = await gapStopText(root, input, changed.files);
         const undeclaredText = await undeclaredStopText(root, changed.files);
-        const heldModel = specModelOrNull(root);
         await keepMirrorsFromModel(root);
         const practiceText = practiceStopText(root, session, await cliName(root), agentOf(input), "error" in heldModel ? undefined : heldModel);
         const economyText = economyStopText(snapshot, fingerprint);
@@ -1860,6 +1953,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         if (deferredText !== "") parts.push(deferredText.trimEnd());
         if (lexicon.text !== "") parts.push(`Lexicon check:\n${lexicon.text}`);
         if (spec.text !== "") parts.push(`Spec:\n${spec.text}`);
+        if (boundary.text !== "") parts.push(`Boundaries:\n${boundary.text}`);
         if (workText !== "") parts.push(`Work:\n${workText}`);
         if (coverageText) parts.push(coverageText);
         if (gapText !== "") parts.push(gapText);
@@ -1869,9 +1963,9 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         if (latencyText !== "") parts.push(latencyText);
         if (adviceText !== "") parts.push(adviceText);
         const text = parts.join("\n");
-        // A refusal is spent only on what the tool can prove is owed and no recorded wall excuses: a rejected name in a changed file, a spec problem, a structural defect.
+        // A refusal is spent only on what the tool can prove is owed and no recorded wall excuses: a rejected name in a changed file, a spec problem, a structural defect, or an unbaselined component boundary violation.
         // A spec gap is not among them: no traced control is not a demonstrated bypass, so gapText never counts toward the refusal; nor does an undeclared entrance.
-        const refuse = event === "SubagentStop" && input.stop_hook_active !== true && lexicon.owed + spec.owed > 0;
+        const refuse = event === "SubagentStop" && input.stop_hook_active !== true && lexicon.owed + spec.owed + boundary.owed > 0;
         if (refuse) {
           // The refusal is enforcement: no override reaches its reason, and an append only follows it.
           const { override: _unheard, ...heard } = voice;

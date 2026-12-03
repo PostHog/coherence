@@ -28,6 +28,7 @@ import { languagesReadLine, scannedLanguagesRead, type LanguagesRead } from "../
 import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
 import { loadSpecModel, type ModelInvariant, type SpecModel } from "../spec/model.ts";
 import { componentOf, declarationsOf, isSourceFile, isTest, sourceFiles } from "./source.ts";
+import { analyzeBoundaries, GRAVITY_WELL_FAN_IN, SPLIT_MIN_FILES, type GravityWell, type SplitCluster } from "./boundaries.ts";
 
 export interface Numbers {
   lines: number;
@@ -80,6 +81,10 @@ export interface MassReport {
   testsExcluded: number;
   /** The language's source files no walk reads, summed by the rule that left them out: what mass cannot see, said beside what it counts. */
   leftOut: { reason: string; files: number }[];
+  /** Advisory: non-exposed files imported by >= GRAVITY_WELL_FAN_IN other components. */
+  gravityWells?: GravityWell[];
+  /** Advisory: large components holding multiple weakly-connected internal clusters. */
+  splitClusters?: SplitCluster[];
 }
 
 export interface MassOptions {
@@ -195,6 +200,7 @@ export function computeMass(rootGiven: string, options: MassOptions = {}): MassR
     .sort((a, b) => a.folder.localeCompare(b.folder));
 
   const unreached = add(sum(outsideFiles), components.reduce((acc, c) => add(acc, c.unreached), ZERO));
+  const boundaryCohesion = model.components.length >= 2 ? analyzeBoundaries(root, { model, writeCache: false }) : undefined;
   return {
     language: languages.read.join("+"),
     languages,
@@ -207,6 +213,8 @@ export function computeMass(rootGiven: string, options: MassOptions = {}): MassR
     silentTotalityOracles,
     testsExcluded: tests.length,
     leftOut: exclusionSummary(walkedProjectFiles(walkBounds(root, ignore)).excluded.filter((e) => languages.read.some((l) => isSourceFile(e.file, l)))),
+    ...(boundaryCohesion !== undefined && boundaryCohesion.gravityWells.length > 0 ? { gravityWells: boundaryCohesion.gravityWells } : {}),
+    ...(boundaryCohesion !== undefined && boundaryCohesion.splitClusters.length > 0 ? { splitClusters: boundaryCohesion.splitClusters } : {}),
   };
 }
 
@@ -257,6 +265,21 @@ export function formatMass(report: MassReport): string {
   if (report.silentTotalityOracles.length > 0) {
     const n = report.silentTotalityOracles.length;
     lines.push(`${n} totality oracle${n === 1 ? "'s" : "s'"} run record does not say which files its test touched, so nothing is counted reached through it: ${report.silentTotalityOracles.join(", ")}`);
+  }
+  if ((report.gravityWells?.length ?? 0) > 0) {
+    const wells = report.gravityWells!;
+    lines.push(`gravity wells (non-exposed files imported by ${GRAVITY_WELL_FAN_IN}+ other components): ${wells.length}`);
+    for (const w of wells.slice(0, SHOWN)) {
+      lines.push(`  ${w.file} (in ${w.component}): ${w.callers.length} components${w.inCycle ? " [in cycle]" : ""}`);
+    }
+    if (wells.length > SHOWN) lines.push(`  and ${wells.length - SHOWN} more`);
+  }
+  if ((report.splitClusters?.length ?? 0) > 0) {
+    const splits = report.splitClusters!;
+    lines.push(`split clusters (components with ${SPLIT_MIN_FILES}+ files holding weakly-connected sub-components): ${splits.length}`);
+    for (const s of splits.slice(0, SHOWN)) {
+      lines.push(`  ${s.component}: ${s.files} files, Q=${s.modularity.toFixed(2)}, ${s.clusters.length} clusters`);
+    }
   }
   return lines.join("\n");
 }

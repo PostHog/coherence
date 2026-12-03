@@ -1,0 +1,949 @@
+/**
+ * Normative component boundaries, shrink-only journal baseline, write-time
+ * import steering, and cohesion readings (gravity wells and split clusters).
+ *
+ * Reliance between components is computed from source imports, never declared
+ * by hand. What is normative is tiny and mechanical:
+ *   1. Acyclicity by default: component-level import cycles are structural
+ *      boundary findings without any configuration.
+ *   2. Optional ## layers in the entry spec + layer: on components: imports
+ *      between layers must follow the declared downward order.
+ *   3. Optional exposes: on components: outside components import only the
+ *      declared surface, never internal files.
+ *
+ * Existing repositories adopt without a big-bang rewrite via a shrink-only
+ * journal baseline (`boundaries baseline`): existing findings are frozen by
+ * file pair, any new cycle, upward import, or reach-in fails immediately, and
+ * fixing debt shrinks the baseline automatically.
+ */
+
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { configIgnore } from "../adapters/project-files.ts";
+import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
+import { JournalError, parseFlags } from "../journal/args.ts";
+import type { Io } from "../journal/cli.ts";
+import { loadJournal } from "../journal/store.ts";
+import { decide } from "../journal/verbs.ts";
+import { scannedLanguagesRead, type LanguagesRead } from "../readings/scope/languages-read.ts";
+import type { LayerDeclaration } from "../spec/grammar.ts";
+import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
+import { componentOf, importsOf, isTest, sourceFiles } from "./source.ts";
+
+export type BoundaryFindingKind = "cycle" | "layer" | "surface";
+
+export interface BoundaryFinding {
+  kind: BoundaryFindingKind;
+  /** Deterministic key for baselining: `<kind>:<fromFile>-><toFile>`. */
+  key: string;
+  fromFile: string;
+  toFile: string;
+  fromComponent: string;
+  toComponent: string;
+  /** Short factual description of the boundary crossed. */
+  detail: string;
+  /** Actionable steering advice shown at write time and in reports. */
+  guidance: string;
+  baselined?: boolean;
+}
+
+export interface ComponentCycle {
+  components: string[];
+  pairs: { fromComponent: string; toComponent: string; files: { from: string; to: string }[] }[];
+}
+
+export interface GravityWell {
+  file: string;
+  component: string;
+  layer?: string;
+  /** Distinct external components importing this file. */
+  callers: string[];
+  /** Number of external files importing this file. */
+  externalFiles: number;
+  /** Whether this file's component participates in a cycle with any caller. */
+  inCycle: boolean;
+}
+
+export interface SplitCluster {
+  component: string;
+  files: number;
+  modularity: number;
+  clusters: { files: string[]; count: number }[];
+}
+
+export interface BoundaryBaseline {
+  id: string;
+  keys: Set<string>;
+}
+
+export interface BoundaryBaselineSummary {
+  id: string;
+  baselined: number;
+  gone?: number;
+}
+
+export interface BoundaryReport {
+  root: string;
+  languages: LanguagesRead;
+  components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
+  layers: LayerDeclaration[];
+  /** Computed component-level reliance map (folder -> imported component folders). */
+  reliance: Record<string, string[]>;
+  cycles: ComponentCycle[];
+  findings: BoundaryFinding[];
+  unbaselined: number;
+  baseline?: BoundaryBaselineSummary;
+  /** Non-exposed files imported by >= GRAVITY_WELL_FAN_IN other components. */
+  gravityWells: GravityWell[];
+  /** Large components holding multiple weakly-connected internal clusters. */
+  splitClusters: SplitCluster[];
+}
+
+export interface AnalyzeBoundariesOptions {
+  model?: SpecModel | undefined;
+  /** Skip applying the journal baseline (e.g. when computing raw debt). */
+  raw?: boolean;
+  /** Refresh the on-disk hook cache after analyzing (default true). */
+  writeCache?: boolean;
+}
+
+/** External components importing a non-exposed file before it is flagged as a gravity well. */
+export const GRAVITY_WELL_FAN_IN = 3;
+/** Minimum code files in a component before split-cluster cohesion analysis runs. */
+export const SPLIT_MIN_FILES = 12;
+/** Minimum modularity Q (Clauset-Newman-Moore) before a component is flagged as holding separable clusters. */
+export const SPLIT_MIN_MODULARITY = 0.3;
+/** Minimum files in each reported separable cluster. */
+export const SPLIT_MIN_CLUSTER = 3;
+
+export const BOUNDARY_BASELINE_CHOSE = /^boundaries baseline (\{.*\})$/s;
+const CACHE_FILE = join(".coherence", "cache", "boundaries.json");
+const CACHE_VERSION = 1;
+
+export interface BoundaryCache {
+  version: number;
+  stamp: string;
+  languages: string[];
+  testFolders: string[];
+  layers: Record<string, string[]>;
+  components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
+  componentImports: Record<string, string[]>;
+  baseline: string[];
+}
+
+export function findingKey(kind: BoundaryFindingKind, fromFile: string, toFile: string): string {
+  return `${kind}:${fromFile}->${toFile}`;
+}
+
+/* -------------------------------------------------- Tarjan SCC & BFS path */
+
+/** Strongly connected components of size >= 2, sorted deterministically. */
+export function findComponentCycles(adjacency: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
+  let index = 0;
+  const indices = new Map<string, number>();
+  const lowlink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const sccs: string[][] = [];
+
+  const nodes = [...adjacency.keys()].sort();
+  const strongConnect = (v: string): void => {
+    indices.set(v, index);
+    lowlink.set(v, index);
+    index += 1;
+    stack.push(v);
+    onStack.add(v);
+
+    const neighbors = [...(adjacency.get(v) ?? [])].sort();
+    for (const w of neighbors) {
+      if (!indices.has(w)) {
+        strongConnect(w);
+        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!));
+      }
+    }
+
+    if (lowlink.get(v) === indices.get(v)) {
+      const scc: string[] = [];
+      while (true) {
+        const w = stack.pop()!;
+        onStack.delete(w);
+        scc.push(w);
+        if (w === v) break;
+      }
+      if (scc.length >= 2) sccs.push(scc.sort());
+    }
+  };
+
+  for (const node of nodes) if (!indices.has(node)) strongConnect(node);
+  return sccs.sort((a, b) => a[0]!.localeCompare(b[0]!));
+}
+
+/** Shortest directed path from `start` to `goal` over component adjacency, or undefined when unreachable. */
+export function shortestPath(adjacency: ReadonlyMap<string, ReadonlySet<string>> | Record<string, readonly string[]>, start: string, goal: string): string[] | undefined {
+  if (start === goal) return [start];
+  const visited = new Set<string>([start]);
+  const queue: string[][] = [[start]];
+  while (queue.length > 0) {
+    const path = queue.shift()!;
+    const last = path[path.length - 1]!;
+    const raw = adjacency instanceof Map ? adjacency.get(last) : (adjacency as Record<string, readonly string[]>)[last];
+    const nexts = raw === undefined ? [] : [...raw].sort();
+    for (const next of nexts) {
+      if (next === goal) return [...path, next];
+      if (!visited.has(next)) {
+        visited.add(next);
+        queue.push([...path, next]);
+      }
+    }
+  }
+  return undefined;
+}
+
+/* ------------------------------------------- Deterministic split clusters */
+
+/**
+ * Clauset-Newman-Moore greedy modularity over internal undirected file imports.
+ * Deterministic: tie-breaks by community id (which follows sorted file paths).
+ */
+export function detectSplitClusters(component: string, files: readonly string[], internalPairs: readonly [string, string][]): SplitCluster | undefined {
+  if (files.length < SPLIT_MIN_FILES) return undefined;
+  const sorted = [...files].sort();
+  const seen = new Set<string>();
+  const pairs: [string, string][] = [];
+  for (const [a, b] of internalPairs) {
+    if (a === b) continue;
+    const key = a < b ? `${a}\0${b}` : `${b}\0${a}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pairs.push(a < b ? [a, b] : [b, a]);
+  }
+  const m = pairs.length;
+  if (m === 0) return undefined;
+
+  const deg = new Map<string, number>(sorted.map((f) => [f, 0]));
+  for (const [u, v] of pairs) {
+    deg.set(u, (deg.get(u) ?? 0) + 1);
+    deg.set(v, (deg.get(v) ?? 0) + 1);
+  }
+
+  const comms = new Map<number, Set<string>>(sorted.map((f, i) => [i, new Set([f])]));
+  const nodeComm = new Map<string, number>(sorted.map((f, i) => [f, i]));
+  const total2m = 2 * m;
+
+  while (true) {
+    const commDeg = new Map<number, number>();
+    for (const [cid, members] of comms) {
+      let d = 0;
+      for (const f of members) d += deg.get(f) ?? 0;
+      commDeg.set(cid, d);
+    }
+    const pairCounts = new Map<string, number>();
+    for (const [u, v] of pairs) {
+      const cu = nodeComm.get(u)!;
+      const cv = nodeComm.get(v)!;
+      if (cu === cv) continue;
+      const a = Math.min(cu, cv);
+      const b = Math.max(cu, cv);
+      const k = `${a}:${b}`;
+      pairCounts.set(k, (pairCounts.get(k) ?? 0) + 1);
+    }
+    let bestDq = 1e-9;
+    let bestPair: [number, number] | undefined;
+    for (const [k, eab] of pairCounts) {
+      const [a, b] = k.split(":").map(Number) as [number, number];
+      const dq = (2 * eab) / total2m - (2 * commDeg.get(a)! * commDeg.get(b)!) / (total2m * total2m);
+      if (dq > bestDq) {
+        bestDq = dq;
+        bestPair = [a, b];
+      }
+    }
+    if (bestPair === undefined) break;
+    const [a, b] = bestPair;
+    for (const f of comms.get(b)!) {
+      comms.get(a)!.add(f);
+      nodeComm.set(f, a);
+    }
+    comms.delete(b);
+  }
+
+  let q = 0;
+  for (const members of comms.values()) {
+    let ein = 0;
+    let d = 0;
+    for (const f of members) d += deg.get(f) ?? 0;
+    for (const [u, v] of pairs) if (members.has(u) && members.has(v)) ein += 1;
+    q += ein / m - Math.pow(d / total2m, 2);
+  }
+
+  const clusters = [...comms.values()]
+    .map((s) => [...s].sort())
+    .filter((c) => c.length >= SPLIT_MIN_CLUSTER)
+    .sort((a, b) => b.length - a.length || a[0]!.localeCompare(b[0]!))
+    .map((c) => ({ files: c, count: c.length }));
+
+  if (q < SPLIT_MIN_MODULARITY || clusters.length < 2) return undefined;
+  return { component, files: sorted.length, modularity: Math.round(q * 1000) / 1000, clusters };
+}
+
+/* ------------------------------------------- Shrink-only journal baseline */
+
+function parseBaselineJson(id: string, json: string): Set<string> {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    throw new Error(`boundaries baseline ${id} is unreadable; retract it and take the baseline again`);
+  }
+  const keys = new Set<string>();
+  const record = (value ?? {}) as Record<string, unknown>;
+  if (Array.isArray(record["keys"])) {
+    for (const item of record["keys"]) if (typeof item === "string") keys.add(item);
+  }
+  return keys;
+}
+
+/** The project's boundary baseline from the journal, intersected oldest-first so it only shrinks. */
+export function readBoundaryBaseline(root: string): BoundaryBaseline | undefined {
+  const { records } = loadJournal(root);
+  const retracted = new Set(records.flatMap((r) => (r.kind === "retraction" ? [r.of] : [])));
+  let effective: BoundaryBaseline | undefined;
+  for (const r of records) {
+    if (r.kind !== "decision" || retracted.has(r.id)) continue;
+    const match = BOUNDARY_BASELINE_CHOSE.exec(r.chose);
+    if (match === null) continue;
+    const next = parseBaselineJson(r.id, match[1]!);
+    effective = {
+      id: r.id,
+      keys: effective === undefined ? next : new Set([...effective.keys].filter((k) => next.has(k))),
+    };
+  }
+  return effective;
+}
+
+export function applyBoundaryBaseline(findings: BoundaryFinding[], baseline: BoundaryBaseline, whole: boolean): BoundaryBaselineSummary {
+  let baselined = 0;
+  const present = new Set<string>();
+  for (const f of findings) {
+    present.add(f.key);
+    if (baseline.keys.has(f.key)) {
+      f.baselined = true;
+      baselined += 1;
+    }
+  }
+  const summary: BoundaryBaselineSummary = { id: baseline.id, baselined };
+  if (whole) summary.gone = [...baseline.keys].filter((k) => !present.has(k)).length;
+  return summary;
+}
+
+export interface Who {
+  session: string;
+  agent: string;
+  work?: string;
+  cite?: string[];
+}
+
+export function recordBoundaryBaseline(root: string, report: BoundaryReport, who: Who, because?: string): string {
+  const now = new Set(report.findings.map((f) => f.key));
+  const prior = readBoundaryBaseline(root);
+  const next = prior === undefined ? now : new Set([...prior.keys].filter((k) => now.has(k)));
+  const count = next.size;
+  if (prior === undefined && count === 0) return "Nothing to baseline: component boundaries hold no findings.";
+  if (prior !== undefined && prior.keys.size === next.size && [...prior.keys].every((k) => next.has(k))) {
+    return `Boundary baseline unchanged (${prior.id}): ${count} finding${count === 1 ? "" : "s"}.`;
+  }
+  const body = { keys: [...next].sort() };
+  const argv = [
+    "boundaries baseline " + JSON.stringify(body),
+    "--because",
+    because?.trim() || (prior === undefined ? "these boundary findings predate enforcement; checks fail only on new ones" : "boundary findings fixed since the last baseline drop out of it"),
+    "--over",
+    prior === undefined ? "failing adoption on pre-existing coupling" : "keeping findings the code no longer holds",
+    "--session",
+    who.session,
+    "--agent",
+    who.agent,
+    ...(who.work ? ["--work", who.work] : []),
+    ...(who.cite ?? []).flatMap((c) => ["--cite", c]),
+  ];
+  const id = decide(argv, { cwd: root, now: () => new Date() }).record.id;
+  return `${prior === undefined ? "Boundary baseline taken" : "Boundary baseline shrunk"} (${id}): ${count} finding${count === 1 ? "" : "s"}; checks now fail only on findings outside it.`;
+}
+
+/* ----------------------------------------------------- Core tree analysis */
+
+function exposedSetOf(component: { folder: string; exposes?: readonly string[] }): Set<string> | undefined {
+  if (component.exposes === undefined || component.exposes.length === 0) return undefined;
+  return new Set(component.exposes.map((entry) => (component.folder === "." ? entry : `${component.folder}/${entry}`)));
+}
+
+function cacheStamp(root: string, model: SpecModel, baselineId: string | undefined): string {
+  const hash = createHash("sha256");
+  hash.update(`v${CACHE_VERSION}\0${baselineId ?? ""}\0`);
+  const paths = [...model.components.map((c) => c.specPath), CONFIG_FILE].sort();
+  for (const rel of paths) {
+    try {
+      const s = statSync(resolve(root, rel));
+      hash.update(`${rel}:${s.mtimeMs}:${s.size}\0`);
+    } catch {
+      hash.update(`${rel}:missing\0`);
+    }
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+/**
+ * Full tree analysis of component boundaries, cycles, layer direction, exposed
+ * surfaces, gravity wells, and split clusters.
+ */
+export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+  const root = resolve(rootGiven);
+  const config = readEnforcementConfig(root);
+  const languages = scannedLanguagesRead(config);
+  const model = options.model ?? loadSpecModel(root);
+  const ignore = configIgnore(root);
+  const all = languages.read.length === 1 ? sourceFiles(root, languages.read[0]!, ignore) : [...new Set(languages.read.flatMap((l) => sourceFiles(root, l, ignore)))].sort();
+  const code = all.filter((f) => !isTest(f, config.testFolders));
+
+  const layers = model.layers ?? [];
+  const allowsByLayer = new Map<string, Set<string>>(layers.map((l) => [l.name, new Set(l.allows)]));
+  const byFolder = new Map<string, Component>(model.components.map((c) => [c.folder, c]));
+  const exposedByFolder = new Map<string, Set<string>>();
+  for (const c of model.components) {
+    const exp = exposedSetOf(c);
+    if (exp !== undefined) exposedByFolder.set(c.folder, exp);
+  }
+
+  // Assign each code file to its owning component.
+  const fileComponent = new Map<string, Component>();
+  const filesByComponent = new Map<string, string[]>();
+  for (const file of code) {
+    const comp = componentOf(model, file);
+    if (comp === undefined) continue;
+    fileComponent.set(file, comp);
+    filesByComponent.set(comp.folder, [...(filesByComponent.get(comp.folder) ?? []), file]);
+  }
+
+  // Component reliance map & file-level import details.
+  const compAdj = new Map<string, Set<string>>(model.components.map((c) => [c.folder, new Set()]));
+  const pairFiles = new Map<string, { from: string; to: string }[]>();
+  const internalPairsByComp = new Map<string, [string, string][]>();
+  const externalCallersByFile = new Map<string, { comps: Set<string>; files: Set<string> }>();
+  const crossImports: { fromFile: string; toFile: string; fromComp: Component; toComp: Component }[] = [];
+
+  for (const file of code) {
+    const fromComp = fileComponent.get(file);
+    if (fromComp === undefined) continue;
+    const lang = languageOfFile(file, languages.read) ?? languages.read[0];
+    if (lang === undefined) continue;
+    let text: string;
+    try {
+      text = readFileSync(resolve(root, file), "utf8");
+    } catch {
+      continue;
+    }
+    const importedModules = new Set(importsOf(root, file, text, lang).map((i) => i.module));
+    for (const target of [...importedModules].sort()) {
+      const toComp = fileComponent.get(target);
+      if (toComp === undefined) continue;
+      if (toComp.folder === fromComp.folder) {
+        const list = internalPairsByComp.get(fromComp.folder) ?? [];
+        list.push([file, target]);
+        internalPairsByComp.set(fromComp.folder, list);
+        continue;
+      }
+      compAdj.get(fromComp.folder)!.add(toComp.folder);
+      const pk = `${fromComp.folder}\0${toComp.folder}`;
+      const list = pairFiles.get(pk) ?? [];
+      list.push({ from: file, to: target });
+      pairFiles.set(pk, list);
+      crossImports.push({ fromFile: file, toFile: target, fromComp, toComp });
+
+      const stats = externalCallersByFile.get(target) ?? { comps: new Set<string>(), files: new Set<string>() };
+      stats.comps.add(fromComp.folder);
+      stats.files.add(file);
+      externalCallersByFile.set(target, stats);
+    }
+  }
+
+  const findings: BoundaryFinding[] = [];
+  const seenKeys = new Set<string>();
+  const pushFinding = (f: BoundaryFinding): void => {
+    if (seenKeys.has(f.key)) return;
+    seenKeys.add(f.key);
+    findings.push(f);
+  };
+
+  // 1. Component cycles (Tarjan SCCs of size >= 2).
+  const sccs = findComponentCycles(compAdj);
+  const inCycleComp = new Set<string>(sccs.flat());
+  const cycles: ComponentCycle[] = sccs.map((scc) => {
+    const sccSet = new Set(scc);
+    const pairs: ComponentCycle["pairs"] = [];
+    for (const a of scc) {
+      for (const b of [...(compAdj.get(a) ?? [])].sort()) {
+        if (!sccSet.has(b)) continue;
+        const files = pairFiles.get(`${a}\0${b}`) ?? [];
+        pairs.push({ fromComponent: a, toComponent: b, files });
+        for (const edge of files) {
+          const back = shortestPath(compAdj, b, a);
+          const loop = back === undefined ? `${a} <-> ${b}` : `${a} -> ${back.join(" -> ")}`;
+          pushFinding({
+            kind: "cycle",
+            key: findingKey("cycle", edge.from, edge.to),
+            fromFile: edge.from,
+            toFile: edge.to,
+            fromComponent: a,
+            toComponent: b,
+            detail: `component cycle (${loop})`,
+            guidance: `move the shared definition to a lower layer or pass it in rather than importing ${edge.to} from ${a}`,
+          });
+        }
+      }
+    }
+    return { components: scc, pairs };
+  });
+
+  // 2. Layer direction violations and 3. Exposed surface violations.
+  for (const item of crossImports) {
+    const { fromFile, toFile, fromComp, toComp } = item;
+    if (fromComp.layer !== undefined && toComp.layer !== undefined && fromComp.layer !== toComp.layer) {
+      const allowed = allowsByLayer.get(fromComp.layer);
+      if (allowed !== undefined && !allowed.has(toComp.layer)) {
+        const allowText = allowed.size === 0 ? "none (bottom layer)" : [...allowed].join(", ");
+        pushFinding({
+          kind: "layer",
+          key: findingKey("layer", fromFile, toFile),
+          fromFile,
+          toFile,
+          fromComponent: fromComp.folder,
+          toComponent: toComp.folder,
+          detail: `layer ${fromComp.layer} (${fromComp.folder}) may not import layer ${toComp.layer} (${toComp.folder}); allowed: ${allowText}`,
+          guidance: `move the shared code down to a layer ${fromComp.layer} may import (${allowText}) or invert the call`,
+        });
+      }
+    }
+    const exposed = exposedByFolder.get(toComp.folder);
+    if (exposed !== undefined && !exposed.has(toFile)) {
+      pushFinding({
+        kind: "surface",
+        key: findingKey("surface", fromFile, toFile),
+        fromFile,
+        toFile,
+        fromComponent: fromComp.folder,
+        toComponent: toComp.folder,
+        detail: `${toFile} is internal to ${toComp.folder} (exposes: ${(toComp.exposes ?? []).join(", ")})`,
+        guidance: `import through ${toComp.folder}'s exposed surface (${(toComp.exposes ?? []).join(", ")}) or promote the shared symbol to a lower layer`,
+      });
+    }
+  }
+
+  findings.sort((a, b) => a.key.localeCompare(b.key));
+
+  // 4. Gravity wells (high external fan-in on non-exposed files outside bottom layers).
+  const gravityWells: GravityWell[] = [];
+  for (const [file, stats] of externalCallersByFile) {
+    if (stats.comps.size < GRAVITY_WELL_FAN_IN) continue;
+    const owner = fileComponent.get(file);
+    if (owner === undefined) continue;
+    if (exposedByFolder.get(owner.folder)?.has(file)) continue;
+    if (owner.layer !== undefined && (allowsByLayer.get(owner.layer)?.size ?? -1) === 0) continue;
+    const callers = [...stats.comps].sort();
+    const inCycle = inCycleComp.has(owner.folder) && callers.some((c) => compAdj.get(owner.folder)?.has(c) || shortestPath(compAdj, owner.folder, c) !== undefined);
+    gravityWells.push({
+      file,
+      component: owner.folder,
+      ...(owner.layer === undefined ? {} : { layer: owner.layer }),
+      callers,
+      externalFiles: stats.files.size,
+      inCycle,
+    });
+  }
+  gravityWells.sort((a, b) => Number(b.inCycle) - Number(a.inCycle) || b.callers.length - a.callers.length || a.file.localeCompare(b.file));
+
+  // 5. Split clusters (god-folder cohesion).
+  const splitClusters: SplitCluster[] = [];
+  for (const comp of model.components) {
+    const mine = filesByComponent.get(comp.folder) ?? [];
+    const split = detectSplitClusters(comp.folder, mine, internalPairsByComp.get(comp.folder) ?? []);
+    if (split !== undefined) splitClusters.push(split);
+  }
+  splitClusters.sort((a, b) => b.files - a.files || a.component.localeCompare(b.component));
+
+  // 6. Apply shrink-only journal baseline.
+  const baseline = options.raw ? undefined : readBoundaryBaseline(root);
+  const baselineSummary = baseline === undefined ? undefined : applyBoundaryBaseline(findings, baseline, true);
+  const unbaselined = findings.filter((f) => !f.baselined).length;
+
+  const reliance: Record<string, string[]> = {};
+  for (const [folder, targets] of [...compAdj.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    reliance[folder] = [...targets].sort();
+  }
+  const components = model.components.map((c) => ({
+    folder: c.folder,
+    name: c.name,
+    ...(c.layer === undefined ? {} : { layer: c.layer }),
+    ...(c.exposes === undefined ? {} : { exposes: c.exposes }),
+  }));
+
+  if (options.writeCache !== false) {
+    const cache: BoundaryCache = {
+      version: CACHE_VERSION,
+      stamp: cacheStamp(root, model, baseline?.id),
+      languages: [...languages.read],
+      testFolders: [...config.testFolders],
+      layers: Object.fromEntries(layers.map((l) => [l.name, [...l.allows]])),
+      components,
+      componentImports: reliance,
+      baseline: baseline === undefined ? [] : [...baseline.keys].sort(),
+    };
+    writeBoundaryCache(root, cache);
+  }
+
+  return {
+    root,
+    languages,
+    components,
+    layers,
+    reliance,
+    cycles,
+    findings,
+    unbaselined,
+    ...(baselineSummary === undefined ? {} : { baseline: baselineSummary }),
+    gravityWells,
+    splitClusters,
+  };
+}
+
+/* ------------------------------------------- Hook-fast cache & write check */
+
+const CACHED_IN_MEM = new Map<string, { mtime: number; cache: BoundaryCache | undefined }>();
+
+export function writeBoundaryCache(root: string, cache: BoundaryCache): void {
+  const path = join(root, CACHE_FILE);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(cache));
+    renameSync(tmp, path);
+    CACHED_IN_MEM.delete(resolve(root));
+  } catch {
+    // Unwritable cache folder never blocks a reading or hook.
+  }
+}
+
+/** Fast, mtime-memoized read of the cached boundary snapshot (< 0.5 ms); never loads specs or runs. */
+export function loadBoundaryCache(rootGiven: string): BoundaryCache | undefined {
+  const root = resolve(rootGiven);
+  const path = join(root, CACHE_FILE);
+  let mtime: number;
+  try {
+    mtime = statSync(path).mtimeMs;
+  } catch {
+    return undefined;
+  }
+  const kept = CACHED_IN_MEM.get(root);
+  if (kept !== undefined && kept.mtime === mtime) return kept.cache;
+  let cache: BoundaryCache | undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as BoundaryCache;
+    if (parsed.version === CACHE_VERSION) cache = parsed;
+  } catch {
+    cache = undefined;
+  }
+  CACHED_IN_MEM.set(root, { mtime, cache });
+  return cache;
+}
+
+/**
+ * Refresh the on-disk boundary cache when absent or when specs, config, or the
+ * journal baseline changed. Intended for SessionStart, spec edits, and Stop.
+ */
+export function refreshBoundaryCache(rootGiven: string, modelGiven?: SpecModel): BoundaryCache | undefined {
+  const root = resolve(rootGiven);
+  const model = modelGiven ?? loadSpecModel(root);
+  const baseline = readBoundaryBaseline(root);
+  const stamp = cacheStamp(root, model, baseline?.id);
+  const existing = loadBoundaryCache(root);
+  if (existing !== undefined && existing.stamp === stamp) return existing;
+  if (model.components.length < 2) {
+    const empty: BoundaryCache = { version: CACHE_VERSION, stamp, languages: [], testFolders: [], layers: {}, components: [], componentImports: {}, baseline: [] };
+    writeBoundaryCache(root, empty);
+    return empty;
+  }
+  analyzeBoundaries(root, { model, writeCache: true });
+  return loadBoundaryCache(root);
+}
+
+/**
+ * Load the boundary cache for a hot hook call: reads the cached snapshot in < 1 ms
+ * when present, or builds it once on demand if no cache exists yet.
+ */
+export function ensureBoundaryCache(rootGiven: string): BoundaryCache | undefined {
+  const root = resolve(rootGiven);
+  const cached = loadBoundaryCache(root);
+  if (cached !== undefined) return cached;
+  return refreshBoundaryCache(root);
+}
+
+/** Compact orient line naming declared layers / exposed surfaces so sessions steer cleanly from turn 1. */
+export function boundaryOrientText(model: SpecModel): string {
+  const layers = model.layers ?? [];
+  const exposed = model.components.filter((c) => c.exposes !== undefined && c.exposes.length > 0);
+  if (layers.length === 0 && exposed.length === 0) return "";
+  const parts: string[] = [];
+  if (layers.length > 0) {
+    const order = layers.map((l) => (l.allows.length === 0 ? l.name : `${l.name}->${l.allows.join(",")}`)).join("; ");
+    parts.push(`layers (${order})`);
+  }
+  if (exposed.length > 0) {
+    const sample = exposed.slice(0, 6).map((c) => `${c.folder} (${c.exposes!.join(", ")})`).join("; ");
+    parts.push(`exposed surfaces: ${sample}${exposed.length > 6 ? `, +${exposed.length - 6}` : ""}`);
+  }
+  return `Boundaries: ${parts.join(" | ")}. Component cycles and upward/internal imports are refused at subagent stop.\n`;
+}
+
+function owningComponent(components: readonly { folder: string; name: string; layer?: string; exposes?: string[] }[], file: string) {
+  let best: (typeof components)[number] | undefined;
+  for (const comp of components) {
+    const inside = comp.folder === "." || file === comp.folder || file.startsWith(comp.folder + "/");
+    if (!inside) continue;
+    if (best === undefined || comp.folder.length > best.folder.length) best = comp;
+  }
+  return best;
+}
+
+export interface WriteInput {
+  file: string;
+  text: string;
+  /** File text before the write (for PreToolUse), so we only check imports present in `text`. */
+  existing?: string;
+}
+
+/**
+ * Check a set of incoming or freshly written files against component boundaries
+ * in a few milliseconds using the cached component reliance map.
+ * Never scans the whole tree on warm calls.
+ */
+export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
+  const root = resolve(rootGiven);
+  const cache = cacheGiven ?? ensureBoundaryCache(root);
+  if (cache === undefined || cache.components.length < 2) return [];
+
+  const baselineSet = new Set(cache.baseline);
+  const allowsByLayer = new Map<string, Set<string>>(Object.entries(cache.layers).map(([k, v]) => [k, new Set(v)]));
+  const exposedByFolder = new Map<string, Set<string>>();
+  for (const c of cache.components) {
+    const exp = exposedSetOf(c);
+    if (exp !== undefined) exposedByFolder.set(c.folder, exp);
+  }
+
+  const findings: BoundaryFinding[] = [];
+  const seen = new Set<string>();
+  const push = (f: BoundaryFinding): void => {
+    if (baselineSet.has(f.key) || seen.has(f.key)) return;
+    seen.add(f.key);
+    findings.push(f);
+  };
+
+  // Fold this batch's component imports into a working adjacency copy so mutual cycles created across two newly written files in the same batch are also caught.
+  const workingAdj = new Map<string, Set<string>>(Object.entries(cache.componentImports).map(([k, v]) => [k, new Set(v)]));
+  const parsedWrites: { file: string; fromComp: (typeof cache.components)[number]; targets: string[] }[] = [];
+  for (const w of writes) {
+    if (isTest(w.file, cache.testFolders)) continue;
+    const lang = languageOfFile(w.file, cache.languages);
+    if (lang === undefined) continue;
+    const fromComp = owningComponent(cache.components, w.file);
+    if (fromComp === undefined) continue;
+    const targets = [...new Set(importsOf(root, w.file, w.text, lang).map((i) => i.module))].sort();
+    if (targets.length === 0) continue;
+    parsedWrites.push({ file: w.file, fromComp, targets });
+    for (const toFile of targets) {
+      const toComp = owningComponent(cache.components, toFile);
+      if (toComp === undefined || toComp.folder === fromComp.folder) continue;
+      const set = workingAdj.get(fromComp.folder) ?? new Set<string>();
+      set.add(toComp.folder);
+      workingAdj.set(fromComp.folder, set);
+    }
+  }
+
+  for (const { file, fromComp, targets } of parsedWrites) {
+    for (const toFile of targets) {
+      const toComp = owningComponent(cache.components, toFile);
+      if (toComp === undefined || toComp.folder === fromComp.folder) continue;
+
+      // 1. Cycle check: does `toComp` reach `fromComp`?
+      const back = shortestPath(workingAdj, toComp.folder, fromComp.folder);
+      if (back !== undefined) {
+        const loop = `${fromComp.folder} -> ${back.join(" -> ")}`;
+        push({
+          kind: "cycle",
+          key: findingKey("cycle", file, toFile),
+          fromFile: file,
+          toFile,
+          fromComponent: fromComp.folder,
+          toComponent: toComp.folder,
+          detail: `component cycle (${loop})`,
+          guidance: `move the shared definition to a lower layer or pass it in rather than importing ${toFile} from ${fromComp.folder}`,
+        });
+      }
+
+      // 2. Layer check.
+      if (fromComp.layer !== undefined && toComp.layer !== undefined && fromComp.layer !== toComp.layer) {
+        const allowed = allowsByLayer.get(fromComp.layer);
+        if (allowed !== undefined && !allowed.has(toComp.layer)) {
+          const allowText = allowed.size === 0 ? "none (bottom layer)" : [...allowed].join(", ");
+          push({
+            kind: "layer",
+            key: findingKey("layer", file, toFile),
+            fromFile: file,
+            toFile,
+            fromComponent: fromComp.folder,
+            toComponent: toComp.folder,
+            detail: `layer ${fromComp.layer} (${fromComp.folder}) may not import layer ${toComp.layer} (${toComp.folder}); allowed: ${allowText}`,
+            guidance: `move the shared code down to a layer ${fromComp.layer} may import (${allowText}) or invert the call`,
+          });
+        }
+      }
+
+      // 3. Exposed surface check.
+      const exposed = exposedByFolder.get(toComp.folder);
+      if (exposed !== undefined && !exposed.has(toFile)) {
+        push({
+          kind: "surface",
+          key: findingKey("surface", file, toFile),
+          fromFile: file,
+          toFile,
+          fromComponent: fromComp.folder,
+          toComponent: toComp.folder,
+          detail: `${toFile} is internal to ${toComp.folder} (exposes: ${(toComp.exposes ?? []).join(", ")})`,
+          guidance: `import through ${toComp.folder}'s exposed surface (${(toComp.exposes ?? []).join(", ")}) or promote the shared symbol to a lower layer`,
+        });
+      }
+    }
+  }
+
+  return findings;
+}
+
+/** Maximum write-time boundary findings printed in one hook turn, keeping hook context bounded. */
+export const WRITE_BOUNDARY_LIMIT = 6;
+
+/** Format write-time boundary findings for hook additionalContext or stop review. */
+export function formatWriteBoundaryFindings(findings: readonly BoundaryFinding[], prefix = "Boundary"): string {
+  if (findings.length === 0) return "";
+  const shown = findings
+    .slice(0, WRITE_BOUNDARY_LIMIT)
+    .map((f) => `${prefix} (${f.kind}): ${f.fromFile} -> ${f.toFile} — ${f.detail}. ${f.guidance}.`);
+  if (findings.length > WRITE_BOUNDARY_LIMIT) {
+    shown.push(`${prefix}: and ${findings.length - WRITE_BOUNDARY_LIMIT} more (run \`boundaries\` for the full list, or \`boundaries baseline\` on a legacy codebase).`);
+  }
+  return shown.join("\n");
+}
+
+/* ----------------------------------------------------- Formatting & CLI */
+
+const SHOWN = 12;
+
+export function formatBoundaries(report: BoundaryReport): string {
+  const lines: string[] = [];
+  const active = report.findings.filter((f) => !f.baselined);
+  const byKind = (kind: BoundaryFindingKind) => active.filter((f) => f.kind === kind);
+
+  lines.push(
+    `boundaries: ${active.length} unbaselined finding${active.length === 1 ? "" : "s"} (${byKind("cycle").length} cycle, ${byKind("layer").length} layer, ${byKind("surface").length} surface)` +
+      (report.baseline === undefined ? "" : `; ${report.baseline.baselined} baselined (${report.baseline.id})${report.baseline.gone ? `, ${report.baseline.gone} fixed since baseline — run \`boundaries baseline\` to shrink it` : ""}`),
+  );
+
+  if (report.cycles.length > 0) {
+    lines.push(`component cycles: ${report.cycles.length}`);
+    for (const c of report.cycles) {
+      lines.push(`  {${c.components.join(", ")}} (${c.pairs.length} directed component pair${c.pairs.length === 1 ? "" : "s"})`);
+    }
+  }
+
+  for (const f of active.slice(0, SHOWN)) {
+    lines.push(`  PROBLEM [${f.kind}] ${f.fromFile} -> ${f.toFile}: ${f.detail}`);
+    lines.push(`    ${f.guidance}`);
+  }
+  if (active.length > SHOWN) lines.push(`  and ${active.length - SHOWN} more unbaselined findings`);
+
+  if (report.gravityWells.length > 0) {
+    lines.push(`gravity wells (non-exposed files imported by ${GRAVITY_WELL_FAN_IN}+ other components; consider promoting downward or exposing): ${report.gravityWells.length}`);
+    for (const w of report.gravityWells.slice(0, SHOWN)) {
+      lines.push(`  ${w.file} (in ${w.component}${w.layer ? `, layer ${w.layer}` : ""}): ${w.callers.length} components (${w.callers.slice(0, 6).join(", ")}${w.callers.length > 6 ? `, +${w.callers.length - 6}` : ""})${w.inCycle ? " [in cycle]" : ""}`);
+    }
+    if (report.gravityWells.length > SHOWN) lines.push(`  and ${report.gravityWells.length - SHOWN} more`);
+  }
+
+  if (report.splitClusters.length > 0) {
+    lines.push(`split clusters (components with ${SPLIT_MIN_FILES}+ files holding weakly-connected sub-components): ${report.splitClusters.length}`);
+    for (const s of report.splitClusters) {
+      const sample = s.clusters.map((c) => `${c.count} (${c.files.slice(0, 3).map((f) => f.slice(s.component === "." ? 0 : s.component.length + 1)).join(", ")})`).join("; ");
+      lines.push(`  ${s.component}: ${s.files} files, Q=${s.modularity.toFixed(2)}, ${s.clusters.length} clusters — ${sample}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+export const BOUNDARIES_USAGE = [
+  "  boundaries [--check] [--json]               check component cycles, declared layers, exposed surfaces, gravity wells, and split clusters; exit 1 on unbaselined findings",
+  "  boundaries baseline --session <id> --agent <name> [--because <reason>]   record or shrink the journal baseline so only new boundary findings fail",
+].join("\n");
+
+export function boundariesCommand(argv: string[], io: Io): number {
+  if (argv[0] === "baseline") {
+    let parsed;
+    try {
+      parsed = parseFlags(argv.slice(1), { session: "one", agent: "one", because: "one", work: "one", cite: "many" });
+    } catch (error) {
+      if (error instanceof JournalError) {
+        io.err(`boundaries baseline: ${error.message}\n${BOUNDARIES_USAGE}`);
+        return 64;
+      }
+      throw error;
+    }
+    const session = parsed.one.get("session");
+    const agent = parsed.one.get("agent");
+    if (!session || !agent) {
+      io.err(`boundaries baseline: --session and --agent are required\n${BOUNDARIES_USAGE}`);
+      return 64;
+    }
+    const report = analyzeBoundaries(io.cwd, { raw: true });
+    const work = parsed.one.get("work");
+    const cite = parsed.many.get("cite");
+    io.out(
+      recordBoundaryBaseline(
+        io.cwd,
+        report,
+        { session, agent, ...(work === undefined ? {} : { work }), ...(cite === undefined ? {} : { cite }) },
+        parsed.one.get("because"),
+      ),
+    );
+    return 0;
+  }
+
+  let json = false;
+  let check = false;
+  let raw = false;
+  for (const arg of argv) {
+    if (arg === "--json") json = true;
+    else if (arg === "--check") check = true;
+    else if (arg === "--raw") raw = true;
+    else {
+      io.err(`boundaries: unknown argument ${arg}\n${BOUNDARIES_USAGE}`);
+      return 64;
+    }
+  }
+  if (json && check) {
+    io.err("boundaries: --json or --check, not both");
+    return 64;
+  }
+  const report = analyzeBoundaries(io.cwd, { raw });
+  if (json) io.out(JSON.stringify(report, null, 2));
+  else io.out(formatBoundaries(report));
+  return report.unbaselined > 0 ? 1 : 0;
+}

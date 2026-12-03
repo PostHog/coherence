@@ -1,6 +1,7 @@
 # Spec
 
 The spec grammar and the model: one bullet shape, with each bullet's state derived from what it carries and from the latest run.
+layer: engines
 
 ## invariants
 - retired sections refused: A section the reference used is refused by name with its replacement, and any other section is refused as unknown.

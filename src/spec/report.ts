@@ -53,7 +53,10 @@ function invariantLines(invariant: ModelInvariant): string[] {
 function componentLines(component: Component): string[] {
   const lines: string[] = [`${component.name}  ${component.specPath}`];
   if (component.owners !== undefined) lines.push(`  owners: ${component.owners.join(", ")}`);
+  if (component.layer !== undefined) lines.push(`  layer: ${component.layer}`);
+  if (component.exposes !== undefined && component.exposes.length > 0) lines.push(`  exposes: ${component.exposes.join(", ")}`);
   if (component.trustLevels !== undefined) lines.push(`  trust levels: ${component.trustLevels.map((level) => level.name).join(", ")}`);
+  if (component.layers !== undefined && component.layers.length > 0) lines.push(`  layers: ${component.layers.map((layer) => (layer.allows.length === 0 ? layer.name : `${layer.name} -> ${layer.allows.join(", ")}`)).join("; ")}`);
   if (component.invariants.length === 0) lines.push("  (no invariants)");
   for (const invariant of component.invariants) lines.push(...invariantLines(invariant));
   if (component.practicePath !== undefined) {

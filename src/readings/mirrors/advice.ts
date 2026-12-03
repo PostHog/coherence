@@ -58,6 +58,13 @@ export interface AdviceUniverse {
   typeDeps?: string[];
 }
 
+/** Compact component boundary snapshot carried in `advice.json` so write-time Mirrors advice never suggests importing upward, across an exposed surface, or into a component cycle. */
+export interface AdviceBoundaries {
+  layers?: Record<string, string[]>;
+  components: { folder: string; layer?: string; exposes?: string[] }[];
+  componentImports?: Record<string, string[]>;
+}
+
 export interface AdviceIndex {
   version: number;
   commit: string;
@@ -93,6 +100,8 @@ export interface AdviceIndex {
   factModules?: string[];
   /** The folders holding a package.json of their own below the root: a home in another package is not one this file can import by a relative path. */
   packageDirs?: string[];
+  /** Compact component boundary snapshot (layers, exposed surfaces, component reliance) for layer-aware reuse advice. */
+  boundaries?: AdviceBoundaries;
 }
 
 function indexPath(root: string): string {
@@ -631,6 +640,66 @@ function doesReach(loaded: Loaded, from: string, target: string): boolean {
 
 const APART = new Set(["plugins", "bench", "mods"]);
 
+/** Check whether importing `home.file` from `from` would violate declared layers, create a component cycle, or bypass an exposed surface. */
+function boundaryReuse(loaded: Loaded, from: string, home: Home): string | undefined {
+  const b = loaded.index.boundaries;
+  if (b === undefined || b.components.length < 2) return undefined;
+  const ownerOf = (file: string) => {
+    let best: AdviceBoundaries["components"][number] | undefined;
+    for (const c of b.components) {
+      const inside = c.folder === "." || file === c.folder || file.startsWith(c.folder + "/");
+      if (!inside) continue;
+      if (best === undefined || c.folder.length > best.folder.length) best = c;
+    }
+    return best;
+  };
+  const fromComp = ownerOf(from);
+  const homeComp = ownerOf(home.file);
+  if (fromComp === undefined || homeComp === undefined || fromComp.folder === homeComp.folder) return undefined;
+
+  // 1. Declared layer direction: never advise importing upward or outside allowed layers.
+  if (fromComp.layer !== undefined && homeComp.layer !== undefined && fromComp.layer !== homeComp.layer) {
+    const allowed = b.layers?.[fromComp.layer];
+    if (allowed !== undefined && !allowed.includes(homeComp.layer)) {
+      const target = allowed.length === 0 ? "a shared lower module with no upward imports" : `a shared lower layer (${allowed.join(", ")})`;
+      return `${home.file} lives in ${homeComp.folder} (layer ${homeComp.layer}), which ${fromComp.folder} (layer ${fromComp.layer}) may not import: promote \`${home.name}\` to ${target} and import it in both.`;
+    }
+  }
+
+  // 2. Component-level cycle: does homeComp already reach fromComp?
+  const compAdj = b.componentImports;
+  if (compAdj !== undefined) {
+    const visited = new Set<string>([homeComp.folder]);
+    const queue = [homeComp.folder];
+    let reaches = false;
+    while (queue.length > 0 && !reaches) {
+      const cur = queue.shift()!;
+      for (const next of compAdj[cur] ?? []) {
+        if (next === fromComp.folder) {
+          reaches = true;
+          break;
+        }
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    if (reaches) {
+      return `${homeComp.folder} already relies on ${fromComp.folder}, so importing ${home.file} would make a component cycle: promote \`${home.name}\` to a shared lower layer and import it in both.`;
+    }
+  }
+
+  // 3. Exposed surface: never advise reaching past homeComp's exposes: surface.
+  if (homeComp.exposes !== undefined && homeComp.exposes.length > 0) {
+    const exposed = new Set(homeComp.exposes.map((p) => (homeComp.folder === "." ? p : `${homeComp.folder}/${p}`)));
+    if (!exposed.has(home.file)) {
+      return `${home.file} is internal to ${homeComp.folder} (exposes: ${homeComp.exposes.join(", ")}): re-export \`${home.name}\` through ${homeComp.folder}'s exposed surface or promote it to a shared lower layer.`;
+    }
+  }
+  return undefined;
+}
+
 function reuse(loaded: Loaded, from: string, home: Home, syntax: MirrorAdviceSyntax, whole = ""): string {
   const fromLang = languageOfFile(from);
   const homeLang = languageOfFile(home.file);
@@ -639,6 +708,8 @@ function reuse(loaded: Loaded, from: string, home: Home, syntax: MirrorAdviceSyn
   }
   const top = (f: string): string => f.split("/")[0] ?? "";
   if (APART.has(top(home.file)) && !APART.has(top(from))) return `Keep it in the core: name it in ${from}, and hold ${home.file}'s \`${home.name}\` equal to it by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
+  const boundary = boundaryReuse(loaded, from, home);
+  if (boundary !== undefined) return boundary;
   const back = APART.has(top(from)) && top(from) !== top(home.file) ? undefined : reversed(loaded, from, home, whole);
   if (back !== undefined) return back;
   if (doesReach(loaded, home.file, from)) return `${home.file} imports ${from}, so importing back would make a cycle: move \`${home.name}\` to a module both can import, and import it in both.`;

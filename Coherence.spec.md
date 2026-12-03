@@ -1,6 +1,7 @@
 # Coherence
 
 A prosthetic for proprioception: specs, invariants, and the readings that keep an agent session balanced.
+layer: composers
 
 ## trust levels
 - project-source: Agent-authored text: the adopter's code, specs, docs, and what an agent passes the command line. Never trusted about itself; every claim in it is checked against the code, never taken from it.
@@ -9,6 +10,12 @@ A prosthetic for proprioception: specs, invariants, and the readings that keep a
 - reading: What leaves Coherence for an agent or a human: the injected context, a check's report, a run's printed form, the Scope page. Derived from the model and never stored as truth.
 - instrument: The far side of a process boundary: the language server the adapter drives, the warm server that holds it open, and the test runner the totality oracle pass spawns. Only replies cross, and a reply the instrument cannot confirm is a vacuous check, never a pass.
 - local-caller (outside): What a browser page or another local process sends the warm server's HTTP port. Any page the user visits can aim a request at loopback, so nothing about the caller is known until the guard admits it.
+
+## layers
+- core: shared runtime utilities with no domain reliance
+- substrate -> core: language parsers, adapters, and plugin loading
+- engines -> substrate, core: specs, journal, enforcement, observation, economy, and mirrors
+- composers -> engines, substrate, core: CLI, hooks, scaffold, relief, and Scope views
 
 ## entrances
 - journal verbs: an agent records a decision, conjecture, defect, experiment, unable, or escalation, or reads the journal
@@ -40,6 +47,9 @@ A prosthetic for proprioception: specs, invariants, and the readings that keep a
   trust: project-source
 - mass: an agent reads total and unreached mass per component
   handler: massCommand in src/economy/cli.ts
+  trust: project-source
+- boundaries: an agent checks component cycles, layers, exposed surfaces, gravity wells, and split clusters, or records a shrink-only baseline
+  handler: boundariesCommand in src/economy/boundaries.ts
   trust: project-source
 - query: an agent asks one of the fixed questions Scope answers for a human
   handler: queryCommand in src/readings/query/cli.ts

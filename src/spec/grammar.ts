@@ -6,10 +6,16 @@
  *
  *   One-line intent.
  *   owners: <who owns it, comma separated>       optional; declared, never routed on
+ *   layer: <layer name>                          optional; must name a layer declared in ## layers
+ *   exposes: <path, path>                        optional; files outside components may import
  *
  *   ## trust levels            (entry spec only)
  *   - owner-trusted: full kernel access
  *   - public (outside): what anyone on the network sends   outside the system's control
+ *
+ *   ## layers                  (entry spec only)
+ *   - core: shared runtime utilities (may rely on no other layer)
+ *   - substrate -> core: language parsers, adapters, and plugin loading
  *
  *   ## entrances               (any spec)
  *   - <name>: <one-line meaning: what work enters here from outside>
@@ -71,13 +77,14 @@ export const RETIRED_SECTIONS: readonly RetiredSection[] = (
 ).sections;
 
 export const TRUST_LEVELS_SECTION = "trust levels";
+export const LAYERS_SECTION = "layers";
 export const ENTRANCES_SECTION = "entrances";
 export const MIRRORS_SECTION = "mirrors";
 export const FOLDED_SECTION = "folded";
 export const INVARIANTS_SECTION = "invariants";
 
 /** What a spec may hold, for the problems that name it. */
-const SECTIONS_SENTENCE = "a spec holds ## trust levels (entry spec only), ## entrances, ## mirrors, ## folded and ## invariants";
+const SECTIONS_SENTENCE = "a spec holds ## trust levels (entry spec only), ## layers (entry spec only), ## entrances, ## mirrors, ## folded and ## invariants";
 
 /** The keys an invariant bullet may carry, in the order the scaffold prints them. */
 export const KEYS = ["protects", "chokepoint", "from", "unless", "over", "via", "peer", "because", "crossing", "entrances", "refuted", "kinds", "checklist"] as const;
@@ -97,6 +104,22 @@ export interface TrustLevel {
   outside: boolean;
   line: number;
 }
+
+/**
+ * A declared architectural layer in the entry spec's `## layers` section:
+ * `- <name>: <meaning>` (may rely on no other layer) or
+ * `- <name> -> <layer>, <layer>: <meaning>` (may rely on the named lower layers).
+ */
+export interface LayerDeclaration {
+  name: string;
+  /** Layers components in this layer may import from; empty for a bottom layer. */
+  allows: string[];
+  meaning: string;
+  line: number;
+}
+
+/** How a layer bullet is written, for the problems that name it. */
+export const LAYER_FORM = "- <name>: <one-line meaning>, or - <name> -> <layer>, <layer>: <one-line meaning>";
 
 /** The marker a trust level wears when it comes from outside the system's control. */
 export const OUTSIDE_MARKER = "(outside)";
@@ -318,9 +341,18 @@ export interface ParsedSpec {
   intent: string | undefined;
   /** Who owns the component, as an owners: line in the header declares; absent when it declares none. Declared, never routed on. */
   owners?: string[] | undefined;
+  /** The layer this component belongs to, as a layer: line in the header declares; checked against the entry spec's ## layers. */
+  layer?: string | undefined;
+  layerLine?: number | undefined;
+  /** The component-relative file paths outside components may import, as an exposes: line in the header declares. */
+  exposes?: string[] | undefined;
+  exposesLine?: number | undefined;
   /** Undefined when the spec has no trust levels section. */
   trustLevels: TrustLevel[] | undefined;
   trustLevelsLine: number | undefined;
+  /** Undefined when the spec has no layers section. */
+  layers?: LayerDeclaration[] | undefined;
+  layersLine?: number | undefined;
   /** Empty when the spec has no entrances section. */
   entrances: Entrance[];
   /** Empty when the spec has no mirrors section. */
@@ -389,8 +421,14 @@ export function parseSpec(text: string, file: string, options: ParseOptions = {}
   let intent: string | undefined;
   let owners: string[] | undefined;
   let ownersLine: number | undefined;
+  let layer: string | undefined;
+  let layerLine: number | undefined;
+  let exposes: string[] | undefined;
+  let exposesLine: number | undefined;
   let trustLevels: TrustLevel[] | undefined;
   let trustLevelsLine: number | undefined;
+  let layers: LayerDeclaration[] | undefined;
+  let layersLine: number | undefined;
   let entrancesSeen = false;
   const entrances: Entrance[] = [];
   let mirrorsSeen = false;
@@ -400,7 +438,7 @@ export function parseSpec(text: string, file: string, options: ParseOptions = {}
   const folded: FoldedFolder[] = [];
   const bullets: RawBullet[] = [];
 
-  type Section = "head" | "trust levels" | "entrances" | "mirrors" | "folded" | "invariants" | "skip";
+  type Section = "head" | "trust levels" | "layers" | "entrances" | "mirrors" | "folded" | "invariants" | "skip";
   let section: Section = "head";
   let paragraph: string[] = [];
   let paragraphLine = 0;
@@ -455,6 +493,13 @@ export function parseSpec(text: string, file: string, options: ParseOptions = {}
         section = "trust levels";
         return;
       }
+      if (key === LAYERS_SECTION) {
+        if (layers !== undefined) problem(line, "## layers given twice");
+        layers ??= [];
+        layersLine ??= line;
+        section = "layers";
+        return;
+      }
       if (key === ENTRANCES_SECTION) {
         if (entrancesSeen) problem(line, "## entrances given twice");
         entrancesSeen = true;
@@ -495,7 +540,7 @@ export function parseSpec(text: string, file: string, options: ParseOptions = {}
           closeParagraph();
           return;
         }
-        // The one header line that is not prose: who owns the component.
+        // Header metadata lines that are not prose: owners, layer, and exposed surface.
         const owned = /^owners:\s*(.*)$/.exec(raw.trim());
         if (owned !== null) {
           closeParagraph();
@@ -504,6 +549,27 @@ export function parseSpec(text: string, file: string, options: ParseOptions = {}
           const list = owned[1]!.split(",").map((owner) => owner.trim()).filter((owner) => owner !== "");
           if (list.length === 0) problem(line, "owners: names no owner; list them comma separated, or leave the line out");
           else if (!list.some(isPlaceholder)) owners = list;
+          return;
+        }
+        const layered = /^layer:\s*(.*)$/.exec(raw.trim());
+        if (layered !== null) {
+          closeParagraph();
+          if (layerLine !== undefined) problem(line, "layer: given twice; a component belongs to one layer");
+          layerLine = line;
+          const value = layered[1]!.trim();
+          if (value === "") problem(line, "layer: names no layer; name one from the entry spec's ## layers, or leave the line out");
+          else if (/\s/.test(value)) problem(line, `layer: names one layer, got "${value}"`);
+          else if (!isPlaceholder(value)) layer = value;
+          return;
+        }
+        const exposed = /^exposes:\s*(.*)$/.exec(raw.trim());
+        if (exposed !== null) {
+          closeParagraph();
+          if (exposesLine !== undefined) problem(line, "exposes: given twice; one exposes: line lists every exposed file, comma separated");
+          exposesLine = line;
+          const list = exposed[1]!.split(",").map((entry) => entry.trim().replace(/^\.\//, "")).filter((entry) => entry !== "");
+          if (list.length === 0) problem(line, "exposes: names no file; list component-relative files comma separated, or leave the line out");
+          else if (!list.some(isPlaceholder)) exposes = list;
           return;
         }
         if (paragraph.length === 0) paragraphLine = line;
@@ -542,6 +608,45 @@ export function parseSpec(text: string, file: string, options: ParseOptions = {}
         if (meaning === "") problem(line, `trust level ${name} needs a one-line meaning`);
         if (trustLevels!.some((level) => level.name === name)) problem(line, `trust level ${name} declared twice`);
         trustLevels!.push({ name, meaning, outside, line });
+        return;
+      }
+      case "layers": {
+        if (raw.trim() === "") return;
+        const bullet = /^[-*]\s+(.*)$/.exec(raw);
+        if (bullet === null) {
+          problem(line, `a layer is one bullet: ${LAYER_FORM}`);
+          return;
+        }
+        const colon = bullet[1]!.indexOf(":");
+        if (colon <= 0) {
+          problem(line, `a layer is one bullet: ${LAYER_FORM}`);
+          return;
+        }
+        const head = bullet[1]!.slice(0, colon).trim();
+        const meaning = bullet[1]!.slice(colon + 1).trim();
+        const arrow = ARROW_AT.exec(head);
+        let name = head;
+        let allows: string[] = [];
+        if (arrow !== null) {
+          name = head.slice(0, arrow.index).trim();
+          const rhs = head.slice(arrow.index + arrow[0]!.length).trim();
+          if (rhs === "" || rhs.toLowerCase() === "none" || rhs.toLowerCase() === "(none)") {
+            allows = [];
+          } else {
+            allows = rhs.split(",").map((item) => item.trim()).filter((item) => item !== "");
+            if (allows.length === 0) problem(line, `layer ${name}: list the layers it may import after ->, comma separated`);
+          }
+        }
+        if (name === "" || /\s/.test(name)) {
+          problem(line, `layer name "${name}" must be one word: ${LAYER_FORM}`);
+          return;
+        }
+        if (meaning === "") problem(line, `layer ${name} needs a one-line meaning`);
+        if (allows.includes(name)) problem(line, `layer ${name} cannot list itself after ->; same-layer imports are governed by acyclicity`);
+        const deduped = [...new Set(allows)];
+        if (deduped.length !== allows.length) problem(line, `layer ${name} repeats a target layer after ->`);
+        if (layers!.some((l) => l.name === name)) problem(line, `layer ${name} declared twice`);
+        layers!.push({ name, allows: deduped, meaning, line });
         return;
       }
       case "entrances": {
@@ -733,7 +838,22 @@ export function parseSpec(text: string, file: string, options: ParseOptions = {}
     if (mirror.recipe === undefined && !misread.has(mirror)) problem(mirror.line, `mirror ${mirror.name} names nothing it mirrors: add mirrors: closure of <file>, keys of <NAME> in <file>, or <NAME> in <file>`);
   }
   const invariants = bullets.map((bullet) => buildInvariant(bullet, problem, options.seed));
-  return { file, title, intent, ...(owners === undefined ? {} : { owners }), trustLevels, trustLevelsLine, entrances, mirrors: named, folded, invariants, problems };
+  return {
+    file,
+    title,
+    intent,
+    ...(owners === undefined ? {} : { owners }),
+    ...(layer === undefined ? {} : { layer, layerLine }),
+    ...(exposes === undefined ? {} : { exposes, exposesLine }),
+    trustLevels,
+    trustLevelsLine,
+    ...(layers === undefined ? {} : { layers, layersLine }),
+    entrances,
+    mirrors: named,
+    folded,
+    invariants,
+    problems,
+  };
 }
 
 function buildInvariant(bullet: RawBullet, problem: (line: number, message: string) => void, seed: Seed | undefined): Invariant {

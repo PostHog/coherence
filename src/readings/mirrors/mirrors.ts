@@ -32,7 +32,7 @@ import { moduleOf } from "../../plugins/registry.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
-import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
+import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
 import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
@@ -1014,6 +1014,7 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
   const reader = (files: readonly string[]): Map<string, string> => readAll(ctx.root, ctx.rev, files);
   const programs = ctx.activeExtractors.flatMap((ex) => ex.programs?.(ctx.root, ctx.rev, a.paths, ctx.isTest, reader) ?? []);
   const runs = [...new Set(ctx.activeExtractors.flatMap((ex) => ex.scriptsRun?.(ctx.root, ctx.rev, a.paths, reader) ?? []))].sort();
+  const boundaries = adviceBoundariesOf(a.paths, direct, reader);
   return {
     version: ADVICE_VERSION,
     commit: a.commit,
@@ -1023,6 +1024,7 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
     factLike: [...a.texts].filter(([file, text]) => ctx.modules.has(file) && live(file) && mostlyFacts(text, file)).map(([file]) => file),
     factModules: [...ctx.modules].filter(([file, facts]) => facts.factsOnly === true && live(file)).map(([file]) => file),
     packageDirs,
+    ...(boundaries === undefined ? {} : { boundaries }),
     at: new Date().toISOString(),
     importExtension: withExtension >= without,
     testFolders: [...a.testFolders],
@@ -1038,6 +1040,54 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
 }
 
 const GENERATED_NAME = /(?:\.gen|(?:^|[/._-])generated)\.[^/.]+$/;
+
+/** Compact component boundary snapshot derived from the repo's specs and direct file imports, for layer-aware Mirrors write-time advice. */
+function adviceBoundariesOf(paths: readonly string[], direct: ReadonlyMap<string, readonly string[]>, reader: (files: readonly string[]) => Map<string, string>): AdviceBoundaries | undefined {
+  const specFiles = paths.filter((p) => p.endsWith(".spec.md"));
+  if (specFiles.length < 2) return undefined;
+  const texts = reader(specFiles);
+  let layers: Record<string, string[]> | undefined;
+  const components: AdviceBoundaries["components"] = [];
+  for (const file of specFiles) {
+    const text = texts.get(file);
+    if (text === undefined) continue;
+    const parsed = parseSpec(text, file);
+    const folder = posix.dirname(file);
+    if (parsed.layers !== undefined && parsed.layers.length > 0) {
+      layers = Object.fromEntries(parsed.layers.map((l) => [l.name, [...l.allows]]));
+    }
+    components.push({
+      folder,
+      ...(parsed.layer === undefined ? {} : { layer: parsed.layer }),
+      ...(parsed.exposes === undefined ? {} : { exposes: [...parsed.exposes] }),
+    });
+  }
+  if (components.length < 2) return undefined;
+  components.sort((a, b) => a.folder.localeCompare(b.folder));
+  const ownerOf = (file: string): string | undefined => {
+    let best: string | undefined;
+    for (const c of components) {
+      const inside = c.folder === "." || file === c.folder || file.startsWith(c.folder + "/");
+      if (!inside) continue;
+      if (best === undefined || c.folder.length > best.length) best = c.folder;
+    }
+    return best;
+  };
+  const compAdj = new Map<string, Set<string>>();
+  for (const [from, targets] of direct) {
+    const fc = ownerOf(from);
+    if (fc === undefined) continue;
+    for (const to of targets) {
+      const tc = ownerOf(to);
+      if (tc === undefined || tc === fc) continue;
+      const set = compAdj.get(fc) ?? new Set<string>();
+      set.add(tc);
+      compAdj.set(fc, set);
+    }
+  }
+  const componentImports = Object.fromEntries([...compAdj.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, [...v].sort()]));
+  return { ...(layers === undefined ? {} : { layers }), components, componentImports };
+}
 const GENERATED_HEAD = /@generated|auto-?generated|do not (?:edit|modify)|automatically generated|(?:is|was|has been) generated|generated (?:by|using|with|from) /i;
 
 function leadingComment(text: string): string {
