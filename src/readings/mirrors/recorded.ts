@@ -27,6 +27,9 @@ export const MIRRORS_DIR = join(".coherence", "mirrors");
 /** 2: the reading counts the code files it read and the files it left unread for their language. */
 const RECORD_VERSION = 2;
 
+/** Maximum surfaced groups persisted in reading.json so orient stays fast on huge monorepos while keeping exact surfacedCount. */
+export const RECORDED_SURFACED_CAP = 50;
+
 export interface RecordedMirrors {
   version: number;
   /** The commit the reading read. */
@@ -41,8 +44,10 @@ export interface RecordedMirrors {
   unread: Record<string, number>;
   /** How many groups the reading had in all. */
   groups: number;
-  /** The groups the threshold policy puts in front of the agent, in rank order. */
+  /** The groups the threshold policy puts in front of the agent, in rank order (bounded at RECORDED_SURFACED_CAP). */
   surfaced: Group[];
+  /** Exact total surfaced groups before capping, present when surfaced was truncated; absent on older records (use surfaced.length). */
+  surfacedCount?: number;
   /** Every finding of the alarm-worthy shape, wherever it ranked. */
   alarms: Finding[];
 }
@@ -109,6 +114,8 @@ function cap<T>(items: readonly T[], limit: number): { kept: T[]; omitted: numbe
 export function recordMirrors(root: string, reading: MirrorReading, now: () => Date = () => new Date()): RecordedMirrors {
   const at = now().toISOString();
   const alarms = alarmsOf(reading.groups);
+  const allSurfaced = reading.groups.filter(surfaced);
+  const keptSurfaced = cap(allSurfaced, RECORDED_SURFACED_CAP);
   const recorded: RecordedMirrors = {
     version: RECORD_VERSION,
     commit: reading.commit,
@@ -118,7 +125,8 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
     read: reading.read,
     unread: reading.unread,
     groups: reading.groups.length,
-    surfaced: reading.groups.filter(surfaced),
+    surfaced: keptSurfaced.kept,
+    ...(keptSurfaced.omitted > 0 ? { surfacedCount: allSurfaced.length } : {}),
     alarms,
   };
   writeAtomically(readingPath(root), JSON.stringify(recorded));
@@ -319,7 +327,7 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
   if (codeUnread(recorded)) lines.push(cut(`Hand lists (${asOf}; advisory): not read for ${unreadText(recorded.unread)}; the reading parses ${parsedLanguagesText()}.`));
   const top = recorded.surfaced[0]?.findings[0];
   if (top !== undefined) {
-    const n = recorded.surfaced.length;
+    const n = recorded.surfacedCount ?? recorded.surfaced.length;
     lines.push(cut(`Hand lists (${asOf}; advisory, never blocking): ${n} group${n === 1 ? "" : "s"} of lists kept by hand that mirror each other across files; the strongest, ${top.a.name} (${top.a.file}:${top.a.line}), is ${top.verdict} against ${top.b.name} (${top.b.file}${top.b.line > 0 ? `:${top.b.line}` : ""}). ${cli} query mirrors lists them.`));
   }
   for (const f of recorded.alarms.slice(0, ORIENT_ALARMS)) lines.push(cut(`Hand list drifted (${asOf}): ${alarmText(f)}.`));

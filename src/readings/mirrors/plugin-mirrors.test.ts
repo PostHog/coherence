@@ -26,6 +26,8 @@ import { readEnforcementConfig } from "../../enforcement/config.ts";
 import { runHook } from "../../lifecycle/hook.ts";
 import { checkPlugin } from "../../plugins/check.ts";
 import { ejectPlugin, PACKAGE_SPECIFIER } from "../../plugins/eject.ts";
+import { bundledPlugins, syntaxOf } from "../../plugins/languages.ts";
+import { ADVICE_CLASSES } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";
 import { formatMigrationImport } from "./import-scan.ts";
 import { readMirrors, rulesDigest } from "./mirrors.ts";
@@ -66,6 +68,15 @@ async function preToolUse(root: string, session: string, file: string, content: 
 
 describe("mirrors is pluggable by language and provider: custom extractors, cross-language guards, rules digest, hook-fast plugin check, and swappable providers", () => {
 test("bundled defaults parse TypeScript alone for Mirrors, leave Python/Rust unread, keep advice.json free of reaches, and guard Python migration paths", async () => {
+  // Explicitly hold the bundled languages and advice classes enabled by default so no uncalibrated extractor or advice class can slip in silently.
+  const bundled = bundledPlugins();
+  const bundledExtractors = bundled.filter((p) => p.manifest.syntax?.mirrors !== undefined).map((p) => p.name).sort();
+  const bundledAdvice = bundled.filter((p) => p.manifest.syntax?.mirrorsAdvice !== undefined).map((p) => p.name).sort();
+  assert.deepEqual(bundledExtractors, ["typescript"], "only calibrated bundled languages enable syntax.mirrors by default");
+  assert.deepEqual(bundledAdvice, ["python", "typescript"], "bundled syntax.mirrorsAdvice plugins match calibrated defaults");
+  assert.equal(syntaxOf("python", "mirrorsAdvice")?.migrationsOnly, true, "bundled Python mirrorsAdvice stays migrations-only until calibrated");
+  assert.deepEqual([...ADVICE_CLASSES], ["constant", "list", "rule", "parser", "migration", "universe"], "ADVICE_CLASSES matches the calibrated set");
+
   const root = gitRepo({
     "coherence.config.json": JSON.stringify({ language: ["typescript", "python", "rust"] }) + "\n",
     "src/a.ts": 'import { MID } from "./mid.ts";\nexport const ZQ_HOME = ["zqalpha", "zqbeta", "zqgamma"];\nexport const USED = MID;\n',

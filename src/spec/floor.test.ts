@@ -11,10 +11,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { loadSpecModel } from "./model.ts";
+import { formatReport } from "./report.ts";
 import { gradeRecord } from "../enforcement/run.ts";
 import { applicableShapes, loadSeed } from "./seed.ts";
 import { journalVerbs, type Io } from "../journal/cli.ts";
 import { appendRefutation, appendRun, type RunEntry, type RunRecord } from "../enforcement/record.ts";
+import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../enforcement/run-index.ts";
 
 // Every fixture folder this file makes is removed when the file is done; the leak guard fails a file that leaves one.
 const madeFolders: string[] = [];
@@ -132,6 +134,31 @@ test("an invariant whose latest run could not check it names that cause before t
   const entry = (at: string, rest: Partial<RunEntry>): RunRecord => record(at, [{ component: "src/widget", name: "the door holds", form: "chokepoint", verdict: "pass", grade: "reference-choked", refutation: "automatic", bypasses: [], testReferences: 0, files: [], latency: 1, reason: "every reference inside door", ...rest }]);
   appendRun(root, entry("2026-10-05T09:00:00.000Z", { state: "invariant" }));
   assert.deepEqual(messages(root), []);
+
+  // Structured deferred: true entries (even with reworded reason text) are kept in the run store as an advisory note without demoting the invariant.
+  appendRun(root, entry("2026-10-05T09:01:00.000Z", { verdict: "not run", refutation: "missing", ungraded: true, deferred: true, files: ["src/widget/knob.ts"], reason: "custom warm-up deferral text" }));
+  const deferredModel = loadSpecModel(root, { seed });
+  assert.deepEqual(deferredModel.components[0]!.invariants.map((inv) => inv.state), ["invariant"], "deferred: true keeps invariant state");
+  assert.deepEqual(deferredModel.problems, [], "deferred: true produces no floor problem");
+  assert.equal(deferredModel.deferredChecks?.length, 1, "abandoned deferred check is surfaced as an advisory");
+  assert.deepEqual(deferredModel.deferredChecks?.[0]?.files, ["src/widget/knob.ts"]);
+  assert.match(formatReport(deferredModel), /NOTE\s+src\/widget\/the door holds\s+deferred check \(edits to src\/widget\/knob\.ts\) waiting since 2026-10-05 09:01 UTC/);
+
+  // A subsequent real ungraded stop-drain pass clears the pending deferred check advisory without moving the graded floor.
+  appendRun(root, entry("2026-10-05T09:02:00.000Z", { ungraded: true }));
+  assert.equal(loadSpecModel(root, { seed }).deferredChecks, undefined, "a real run clears the deferred check advisory");
+
+  // Legacy deferred entries already on disk (without deferred: true) also never demote the invariant.
+  for (const [i, reason] of [SERVER_STARTING_REASON, STILL_LOADING_REASON, HANDED_ON_REASON].entries()) {
+    appendRun(root, entry(`2026-10-05T09:0${i + 3}:00.000Z`, { verdict: "not run", refutation: "missing", ungraded: true, reason: `instrument unavailable: ${reason}` }));
+    assert.deepEqual(loadSpecModel(root, { seed }).components[0]!.invariants.map((inv) => inv.state), ["invariant"], `legacy deferral must keep invariant state: ${reason}`);
+    assert.deepEqual(messages(root), [], `legacy deferral must produce no floor problem: ${reason}`);
+  }
+
+  // A real instrument inability (none could be started) or ambiguous declaration still demotes and reports the cause.
+  appendRun(root, entry("2026-10-05T09:30:00.000Z", { verdict: "not run", refutation: "missing", ungraded: true, reason: "instrument unavailable: no language server was loaded for this project, and none could be started, so nothing checks this edit" }));
+  assert.equal(messages(root).length, 1, "none-could-be-started is not a transient deferral");
+
   appendRun(root, entry("2026-10-05T10:00:00.000Z", { verdict: "not run", refutation: "missing", reason: "protected thing turn is declared in 2 places" }));
   const lapsed = messages(root);
   assert.equal(lapsed.length, 1, lapsed.join("\n"));

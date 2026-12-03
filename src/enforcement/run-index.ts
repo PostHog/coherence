@@ -29,11 +29,14 @@ import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, st
 import { join } from "node:path";
 import { cacheDir, storeVersion, withLock, writeKept } from "../lifecycle/kept-parse.ts";
 import { RECORD_SEPARATOR, isPacked, isStoreFile, storeDir } from "../journal/stores.ts";
+import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDeferredEntry } from "./deferred.ts";
+
+export { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDeferredEntry };
 
 /** The shape of the index; one of another shape, or one other code made, is rebuilt. */
-const INDEX_SHAPE = "run-index-3";
-/** The code the index is made by: this module and the run records' parser. */
-const INDEX_CODE = ["enforcement/run-index.ts", "enforcement/record.ts"];
+const INDEX_SHAPE = "run-index-4";
+/** The code the index is made by: this module, the deferred predicate, and the run records' parser. */
+const INDEX_CODE = ["enforcement/run-index.ts", "enforcement/deferred.ts", "enforcement/record.ts"];
 
 const RUN_FILES = storeDir("runs");
 
@@ -101,10 +104,11 @@ type Parse = (line: string) => unknown;
 
 /** Fold one line's chokepoint entries into the latest of each enforcement. */
 function fold(latest: Record<string, Latest>, file: string, offset: number, line: string, parse: Parse): void {
-  const record = parse(line) as { at?: string; kind?: string; invariants?: { component: string; name: string; form: string; files?: string[]; language?: string }[] } | string;
+  const record = parse(line) as { at?: string; kind?: string; invariants?: { component: string; name: string; form: string; deferred?: boolean; verdict?: string; ungraded?: boolean; reason?: string; files?: string[]; language?: string }[] } | string;
   if (typeof record === "string" || record.kind !== undefined || !Array.isArray(record.invariants) || typeof record.at !== "string") return;
   for (const entry of record.invariants) {
     if (entry.form !== "chokepoint") continue;
+    if (isDeferredEntry(entry)) continue;
     // entryKey's spelling (record.ts), which a lookup is made by.
     const key = `${entry.component}\0${entry.name}\0${entry.form}`;
     const next: Latest = { at: record.at, file, offset, files: [...new Set(entry.files ?? [])].sort(), ...(typeof entry.language === "string" ? { language: entry.language } : {}) };

@@ -25,7 +25,7 @@
  * decision.
  */
 
-import { entryKey, type Form, type RefutationRecord, type RunEntry, type RunRecord } from "../enforcement/record.ts";
+import { entryKey, isDeferredEntry, type Form, type RefutationRecord, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import type { Decision, JournalRecord } from "../journal/record.ts";
 import type { Problem } from "./grammar.ts";
 import type { Component, ModelInvariant } from "./model.ts";
@@ -137,7 +137,7 @@ export function rawFloorGaps(components: readonly Component[], runs: readonly Ru
       if (floor.at > gradedAt) gradedAt = floor.at;
     }
     if (lost.length > 0) {
-      const latest = runs.flatMap((r) => r.invariants.filter((e) => e.component === floor.component && e.name === floor.name)).at(-1);
+      const latest = runs.flatMap((r) => r.invariants.filter((e) => e.component === floor.component && e.name === floor.name && !isDeferredEntry(e))).at(-1);
       gaps.push({ id, component: floor.component, name: floor.name, lost, gradedAt, ...(latest?.verdict === "not run" ? { notRun: latest.reason } : {}) });
     }
   }

@@ -57,7 +57,7 @@ import { DEFAULT_TEST_FOLDERS } from "../enforcement/config.ts";
 import { performRun } from "../enforcement/run.ts";
 import { detectedEntrances, readComponentInterfaces } from "../readings/scope/component-interfaces.ts";
 import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "./languages.ts";
-import { DUTY_SINCE, type LoadedPlugin } from "./plugin.ts";
+import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "./plugin.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "./registry.ts";
 import { proveVia, viaForm } from "./verify.ts";
 
@@ -308,6 +308,28 @@ const DUTIES = ["file rule", "declarations", "answers agree", "reference reading
 
 /** Every duty plugin check holds a language plugin to, in the order it reports them: what docs/plugins.md's duty table must list. */
 export const LANGUAGE_DUTIES = [...DUTIES, ...READING_DUTIES, "one answer each"] as const;
+
+/** How plugin check accounts for one syntax slot: either the duty that exercises it, or why no duty exercises it yet. */
+export type SyntaxSlotVerification =
+  | { exercisedBy: Duty["name"] }
+  | { exercisedBy: null; unexercisedReason: string };
+
+/**
+ * Every member of SYNTAX_SLOTS accounted for in plugin check: either the duty
+ * that actually exercises the slot, or an explicit reason why it is not
+ * exercised by a dedicated duty (only checked for duplicate implementations by
+ * "one answer each"). Typed against SyntaxSlot so adding a new syntax slot
+ * fails to compile until its verification status is decided here.
+ */
+export const SYNTAX_SLOT_VERIFICATION: Readonly<Record<SyntaxSlot, SyntaxSlotVerification>> = {
+  entrances: { exercisedBy: "entrances" },
+  interfaces: { exercisedBy: "interfaces" },
+  mirrors: { exercisedBy: "mirrors slots" },
+  mirrorsAdvice: { exercisedBy: "mirrors slots" },
+  notice: { exercisedBy: null, unexercisedReason: "optional session-start notice; only checked for duplicate slot implementations by one answer each" },
+  lists: { exercisedBy: null, unexercisedReason: "optional declared-mirror literal reader; only checked for duplicate slot implementations by one answer each" },
+  boundaries: { exercisedBy: null, unexercisedReason: "optional external boundary tool reader; only checked for duplicate slot implementations by one answer each" },
+};
 
 /** The check projects a plugin is held over: the minimum (the bundled plugin's check.json for its language, as the installed package ships it, which no copy edits) and, when it adds to that, the plugin's own. */
 export function checkProjects(plugin: LoadedPlugin, language: string): { label: string; project: CheckProject }[] | { refusal: string } {

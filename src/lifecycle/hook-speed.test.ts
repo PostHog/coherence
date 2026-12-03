@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { patchFingerprint, recordWriteTrace, sessionPatch, snapshotInBackground, snapshotSession, snapshotSlot, traceFile, type Snapshot } from "../economy/trace.ts";
-import { WARM_UP, economyStopText, editContext, runHook } from "./hook.ts";
+import { WARM_UP, economyStopText, editContext, runHook, specBlock } from "./hook.ts";
 import { pendingCandidates } from "./lexicon-cli.ts";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import { deliveryPractices } from "./practice-delivery.ts";
@@ -21,6 +21,7 @@ import { countingGit } from "../adapters/git-count-fixture.ts";
 import { lastHookWork } from "./work-meter.ts";
 import { serve, serverPaths, type Serving } from "../enforcement/server.ts";
 import { withWarmAdapter } from "../enforcement/run.ts";
+import { loadRuns, pendingDeferredChecks } from "../enforcement/record.ts";
 
 function repo(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "coherence-hook-speed-"));
@@ -81,7 +82,10 @@ test("a stop starts the snapshot detached, with a fingerprint that moves only wi
     const fingerprint = patchFingerprint(root, ["src/a.ts"], 0);
     const quick = [process.execPath, "-e", ""];
     writeFileSync(snapshotSlot(root, "s1"), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), fingerprint }));
-    await snapshotSession(root, "s1", ((_root, take, given) => take(undefined, undefined, given?.onNoServer?.(undefined))) as typeof withWarmAdapter);
+    await snapshotSession(root, "s1", ((_root, take, given) => {
+      const answer = given?.onNoServer?.(undefined);
+      return take(undefined, undefined, typeof answer === "string" ? answer : answer?.reason);
+    }) as typeof withWarmAdapter);
     assert.equal(await snapshotInBackground(root, "s1", fingerprint, quick), false, "a stop on the same patch with no server loaded starts no snapshot process");
     assert.equal(await snapshotInBackground(root, "s1", fingerprint, quick), false, "nor at any stop after it");
     mkdirSync(dirname(serverPaths(root).pointer), { recursive: true });
@@ -118,10 +122,17 @@ test("the instrument starts at the first edit whose check finds no server loaded
     assert.match(subagentStop.stdout, /the language server is still loading; the coordinator's next stop checks these edits/, "a subagent that stops before the server loads hands its check on");
     const early = await runHook("Stop", { cwd: root, session_id: "s1" }, root, options);
     assert.match(early.stdout, /the language server is still loading; the next stop checks these edits/, "a stop with no server listening starts it again and keeps the check");
+    // Deferred checks are persisted with deferred: true (never silent if a session ends here) and surfaced at the next session's orient.
+    const deferredRecords = loadRuns(root).records;
+    assert.ok(deferredRecords.length > 0 && deferredRecords.every((r) => r.invariants.every((e) => e.deferred === true)), "deferred entries are persisted with deferred: true");
+    assert.deepEqual(pendingDeferredChecks(deferredRecords).map((d) => d.files), [["src/a.ts"]], "pending deferred check names the edited file");
+    assert.match(specBlock(root), /Deferred checks \(1\): edits to src\/a\.ts wait on a chokepoint check since /, "orient surfaces the unchecked edit as an advisory note");
     serving = await serve(root, { idleMs: 120_000 });
     await withWarmAdapter(root, async () => {});
     const stop = await runHook("Stop", { cwd: root, session_id: "s1" }, root, options);
     assert.match(stop.stdout, /could not check 1 chokepoint invariant at an edit before this stop:\\n\s+○ [^:]*ghost door: /, "the loaded server makes the deferred check, the subagent's handed on with it");
+    assert.deepEqual(pendingDeferredChecks(loadRuns(root).records), [], "once the stop makes the check, the pending deferred advisory clears");
+    assert.doesNotMatch(specBlock(root), /Deferred checks/, "orient drops the advisory once the deferred check ran");
     const again = await runHook("Stop", { cwd: root, session_id: "s1" }, root, options);
     assert.doesNotMatch(again.stdout, /before this stop/, "a check made is not made again");
   } finally {

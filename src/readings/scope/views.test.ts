@@ -5,7 +5,8 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildScopePage, DEFAULTS } from "./build.ts";
 import { makeFixture, type Fixture } from "./check-fixture.ts";
-import type { ShellState } from "./model.ts";
+import { entryKey, latestByEnforcement } from "./derive.ts";
+import type { RunRecord, ShellState } from "./model.ts";
 import { renderView, setViewFilter, setViewQuery, VIEWS } from "./shell.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -38,4 +39,20 @@ test("Scope's views are named once, in VIEWS: the shell draws each from its part
     .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
     .filter((file) => /switch \((?:state\.)?activeView\)/.test(readFileSync(join(HERE, file), "utf8")));
   assert.deepEqual(switching, [], "give a view's parts in VIEW_PARTS (shell.ts), which the compiler holds to VIEWS");
+});
+
+test("Scope's latestByEnforcement skips deferred warm-up entries so pending deferrals do not overwrite prior verdicts", () => {
+  const base = { session: "s1", agent: "main", commit: null, dirty: false, instrument: { language: "typescript", server: "warm" as const }, latency: 1 };
+  const passRun: RunRecord = {
+    ...base,
+    at: "2026-12-03T10:00:00.000Z",
+    invariants: [{ component: "src/a", name: "door", form: "chokepoint", verdict: "pass", grade: "reference-choked", refutation: "automatic", bypasses: [], testReferences: 0, files: ["src/a/x.ts"], latency: 1, reason: "clean" }],
+  };
+  const deferredRun: RunRecord = {
+    ...base,
+    at: "2026-12-03T10:05:00.000Z",
+    invariants: [{ component: "src/a", name: "door", form: "chokepoint", verdict: "not run", refutation: "missing", ungraded: true, deferred: true, bypasses: [], testReferences: 0, files: ["src/a/x.ts"], latency: 1, reason: "instrument unavailable: still loading" }],
+  };
+  const latest = latestByEnforcement([passRun, deferredRun]);
+  assert.equal(latest.get(entryKey("src/a", "door", "chokepoint"))?.verdict, "pass", "deferred entry does not overwrite prior pass in Scope");
 });

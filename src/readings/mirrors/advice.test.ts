@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { runHook } from "../../lifecycle/hook.ts";
 import { adviceFor, adviceStopText, foldWrites, loadAdvice, recordAdviceIndex, sessionAdvice, withOverlay, type AdviceIndex } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";
+import { readMirrors } from "./mirrors.ts";
 
 /* ------------------------------------------------------------ fixtures */
 
@@ -458,7 +459,7 @@ test("a declined message is proposed as the config entry that would have silence
   }
 });
 
-test("write-time advice looks a write up within the hook latency budget: a few milliseconds against an index of thousands of homes", (t) => {
+test("write-time advice looks a write up within the hook latency budget: a few milliseconds against an index of thousands of homes", async (t) => {
   // Lookups are by map and by a shared word, so their time does not grow with the index: the same write against an index a hundred times larger costs about the same.
   const indexOf = (n: number): AdviceIndex => ({
     version: 2, commit: "0".repeat(40), at: "2026-11-25T00:00:00Z", importExtension: true, testFolders: ["test", "tests", "__tests__"], quiet: [],
@@ -489,6 +490,53 @@ test("write-time advice looks a write up within the hook latency budget: a few m
   const large = timed(50_000);
   assert.ok(large.p50 < 4 * small.p50 + 5, `a 100 times larger index costs ${(large.p50 / small.p50).toFixed(1)} times as much (${small.p50.toFixed(1)} ms, ${large.p50.toFixed(1)} ms)`);
   assert.ok(large.p95 < 250, `p95 ${large.p95.toFixed(1)} ms for a 400-line write against 70,500 homes`);
+
+  // Deep import-chain scale shape: advice.json stays linear in |V|+|E| (never O(|V|^2) transitive reaches), cold load stays fast, and transitive cycle detection still fires.
+  const chainRoot = mkdtempSync(join(tmpdir(), "coherence-advice-chain-"));
+  try {
+    const N = 150;
+    mkdirSync(join(chainRoot, "src"), { recursive: true });
+    for (let i = 0; i < N; i++) {
+      const imp = i + 1 < N ? `import { V_${i + 1} } from "./m${i + 1}.ts";\nexport const U_${i} = V_${i + 1};\n` : "";
+      const list = i === 0 ? `export const ZQ_CHAIN_LIST = ["zqchainalpha", "zqchainbeta", "zqchaingamma"];\n` : "";
+      writeFileSync(join(chainRoot, `src/m${i}.ts`), `${imp}${list}export const V_${i} = "zq-chain-val-${i}";\n`);
+    }
+    const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: chainRoot, encoding: "utf8" });
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-q", "-m", "chain");
+    const reading = await readMirrors(chainRoot, { history: false });
+    assert.ok(reading.advice !== undefined, "reading produced advice index");
+    assert.equal(reading.advice.reaches, undefined, "advice.json omits quadratic reaches transitive closure");
+    recordAdviceIndex(chainRoot, reading.advice);
+    const adviceBytes = statSync(join(chainRoot, ".coherence", "mirrors", "advice.json")).size;
+    // A quadratic reaches closure over 150 files holds ~11,250 path strings (~180 KB+); linear importsOf stays well under 64 KB.
+    assert.ok(adviceBytes < 64 * 1024, `advice.json stayed linear (${adviceBytes} bytes for ${N}-file import chain)`);
+    const loadStart = performance.now();
+    const chainLoaded = loadAdvice(chainRoot)!;
+    const coldLoadMs = performance.now() - loadStart;
+    assert.ok(coldLoadMs < 100, `cold loadAdvice on ${N}-file import chain took ${coldLoadMs.toFixed(1)} ms`);
+    const cycleAdvice = adviceFor(chainLoaded, `src/m${N - 1}.ts`, 'export const V_149 = "zq-chain-val-149";\nexport function f1() { return 1; }\nexport function f2() { return 2; }\nconst COPY = ["zqchainalpha", "zqchainbeta", "zqchaingamma"];\n');
+    assert.match(cycleAdvice[0]?.text ?? "", /src\/m0\.ts imports src\/m149\.ts, so importing back would make a cycle/, "on-demand importsOf walk detects 149-hop transitive cycle");
+  } finally {
+    rmSync(chainRoot, { recursive: true, force: true });
+  }
+
+  // Cold load of a 2,000-file direct import map stays well inside the hook latency budget.
+  const mapRoot = mkdtempSync(join(tmpdir(), "coherence-advice-edges-"));
+  try {
+    const importsOf: Record<string, string[]> = {};
+    for (let i = 0; i < 2000; i++) {
+      importsOf[`src/g${i}.ts`] = i + 1 < 2000 ? [`src/g${i + 1}.ts`, `src/g${Math.min(1999, i + 2)}.ts`] : [];
+    }
+    recordAdviceIndex(mapRoot, { ...indexOf(500), importsOf });
+    const t0 = performance.now();
+    const loaded = loadAdvice(mapRoot)!;
+    const coldMs = performance.now() - t0;
+    assert.ok(loaded !== undefined && coldMs < 100, `cold loadAdvice on 2,000-file import map took ${coldMs.toFixed(1)} ms`);
+  } finally {
+    rmSync(mapRoot, { recursive: true, force: true });
+  }
 
   // The overlay path: a session that wrote a thousand homes still looks a write up inside the budget.
   const root = mkdtempSync(join(tmpdir(), "coherence-advice-overlay-"));
