@@ -512,8 +512,15 @@ function definedNamesFallback(text: string): Set<string> {
 
 const GENERATED_NAME = /(?:\.gen|(?:^|[/._-])generated)\.[^/.]+$/;
 const GENERATED_HEAD = /@generated|auto-?generated|do not (?:edit|modify)|automatically generated|(?:is|was|has been) generated|generated (?:by|using|with|from) /i;
-const MIGRATION = /(?:^|\/)migrations?\/(?:.*\/)?(?:\d{3,}|V\d+[._])[^/]*$/;
 const TEST_NAME = /\.(?:test|spec|e2e|e2e-spec)\.[a-z]+$/;
+
+/** Linear-time check for numbered migration files (`migrations/001_...` or `migration/V1_...`). */
+export function isMigrationPath(file: string): boolean {
+  const parts = file.split("/");
+  const base = parts[parts.length - 1] ?? "";
+  if (!/^(?:\d{3,}|V\d+[._])/.test(base)) return false;
+  return parts.slice(0, -1).some((p) => p === "migration" || p === "migrations");
+}
 
 /** Whether the advice stays silent for a file, whatever it holds: a language with no mirrorsAdvice slot, a test, a generated file, a migration, a build config, or one the index says to leave quiet. */
 export function quietFile(loaded: Loaded, file: string, text: string): boolean {
@@ -523,7 +530,7 @@ export function quietFile(loaded: Loaded, file: string, text: string): boolean {
   const base = parts[parts.length - 1] ?? "";
   if (TEST_NAME.test(base) || found.syntax.isTestBaseName?.(base) === true || /fixture/.test(file) || parts.some((p) => loaded.index.testFolders.includes(p) || p === "tests")) return true;
   if (/\.(?:stories|mocks?)\.[^/.]+$/.test(file) || parts.some((p) => p === "__fixtures__" || p === "__mocks__" || p === "mocks" || p === "mock")) return true;
-  if (GENERATED_NAME.test(file) || MIGRATION.test(file) || isBuildConfigFile(file)) return true;
+  if (GENERATED_NAME.test(file) || isMigrationPath(file) || isBuildConfigFile(file)) return true;
   if (GENERATED_HEAD.test(text.split("\n", 12).filter((l) => found.syntax.commentLead.test(l)).join("\n"))) return true;
   return loaded.quiet.some((q) => q.test(file));
 }
@@ -645,7 +652,35 @@ function reuse(loaded: Loaded, from: string, home: Home, syntax: MirrorAdviceSyn
   return `Reuse it: ${steps}; if ${from} cannot import from ${home.file}, hold the copy equal by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
 }
 
-const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+/** Linear-time scanner for single-line quoted strings (`"..."`, `'...'`, `` `...` ``), avoiding polynomial regex backtracking. */
+function scanQuotedStrings(code: string): { value: string; index: number; length: number }[] {
+  const out: { value: string; index: number; length: number }[] = [];
+  for (let i = 0; i < code.length; i++) {
+    const q = code[i]!;
+    if (q !== '"' && q !== "'" && q !== "`") continue;
+    const start = i;
+    let j = i + 1;
+    let closed = false;
+    while (j < code.length) {
+      const ch = code[j]!;
+      if (ch === "\n") break;
+      if (ch === "\\") {
+        j += 2;
+        continue;
+      }
+      if (ch === q) {
+        closed = true;
+        break;
+      }
+      j++;
+    }
+    if (closed) {
+      out.push({ value: code.slice(start + 1, j), index: start, length: j - start + 1 });
+      i = j;
+    }
+  }
+  return out;
+}
 const GENERIC_FOLDER_WORDS = new Set(["src", "lib", "utils", "helpers", "components", "hooks", "types", "styles", "assets", "public", "dist", "build", "test", "tests", "scripts", "docs", "config", "common", "shared", "core", "api", "app", "pages", "views", "models", "services", "store", "state", "context", "constants", "index", "main", "client", "server", "web", "ui", "data", "images", "icons", "fonts", "css"]);
 
 function sameDirOrParent(file: string, otherFile: string): boolean {
@@ -771,9 +806,9 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
 
   // 2. Named constants: a quoted string the index names, written again in the role a constant holds.
   const roleOk = syntax.sameRole ?? (() => true);
-  for (const m of code.matchAll(QUOTED)) {
-    const c = loaded.byValue.get(m[2]!);
-    if (c !== undefined && !skip(c) && structured(c.value) && roleOk(code, m.index ?? 0, m[0].length, c.value)) {
+  for (const m of scanQuotedStrings(code)) {
+    const c = loaded.byValue.get(m.value);
+    if (c !== undefined && !skip(c) && structured(c.value) && roleOk(code, m.index, m.length, c.value)) {
       add("constant", c, `Restatement: ${JSON.stringify(c.value)} is \`${c.name}\` in ${c.file}:${c.line}.`, [c.value]);
     }
   }

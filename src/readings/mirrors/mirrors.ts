@@ -32,7 +32,7 @@ import { moduleOf } from "../../plugins/registry.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
-import { ADVICE_VERSION, adviceForProvider, mostlyFacts, pathEntry, tuningOf, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
+import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
 import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
@@ -297,8 +297,16 @@ export function regexAlternations(source: string): string[][] {
 /** Alternations written in a string: the whole string (`Bash|Edit|Write`) or a placeholder (`<review|ci|probe>`), with the flag before it. */
 export function stringAlternations(text: string): { members: string[]; label: string }[] {
   const out: { members: string[]; label: string }[] = [];
-  if (/^[\w.-]+(\|[\w.-]+)+$/.test(text)) out.push({ members: text.split("|"), label: "" });
-  for (const m of text.matchAll(/(--[\w-]+\s+)?<([\w.\- ]+(?:\|[\w.\- ]+)+)>/g)) out.push({ members: m[2]!.split("|").map((s) => s.trim()), label: m[1]?.trim() ?? "" });
+  if (text.includes("|") && text.split("|").every((p) => /^[\w.-]+$/.test(p))) out.push({ members: text.split("|"), label: "" });
+  for (const m of text.matchAll(/<([^<>\n]+)>/g)) {
+    const inner = m[1]!;
+    if (!inner.includes("|")) continue;
+    const parts = inner.split("|");
+    if (!parts.every((p) => /^[\w.\- ]+$/.test(p))) continue;
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 64), m.index ?? 0);
+    const flag = /(--[\w-]+)\s+$/.exec(before)?.[1] ?? "";
+    out.push({ members: parts.map((s) => s.trim()), label: flag });
+  }
   return out;
 }
 
@@ -1041,7 +1049,6 @@ function leadingComment(text: string): string {
   return out.join("\n");
 }
 
-const MIGRATION = /(?:^|\/)migrations?\/(?:.*\/)?(?:\d{3,}|V\d+[._])[^/]*$/;
 const EXAMPLE_FOLDER = /^(?:examples?|example-[\w.-]+|playgrounds?|demos?)$/;
 
 function derivedClasses(root: string, rev: string, paths: readonly string[], texts: ReadonlyMap<string, string>, imports: ReadonlyMap<string, readonly ImportFact[]>): { derived: (file: string) => { key: "generated" | "migrations" | "examples"; entry: string } | undefined; packages: Set<string> } {
@@ -1084,7 +1091,7 @@ function derivedClasses(root: string, rev: string, paths: readonly string[], tex
   const outsideUse = new Map<string, boolean>();
   const derived = (file: string): { key: "generated" | "migrations" | "examples"; entry: string } | undefined => {
     if (GENERATED_NAME.test(file) || GENERATED_HEAD.test(leadingComment(texts.get(file) ?? ""))) return { key: "generated", entry: "a generated file" };
-    if (MIGRATION.test(file)) return { key: "migrations", entry: "a numbered migration" };
+    if (isMigrationPath(file)) return { key: "migrations", entry: "a numbered migration" };
     if (!examples.has(file)) examples.set(file, exampleOf(file));
     const folder = examples.get(file);
     if (folder === undefined) return undefined;
