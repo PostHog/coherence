@@ -111,6 +111,20 @@ test("an edit that makes a list and its partner literal disagree names what each
   assert.doesNotMatch(keys.context, /SUMMARY_EVENTS/, "agreeing again is silent");
 });
 
+test("an edit that spells mirror members with equivalent escapes stays silent", async () => {
+  const root = project();
+  writeFileSync(join(root, "src/scope/summary.ts"), 'export const SUMMARY_EVENTS = ["SessionStart", "Stop"];\n' + String.raw`export const RULE_NAMES = ["café", "🦔", "line\nbreak", "tab\u0009char", "back\\"];`);
+  keepMirrorIndex(root);
+  const agree = await edit(root, "src/scope/events.ts", 'export const HOOK_EVENTS = ["SessionStart", "Stop"];\n' + String.raw`export const RULE_PLURALS = {
+    "caf\u00e9": "coffee shop",
+    '\u{1F994}': "hedgehog",
+    "line\x0abreak": "lines",
+    'tab\tchar': "tabs",
+    "back\\": "backslashes",
+  };`);
+  assert.equal(agree.context, "");
+});
+
 test("a mirror whose list is gone is said at the edit and is a spec problem, never skipped", async () => {
   const root = project();
   keepMirrorIndex(root);
