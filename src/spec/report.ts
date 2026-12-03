@@ -93,6 +93,11 @@ export function formatReport(model: SpecModel): string {
   lines.push(...crossingAloneLines(model.crossingAlone));
   // Advisory: a stored lexicon project that disagrees with the config's name, which is the one read.
   if (model.storedName !== undefined) lines.push(`NOTE  ${model.storedName.file}:${model.storedName.line}  ${model.storedName.message}`);
+  // Advisory: chokepoint checks deferred while a language server was loading, with no non-deferred check since.
+  for (const d of model.deferredChecks ?? []) {
+    const who = d.files.length > 0 ? ` (edits to ${d.files.join(", ")})` : "";
+    lines.push(`NOTE  ${d.component}/${d.name}  deferred check${who} waiting since ${d.at.slice(0, 16).replace("T", " ")} UTC; run: run --form chokepoint`);
+  }
   // Advisory, after the counts: a close with neither a guard nor a decision, and each guard failure (defects.ts).
   lines.push(...defectFloorLines(model.defects));
   return lines.join("\n") + "\n";

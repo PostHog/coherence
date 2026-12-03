@@ -309,19 +309,26 @@ const DUTIES = ["file rule", "declarations", "answers agree", "reference reading
 /** Every duty plugin check holds a language plugin to, in the order it reports them: what docs/plugins.md's duty table must list. */
 export const LANGUAGE_DUTIES = [...DUTIES, ...READING_DUTIES, "one answer each"] as const;
 
+/** How plugin check accounts for one syntax slot: either the duty that exercises it, or why no duty exercises it yet. */
+export type SyntaxSlotVerification =
+  | { exercisedBy: Duty["name"] }
+  | { exercisedBy: null; unexercisedReason: string };
+
 /**
- * Every member of SYNTAX_SLOTS mapped to the plugin check duty that holds it.
- * Typed against SyntaxSlot so adding a new syntax slot fails to compile until
- * plugin check names the duty that verifies it.
+ * Every member of SYNTAX_SLOTS accounted for in plugin check: either the duty
+ * that actually exercises the slot, or an explicit reason why it is not
+ * exercised by a dedicated duty (only checked for duplicate implementations by
+ * "one answer each"). Typed against SyntaxSlot so adding a new syntax slot
+ * fails to compile until its verification status is decided here.
  */
-export const CHECKED_SYNTAX_SLOTS: Readonly<Record<SyntaxSlot, Duty["name"]>> = {
-  entrances: "entrances",
-  interfaces: "interfaces",
-  notice: "one answer each",
-  lists: "one answer each",
-  boundaries: "one answer each",
-  mirrors: "mirrors slots",
-  mirrorsAdvice: "mirrors slots",
+export const SYNTAX_SLOT_VERIFICATION: Readonly<Record<SyntaxSlot, SyntaxSlotVerification>> = {
+  entrances: { exercisedBy: "entrances" },
+  interfaces: { exercisedBy: "interfaces" },
+  mirrors: { exercisedBy: "mirrors slots" },
+  mirrorsAdvice: { exercisedBy: "mirrors slots" },
+  notice: { exercisedBy: null, unexercisedReason: "optional session-start notice; only checked for duplicate slot implementations by one answer each" },
+  lists: { exercisedBy: null, unexercisedReason: "optional declared-mirror literal reader; only checked for duplicate slot implementations by one answer each" },
+  boundaries: { exercisedBy: null, unexercisedReason: "optional external boundary tool reader; only checked for duplicate slot implementations by one answer each" },
 };
 
 /** The check projects a plugin is held over: the minimum (the bundled plugin's check.json for its language, as the installed package ships it, which no copy edits) and, when it adds to that, the plugin's own. */

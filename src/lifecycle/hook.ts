@@ -79,7 +79,8 @@ import { closeWork, execFile, openWork, readProjectText, spawn } from "./work-me
 import { promisify } from "node:util";
 import type { CheckReport } from "./check.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
-import type { withWarmAdapter } from "../enforcement/run.ts";
+import type { NoServerAnswer, withWarmAdapter } from "../enforcement/run.ts";
+import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../enforcement/run-index.ts";
 import { carried, dropCarry, rememberSaid, unsaid } from "./regulate-memory.ts";
 import { HOOK_EVENTS, START_EVENTS, TOOL_HOOKS, isHookEvent, type HookEvent } from "./hook-events.ts";
 import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLine, recordHookTime } from "./hook-latency.ts";
@@ -513,6 +514,13 @@ export function specBlock(root: string, now: number = Date.now()): string {
   // that only edits keeps a floor as old as its last full run, and says so.
   const quiet = floorQuiet(model.runs, now);
   if (quiet !== undefined) lines.push(quiet);
+  // Advisory: edits whose chokepoint check was deferred while a language server loaded and never ran since.
+  const deferred = model.deferredChecks ?? [];
+  if (deferred.length > 0) {
+    const files = [...new Set(deferred.flatMap((d) => d.files))];
+    const named = files.length === 0 ? `${deferred.length} chokepoint invariant${deferred.length === 1 ? "" : "s"}` : `edits to ${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}`;
+    lines.push(`Deferred checks (${deferred.length}): ${named} wait on a chokepoint check since ${deferred[0]!.at.slice(0, 16).replace("T", " ")} UTC; run: run --form chokepoint`);
+  }
   // A subsystem collecting defects across classes and rounds after its first guard: the design is wrong, not one guard (journal/dead-ends.ts). Never shortened.
   lines.push(...deadEndBlock(readDeadEnds(root, model.components, new Date(now))));
   // A defect in a class already guarded: the protection was weaker than claimed (journal/defects.ts).
@@ -723,9 +731,9 @@ export async function editContext(root: string, input: HookInput, options: HookO
     },
     waitWarmMs: options.editWaitMs ?? editServerWaitMs(root, options.startedAt),
     onNoServer: () => {
-      if (unstarted) return NONE_STARTED;
+      if (unstarted) return { reason: NONE_STARTED, deferred: false };
       deferEditCheck(root, session, files);
-      return SERVER_STARTING;
+      return { reason: SERVER_STARTING_REASON, deferred: true };
     },
   };
   return found.said + (await checkAtEdit(root, input, options, files, found.model, found.touched, putOff));
@@ -781,23 +789,18 @@ function chokepointModel(root: string, entries: readonly ChokepointEntry[]): Spe
   return { root, components } as unknown as SpecModel;
 }
 
-/** Why an edit that found no loaded server checked nothing: one is starting, and this turn's stop makes the check. */
-const SERVER_STARTING = "no language server was loaded for this project, so one is starting now; this turn's stop checks this edit";
-
 /** Why an edit or stop that found no loaded server checked nothing when none could be started: no later stop would make the check either. */
 const NONE_STARTED = "no language server was loaded for this project, and none could be started, so nothing checks this edit";
 const NONE_STARTED_AT_STOP = "no language server is loaded for this project, and none could be started, so nothing checks these edits";
 
 /** How long a stop waits for a server an edit started to finish loading: tsgo loads in about 2 s on the projects measured, tsserver on a monorepo in 40 s, which the next stop catches. */
 const STOP_SERVER_WAIT_MS = 10_000;
-const STILL_LOADING = "the language server is still loading; the next stop checks these edits";
-const HANDED_ON = "the language server is still loading; the coordinator's next stop checks these edits";
 
 /** What an edit's check does when no server is loaded: start one when none listens, wait this long for it, then put the check off. */
 interface PutOff {
   /** Whether it started a server: false puts nothing off, since no wait would see one load. */
   start?: (language: string | undefined) => boolean;
-  onNoServer?: (language: string | undefined) => string;
+  onNoServer?: (language: string | undefined) => NoServerAnswer;
   waitWarmMs?: number;
 }
 
@@ -908,12 +911,12 @@ async function checkDeferredAtStop(root: string, input: HookInput, options: Hook
       // A check no server will make is dropped, said once, rather than kept for stops that would each wait for nothing.
       if (unstarted) {
         undeferEditCheck(root, session, files);
-        return NONE_STARTED_AT_STOP;
+        return { reason: NONE_STARTED_AT_STOP, deferred: false };
       }
-      if (coordinator === undefined) return STILL_LOADING;
+      if (coordinator === undefined) return { reason: STILL_LOADING_REASON, deferred: true };
       deferEditCheck(root, coordinator, files);
       undeferEditCheck(root, session, files);
-      return HANDED_ON;
+      return { reason: HANDED_ON_REASON, deferred: true };
     },
   };
   const text = found.said + (await checkAtEdit(root, input, options, files, found.model, found.touched, putOff));
@@ -925,7 +928,7 @@ async function checkAtEdit(root: string, input: HookInput, options: HookOptions,
   const session = sessionOf(input);
   const agent = agentOf(input);
   let wasPutOff = false;
-  const onNoServer = putOff.onNoServer === undefined ? undefined : (language: string | undefined): string => {
+  const onNoServer = putOff.onNoServer === undefined ? undefined : (language: string | undefined): NoServerAnswer => {
     wasPutOff = true;
     return putOff.onNoServer?.(language) ?? "";
   };

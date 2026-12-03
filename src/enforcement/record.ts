@@ -33,8 +33,8 @@ import { appendWhole, storeLines } from "../journal/append.ts";
 import { shardFor } from "../journal/shards.ts";
 import { isStoreFile, storeDir } from "../journal/stores.ts";
 import type { PeerReading } from "./peers.ts";
-import { heldSites, isTransientDeferral, noteRunAppend, noteSitesAppend, runFileIdentity, type HeldSites } from "./run-index.ts";
-export { isTransientDeferral };
+import { heldSites, isDeferredEntry, noteRunAppend, noteSitesAppend, runFileIdentity, type HeldSites } from "./run-index.ts";
+export { isDeferredEntry };
 import { SESSION_TOKEN, sessionRefusal } from "../journal/session-token.ts";
 
 export const RUNS_DIR = storeDir("runs");
@@ -177,6 +177,8 @@ export interface RunEntry {
   enforces?: string[];
   /** Set on an edit's check, which derives no state (run.ts, grade: false): the invariant floor does not count the entry. */
   ungraded?: true;
+  /** Set when an edit or stop hook deferred this check while a warm language server was loading; kept so unchecked edits are never silent without demoting the invariant. */
+  deferred?: true;
   /** The plugins that answered (src/plugins): a chokepoint graded through a plugin's adapter, or a via a plugin proved; absent when the core answered alone. */
   plugins?: { name: string; version: string }[];
   /** Totality oracle form, a via a plugin proved: what kind of evidence its pass is, as the plugin's manifest labels the form. */
@@ -478,11 +480,43 @@ export function latestByEnforcement(runs: readonly RunRecord[]): Map<string, Lat
   const latest = new Map<string, Latest>();
   for (const run of runs) {
     for (const entry of run.invariants) {
-      if (isTransientDeferral(entry)) continue;
+      if (isDeferredEntry(entry)) continue;
       latest.set(entryKey(entry.component, entry.name, entry.form), { ...entry, at: run.at, commit: run.commit, session: run.session });
     }
   }
   return latest;
+}
+
+/** An enforcement whose latest run entry was deferred while a language server was loading, with no non-deferred check since. */
+export interface PendingDeferredCheck {
+  component: string;
+  name: string;
+  form: Form;
+  at: string;
+  files: string[];
+  reason: string;
+}
+
+/**
+ * Enforcements with a deferred edit/stop check that no later real run (stop
+ * drain or CLI run) has replaced yet. Advisory: keeps abandoned deferred edits
+ * visible without demoting previously witnessed invariants.
+ */
+export function pendingDeferredChecks(runs: readonly RunRecord[]): PendingDeferredCheck[] {
+  const pending = new Map<string, PendingDeferredCheck>();
+  for (const run of runs) {
+    for (const entry of run.invariants) {
+      const key = entryKey(entry.component, entry.name, entry.form);
+      if (isDeferredEntry(entry)) {
+        const prev = pending.get(key);
+        const files = [...new Set([...(prev?.files ?? []), ...entry.files])].sort();
+        pending.set(key, { component: entry.component, name: entry.name, form: entry.form, at: prev?.at ?? run.at, files, reason: entry.reason });
+      } else {
+        pending.delete(key);
+      }
+    }
+  }
+  return [...pending.values()];
 }
 
 /** The latest entries for one invariant: its chokepoint pass and its totality oracle pass, either absent. */

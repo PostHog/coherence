@@ -35,21 +35,29 @@ const INDEX_SHAPE = "run-index-4";
 /** The code the index is made by: this module and the run records' parser. */
 const INDEX_CODE = ["enforcement/run-index.ts", "enforcement/record.ts"];
 
+/** Why an edit that found no loaded server put its check off: one is starting, and this turn's stop makes the check. */
+export const SERVER_STARTING_REASON = "no language server was loaded for this project, so one is starting now; this turn's stop checks this edit";
+/** Why a stop that found a server still loading put its check off to the next stop. */
+export const STILL_LOADING_REASON = "the language server is still loading; the next stop checks these edits";
+/** Why a subagent stop that found a server still loading handed its check to the coordinator's next stop. */
+export const HANDED_ON_REASON = "the language server is still loading; the coordinator's next stop checks these edits";
+
+const LEGACY_DEFERRED_REASONS = [SERVER_STARTING_REASON, STILL_LOADING_REASON, HANDED_ON_REASON] as const;
+
 /**
- * Whether a run entry is an ungraded transient deferral from an edit or stop
- * hook waiting on a warm language server to load. A deferred check has not
- * failed and will be made at a later stop, so it does not overwrite an
- * enforcement's prior verdict or file list or demote a witnessed invariant.
- * Real failures (`none could be started`, ambiguous declarations, missing
- * binaries, or any graded run) return false.
+ * Whether a run entry is a deferred check waiting on a warm language server to
+ * finish loading: either marked `deferred: true` explicitly by the hook, or a
+ * legacy ungraded `not run` entry from before `deferred` existed whose reason
+ * carries one of the shared warm-up deferral messages. A deferred entry is kept
+ * in the run store so unchecked edits are never silent, without overwriting the
+ * enforcement's prior verdict or demoting a witnessed invariant. Real failures
+ * (`none could be started`, ambiguous declarations, missing binaries, or any
+ * graded run) return false.
  */
-export function isTransientDeferral(entry: { verdict?: string; ungraded?: boolean; reason?: string }): boolean {
+export function isDeferredEntry(entry: { deferred?: boolean; verdict?: string; ungraded?: boolean; reason?: string }): boolean {
+  if (entry.deferred === true) return true;
   if (entry.verdict !== "not run" || entry.ungraded !== true || typeof entry.reason !== "string") return false;
-  return (
-    entry.reason.includes("so one is starting now; this turn's stop checks this edit") ||
-    entry.reason.includes("the language server is still loading; the next stop checks these edits") ||
-    entry.reason.includes("the language server is still loading; the coordinator's next stop checks these edits")
-  );
+  return LEGACY_DEFERRED_REASONS.some((reason) => entry.reason!.includes(reason));
 }
 
 const RUN_FILES = storeDir("runs");
@@ -118,11 +126,11 @@ type Parse = (line: string) => unknown;
 
 /** Fold one line's chokepoint entries into the latest of each enforcement. */
 function fold(latest: Record<string, Latest>, file: string, offset: number, line: string, parse: Parse): void {
-  const record = parse(line) as { at?: string; kind?: string; invariants?: { component: string; name: string; form: string; verdict?: string; ungraded?: boolean; reason?: string; files?: string[]; language?: string }[] } | string;
+  const record = parse(line) as { at?: string; kind?: string; invariants?: { component: string; name: string; form: string; deferred?: boolean; verdict?: string; ungraded?: boolean; reason?: string; files?: string[]; language?: string }[] } | string;
   if (typeof record === "string" || record.kind !== undefined || !Array.isArray(record.invariants) || typeof record.at !== "string") return;
   for (const entry of record.invariants) {
     if (entry.form !== "chokepoint") continue;
-    if (isTransientDeferral(entry)) continue;
+    if (isDeferredEntry(entry)) continue;
     // entryKey's spelling (record.ts), which a lookup is made by.
     const key = `${entry.component}\0${entry.name}\0${entry.form}`;
     const next: Latest = { at: record.at, file, offset, files: [...new Set(entry.files ?? [])].sort(), ...(typeof entry.language === "string" ? { language: entry.language } : {}) };

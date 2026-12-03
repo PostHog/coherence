@@ -24,7 +24,7 @@ import type { ChokepointFrom } from "../spec/grammar.ts";
 import { loadSpecModel, type ModelInvariant, type SpecModel } from "../spec/model.ts";
 import { checkChokepoint, type ChokepointResult } from "./check.ts";
 import { enforcedLanguageOf, readEnforcementConfig, setupClaims, type EnforcementConfig } from "./config.ts";
-import { appendRun, entryKey, isTransientDeferral, loadRuns, machineLoad, type Form, type RunEntry, type RunRecord } from "./record.ts";
+import { appendRun, entryKey, loadRuns, machineLoad, type Form, type RunEntry, type RunRecord } from "./record.ts";
 import { enforcesOf } from "../spec/floor.ts";
 import { connectAdapter, type RemoteAdapter } from "./server.ts";
 import { peerReadingText, readPeerFiles } from "./peers.ts";
@@ -63,7 +63,7 @@ export interface RunOptions {
   /** The idle timeout to spawn the warm server with, when this run spawns it. */
   idleMs?: number | undefined;
   /** Given, the run never spawns a warm server nor waits on one: with none listening it calls this to start one detached and checks nothing. */
-  onNoServer?: ((language: string | undefined) => string) | undefined;
+  onNoServer?: ((language: string | undefined) => NoServerAnswer) | undefined;
   /** With onNoServer: how long to wait for a listening server's instrument to load before calling it. */
   waitWarmMs?: number | undefined;
   /** With onNoServer: start a language's server detached when none listens, before the waitWarmMs wait, so the wait can see it load; false when it started none, so nothing waits for it. */
@@ -92,6 +92,12 @@ export interface EachOutcome {
   unconfirmed: EntryDetail[];
 }
 
+/** What `onNoServer` answers: a reason string, or a reason with whether the check was deferred to a later stop. */
+export type NoServerAnswer = string | { reason: string; deferred: boolean };
+
+function normalizeNoServer(answer: NoServerAnswer): { reason: string; deferred: boolean } {
+  return typeof answer === "string" ? { reason: answer, deferred: false } : answer;
+}
 /** How often the run touches the instrument while the test suite holds the floor. */
 export const HEARTBEAT_MS = 20_000;
 
@@ -153,6 +159,7 @@ interface Door {
   adapter: LanguageAdapter | undefined;
   server: "cold" | "warm" | undefined;
   reason: string | undefined;
+  deferred?: boolean | undefined;
 }
 
 /**
@@ -392,13 +399,17 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
         const governs = from !== undefined ? { from, fromBy: "bullet" as const } : config.chokepointFrom !== undefined ? { from: config.chokepointFrom, fromBy: "config" as const } : {};
         const t0 = Date.now();
         let firstReason: string | undefined;
+        let firstDeferred = false;
         for (const [i, language] of plan.languages.entries()) {
           const last = i === plan.languages.length - 1;
           const answering = answeringFor(config.plugins, language);
           const tag = { ...(multi ? { language } : {}), ...(answering.length === 0 ? {} : { plugins: answering }) };
           const door = await instruments.ready(language);
           if (door.adapter === undefined || door.reason !== undefined) {
-            firstReason ??= door.reason ?? "no adapter";
+            if (firstReason === undefined) {
+              firstReason = door.reason ?? "no adapter";
+              firstDeferred = door.deferred === true;
+            }
             if (!last) continue;
             instrumentReason ??= firstReason;
             details.push({
@@ -408,9 +419,10 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
                 refutation: "missing",
                 bypasses: [],
                 testReferences: 0,
-                files: [],
+                files: firstDeferred ? [...(options.refresh ?? [])] : [],
                 latency: Date.now() - t0,
                 reason: `instrument unavailable: ${firstReason}`,
+                ...(firstDeferred ? { deferred: true as const } : {}),
                 ...(multi ? { language: plan.languages[0]! } : {}),
               }),
             });
@@ -567,9 +579,7 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
   };
   if (options.grade === false) for (const entry of record.invariants) entry.ungraded = true;
   else gradeRecord(root, record);
-  // A transient warm-server deferral from an edit or stop hook will be checked at a later stop, so never persist it as a failed/missing run entry.
-  const persisted = options.grade === false ? record.invariants.filter((entry) => !isTransientDeferral(entry)) : record.invariants;
-  const file = persisted.length === 0 && record.invariants.length > 0 ? undefined : appendRun(root, persisted.length === record.invariants.length ? record : { ...record, invariants: persisted });
+  const file = appendRun(root, record);
   const outcome: RunOutcome = { record, file, details, instrumentReason, instrumentDied: needsAdapter && instrumentReason !== undefined };
   if (batched.size > 0) {
     // Read against the whole store: a test is slower only against its own earlier runs.
@@ -618,7 +628,7 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
     // One language: the one instrument is settled before the pass, as it always was.
     const one = (door: Door): Instruments => new Instruments(async () => door);
     if ((needsAdapter || options.observe === true) && options.adapter === undefined && options.adapters === undefined && options.server !== false) {
-      return withWarmAdapter(root, (remote, server, reason) => pass(one({ adapter: remote, server, reason }), { language: remote?.language ?? config.language, server: server ?? "none" }, reason), {
+      return withWarmAdapter(root, (remote, server, reason, deferred) => pass(one({ adapter: remote, server, reason, deferred }), { language: remote?.language ?? config.language, server: server ?? "none" }, reason), {
         refresh: options.refresh ?? [],
         idleMs: options.idleMs,
         onNoServer: options.onNoServer,
@@ -647,7 +657,7 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
         }
         if (options.adapter !== undefined || options.adapters !== undefined || options.server === false) return { adapter: undefined, server: undefined, reason: `no ${language} adapter was handed to this run` };
         const door = await open(language);
-        if (door.adapter === undefined) return { adapter: undefined, server: undefined, reason: door.reason };
+        if (door.adapter === undefined) return { adapter: undefined, server: undefined, reason: door.reason, deferred: door.deferred };
         await door.adapter.forget(options.refresh ?? []);
         return { adapter: door.adapter, server: door.server, reason: undefined };
       });
@@ -748,8 +758,8 @@ async function confirmEach(
  */
 export async function withWarmAdapter<T>(
   root: string,
-  fn: (adapter: RemoteAdapter | undefined, server: "cold" | "warm" | undefined, reason: string | undefined) => Promise<T>,
-  options: { refresh?: readonly string[] | undefined; idleMs?: number | undefined; language?: string | undefined; onNoServer?: ((language: string | undefined) => string) | undefined; waitWarmMs?: number | undefined; startServer?: ((language: string | undefined) => boolean | void) | undefined } = {},
+  fn: (adapter: RemoteAdapter | undefined, server: "cold" | "warm" | undefined, reason: string | undefined, deferred?: boolean) => Promise<T>,
+  options: { refresh?: readonly string[] | undefined; idleMs?: number | undefined; language?: string | undefined; onNoServer?: ((language: string | undefined) => NoServerAnswer) | undefined; waitWarmMs?: number | undefined; startServer?: ((language: string | undefined) => boolean | void) | undefined } = {},
 ): Promise<T> {
   return withWarmAdapters(
     root,
@@ -763,7 +773,7 @@ export async function withWarmAdapter<T>(
           reason = error instanceof Error ? error.message : String(error);
         }
       }
-      return fn(door.adapter, door.server, reason);
+      return fn(door.adapter, door.server, reason, door.deferred);
     },
     { idleMs: options.idleMs, onNoServer: options.onNoServer, waitWarmMs: options.waitWarmMs, startServer: options.startServer },
   );
@@ -780,21 +790,21 @@ export async function withWarmAdapter<T>(
  */
 export async function withWarmAdapters<T>(
   root: string,
-  fn: (open: (language?: string) => Promise<{ adapter: RemoteAdapter | undefined; server?: "cold" | "warm" | undefined; reason?: string | undefined }>) => Promise<T>,
-  options: { idleMs?: number | undefined; onNoServer?: ((language: string | undefined) => string) | undefined; waitWarmMs?: number | undefined; startServer?: ((language: string | undefined) => boolean | void) | undefined } = {},
+  fn: (open: (language?: string) => Promise<{ adapter: RemoteAdapter | undefined; server?: "cold" | "warm" | undefined; reason?: string | undefined; deferred?: boolean | undefined }>) => Promise<T>,
+  options: { idleMs?: number | undefined; onNoServer?: ((language: string | undefined) => NoServerAnswer) | undefined; waitWarmMs?: number | undefined; startServer?: ((language: string | undefined) => boolean | void) | undefined } = {},
 ): Promise<T> {
   const remotes: RemoteAdapter[] = [];
-  const opened = new Map<string, Promise<{ adapter: RemoteAdapter | undefined; server?: "cold" | "warm" | undefined; reason?: string | undefined }>>();
-  const open = (language?: string): Promise<{ adapter: RemoteAdapter | undefined; server?: "cold" | "warm" | undefined; reason?: string | undefined }> => {
+  const opened = new Map<string, Promise<{ adapter: RemoteAdapter | undefined; server?: "cold" | "warm" | undefined; reason?: string | undefined; deferred?: boolean | undefined }>>();
+  const open = (language?: string): Promise<{ adapter: RemoteAdapter | undefined; server?: "cold" | "warm" | undefined; reason?: string | undefined; deferred?: boolean | undefined }> => {
     let door = opened.get(language ?? "");
     if (door === undefined) {
       const noServer = options.onNoServer;
-      const without = (failed: string | undefined): string => {
-        if (failed !== undefined || noServer === undefined) return failed ?? "no language server answered";
+      const without = (failed: string | undefined): { reason: string; deferred: boolean } => {
+        if (failed !== undefined || noServer === undefined) return { reason: failed ?? "no language server answered", deferred: false };
         try {
-          return noServer(language);
+          return normalizeNoServer(noServer(language));
         } catch (error) {
-          return `no language server was loaded, and the check could not be put off to the stop: ${error instanceof Error ? error.message : String(error)}`;
+          return { reason: `no language server was loaded, and the check could not be put off to the stop: ${error instanceof Error ? error.message : String(error)}`, deferred: false };
         }
       };
       door = connectAdapter(root, { ...(language === undefined ? {} : { language }), ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }), ...(noServer === undefined ? {} : { spawn: false, waitWarmMs: options.waitWarmMs, onAbsent: () => options.startServer?.(language) }) }).then(
@@ -803,15 +813,16 @@ export async function withWarmAdapters<T>(
             remotes.push(connected.adapter);
             return { adapter: connected.adapter, server: connected.server };
           }
-          const reason = without(connected.failed);
+          const { reason, deferred } = without(connected.failed);
           return connected.adapter.close().then(
-            () => ({ adapter: undefined, reason }),
-            (error: unknown) => ({ adapter: undefined, reason: `${reason}; closing the connection failed: ${error instanceof Error ? error.message : String(error)}` }),
+            () => ({ adapter: undefined, reason, deferred }),
+            (error: unknown) => ({ adapter: undefined, reason: `${reason}; closing the connection failed: ${error instanceof Error ? error.message : String(error)}`, deferred }),
           );
         },
         (error: unknown) => {
           if (noServer === undefined) return { adapter: undefined, reason: error instanceof Error ? error.message : String(error) };
-          return { adapter: undefined, reason: without(undefined) };
+          const { reason, deferred } = without(undefined);
+          return { adapter: undefined, reason, deferred };
         },
       );
       opened.set(language ?? "", door);

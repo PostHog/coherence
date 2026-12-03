@@ -20,7 +20,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { isModuleHandler, parseSpec, type Entrance, type FoldedFolder, type Invariant, type Mirror, type Problem, type TrustLevel } from "./grammar.ts";
 import { applicableShapes, loadSeed, type Seed } from "./seed.ts";
 import { creditedByCrossingAlone, crossingChecksTrust, resolveCovered } from "./covers.ts";
-import { entryKey, latestByEnforcement, latestFor, loadRuns, parseLine as parseRunLine, witnessedRefutations, type Latest, type LoadedRuns, type RunRecord } from "../enforcement/record.ts";
+import { entryKey, latestByEnforcement, latestFor, loadRuns, parseLine as parseRunLine, pendingDeferredChecks, witnessedRefutations, type Latest, type LoadedRuns, type PendingDeferredCheck, type RunRecord } from "../enforcement/record.ts";
 import { latestSeeing } from "../enforcement/run-index.ts";
 import { deriveState, type Lack, type State } from "./state.ts";
 import { exclusionOf, projectFilesEnding, walkBounds, walkedProjectFiles, type Walked } from "../adapters/project-files.ts";
@@ -154,6 +154,8 @@ export interface SpecModel {
   crossingAlone?: CrossingAloneCredit[];
   /** A project lexicon's stored project field that disagrees with the config's name; advisory, never a problem: the config's name is the one read, and an earlier release wrote the stored one. Absent when they agree. */
   storedName?: Problem;
+  /** Chokepoint checks deferred while a warm language server was loading, with no non-deferred check since; advisory, never demotes an invariant. Absent when none. */
+  deferredChecks?: PendingDeferredCheck[];
 }
 
 interface Config {
@@ -615,7 +617,9 @@ export function loadSpecModel(rootGiven: string, options: LoadOptions = {}): Spe
   const journal = practiceFiles.size === 0 && components.length > 0 ? journalRecords(root) : records;
   const defects = defectFloor(defectStates(journal), guardStanding(components), declaredClasses(root, false), declaredFamilies(root, false));
   const crossingAlone = crossingAloneCredits(components, trustLevels);
-  return { root, entry: entry === undefined ? undefined : entryFolder, trustLevels, components, problems, counts, runs, defects, ...(crossingAlone.length === 0 ? {} : { crossingAlone }), ...(storedName === undefined ? {} : { storedName }) };
+  const declaredBullets = new Set(components.flatMap((c) => c.invariants.map((i) => `${c.folder}\0${i.name}`)));
+  const deferredChecks = pendingDeferredChecks(loadedRuns.records).filter((d) => declaredBullets.has(`${d.component}\0${d.name}`));
+  return { root, entry: entry === undefined ? undefined : entryFolder, trustLevels, components, problems, counts, runs, defects, ...(crossingAlone.length === 0 ? {} : { crossingAlone }), ...(storedName === undefined ? {} : { storedName }), ...(deferredChecks.length === 0 ? {} : { deferredChecks }) };
 }
 
 /** How a defect's guard stands in this model: the invariant <folder>/<name> is declared and its refutation witnessed, declared only, or missing. */
