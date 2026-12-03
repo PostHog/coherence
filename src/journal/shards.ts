@@ -38,9 +38,9 @@
  * split, whose paths a byte search cannot find.
  */
 
-import { spawnSync } from "../core/index.ts";
+import { spawnSync, writeAtomically } from "../core/index.ts";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { LINE_EXTENSION, PACKED_EXTENSION, storeDir, type RecordStore } from "./stores.ts";
 
@@ -218,10 +218,7 @@ function readState(root: string, session: string): Partial<Record<RecordStore, H
 function writeState(root: string, session: string, state: Partial<Record<RecordStore, Held>>): void {
   const path = statePath(root, session);
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    const aside = `${path}.${process.pid}.${randomBytes(3).toString("hex")}.tmp`;
-    writeFileSync(aside, JSON.stringify(state));
-    renameSync(aside, path);
+    writeAtomically(path, JSON.stringify(state));
   } catch {
     // The state is a hint: unkept, the next record starts a new shard.
   }

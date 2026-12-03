@@ -415,8 +415,11 @@ test("a kept parse is filed under every input it depends on: each treeSitter inp
   // The fingerprint digests this module's source as the code that turns a tree into what is kept, so that code must live nowhere else:
   // a runtime import of another of Coherence's modules is one whose edit would change a kept parse under an unchanged fingerprint.
   const source = readFileSync(resolve("src/plugins/syntax-trees.ts"), "utf8");
-  const own = [...source.matchAll(/^(?:import|export) (?!type )[^;]*?from ["'](\.[^"']+)["'];|\bimport\(\s*["'`](\.[^"'`]+)/gm)].map((m) => m[1] ?? m[2]);
+  const ownImports = [...source.matchAll(/^(?:import|export) (?!type )([^;]*?)from ["'](\.[^"']+)["'];|\bimport\(\s*["'`](\.[^"'`]+)/gm)];
+  const own = ownImports.map((m) => m[2] ?? m[3]);
   assert.deepEqual(own, ["../core/index.ts"], "syntax-trees.ts imports at run time only the core runtime surface (for the user's cache folder) from the rest of Coherence");
+  const bindings = (ownImports[0]?.[1] ?? "").replace(/[{}\s]/g, "").split(",").filter((s) => s !== "" && !s.startsWith("type"));
+  assert.deepEqual(bindings, ["userCacheDir"], "syntax-trees.ts imports only userCacheDir from ../core/index.ts so no other core utility silently enters the parse store");
   // And it digests that source and the web-tree-sitter release: a copy of the module, as is, edited, and beside a runtime of another release.
   const copy = mkdtempSync(join(tmpdir(), "coherence-fingerprint-"));
   fixtures.push(copy);

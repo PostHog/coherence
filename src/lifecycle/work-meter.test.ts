@@ -16,7 +16,7 @@ import { sessionText } from "../journal/shard-fixture.ts";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { test } from "node:test";
 import { budget } from "../enforcement/test-budgets.ts";
 import { fileURLToPath } from "node:url";
@@ -183,7 +183,8 @@ async function atBothSizes<T>(body: (project: SizedProject) => Promise<T>): Prom
       const start = await runHook("SessionStart", { session_id: SESSION, cwd: project.root }, project.root, {});
       start.commit?.();
       // Start each size's tool-use measurements with an empty kept-parse store so a shard folder populated by 1× or by 10×'s SessionStart does not turn a cold ENOENT lstat into a warm hit only at 10×.
-      if (process.env["COHERENCE_LEAK_GUARD"] !== undefined) rmSync(join(userCacheDir(), "parses"), { recursive: true, force: true });
+      const xdgCache = process.env["XDG_CACHE_HOME"];
+      if (xdgCache !== undefined && basename(xdgCache).startsWith("cg-cache-")) rmSync(join(userCacheDir(), "parses"), { recursive: true, force: true });
       out.push(await body(project));
     } finally {
       rmSync(project.top, { recursive: true, force: true });

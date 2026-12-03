@@ -16,9 +16,9 @@
  * It adds context and never blocks or denies, on any host.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { fileStemOf } from "../../core/index.ts";
+import { fileStemOf, writeAtomically } from "../../core/index.ts";
 import { globPattern } from "../../enforcement/config.ts";
 import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
 import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
@@ -110,11 +110,7 @@ function indexPath(root: string): string {
 
 /** Keep the index for the hooks. */
 export function recordAdviceIndex(root: string, index: AdviceIndex): void {
-  const path = indexPath(root);
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(index));
-  renameSync(temporary, path);
+  writeAtomically(indexPath(root), JSON.stringify(index));
 }
 
 /** The kept index, read once per process and again only when its file changed; undefined when none is kept, it cannot be read, or it is of another version. */

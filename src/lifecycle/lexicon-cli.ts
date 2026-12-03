@@ -4,13 +4,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, relative } from "node:path";
-import { parseFlags, type Parsed } from "../core/index.ts";
-import type { Io } from "../core/index.ts";
+import { parseFlags, SESSION_TOKEN, sessionRefusal, writeAtomically, type Io, type Parsed } from "../core/index.ts";
 import { isCoherenceItself, loadProjectLexicons } from "./project.ts";
 import { runCheck } from "./check.ts";
 import { recordBaseline } from "./lexicon-baseline.ts";
@@ -38,7 +36,6 @@ import {
   type Proposal,
   type Who,
 } from "./lexicon-maintain.ts";
-import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 
 export const LEXICON_WORK_USAGE = `  lexicon coverage [--json] [<path>...]   recurring terms without a definition and senses at risk, ranked; --json: every observed use and population fact
                                           <path>: read only the project's files under these folders or files, relative to the root or absolute inside it
@@ -120,10 +117,7 @@ function who(p: Parsed): Who {
   };
 }
 function cleanWrite(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = path + ".tmp";
-  writeFileSync(temp, JSON.stringify(value, null, 2) + "\n");
-  renameSync(temp, path);
+  writeAtomically(path, JSON.stringify(value, null, 2) + "\n");
 }
 export function baselinePath(root: string, session: string): string {
   if (!SESSION_TOKEN.test(session)) throw new Error(sessionRefusal(session));

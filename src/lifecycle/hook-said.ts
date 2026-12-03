@@ -13,9 +13,9 @@
  * at once leave one of their records, never a torn file.
  */
 
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import { fileStemOf } from "../core/index.ts";
+import { fileStemOf, writeAtomically } from "../core/index.ts";
 
 export const HOOK_SAID_DIR = join(".coherence", "hook-said");
 /** How many of an event's last words are kept. */
@@ -89,12 +89,9 @@ export function readAllSaid(root: string): Record<string, HookSaid[]> {
 export function keepSaid(root: string, event: string, said: HookSaid): void {
   if (said.text.trim() === "") return;
   try {
-    mkdirSync(join(root, HOOK_SAID_DIR), { recursive: true });
     const file = eventFile(root, event);
     const next = [said, ...readSaid(root, event)].slice(0, SAID_KEPT);
-    const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(temp, JSON.stringify(next, null, 1));
-    renameSync(temp, file);
+    writeAtomically(file, JSON.stringify(next, null, 1));
   } catch {
     // Keeping what was said is for a person reading later; the session it was said to never waits on it.
   }

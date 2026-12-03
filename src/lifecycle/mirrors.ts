@@ -24,15 +24,14 @@
  * gone is said too, never skipped.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { readProjectText } from "../core/index.ts";
+import { fileStemOf, readProjectText, writeAtomically } from "../core/index.ts";
 import { languageOfFile } from "../adapters/language-files.ts";
 import { syntaxOf } from "../plugins/languages.ts";
 import { escapeRegExp } from "../enforcement/totality.ts";
 import { mirrorRecipeText, type MirrorRecipe } from "../spec/grammar.ts";
 import { declaredMirrors, SPEC_SUFFIX, type ModelMirror } from "../spec/model.ts";
-import { fileStemOf } from "../core/index.ts";
 
 /** Where the index and each session's said memory live: transient, regenerated state. */
 export const MIRRORS_DIR = join(".coherence", "mirrors");
@@ -346,10 +345,7 @@ export function readMirrorIndex(root: string): MirrorIndex | undefined {
 
 function writeJson(path: string, value: unknown): void {
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(value));
-    renameSync(temporary, path);
+    writeAtomically(path, JSON.stringify(value));
   } catch {
     // An index that cannot be kept is built again at the next edit that needs it; nothing is lost but time.
   }

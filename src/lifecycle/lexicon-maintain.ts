@@ -6,12 +6,10 @@ import {
   openSync,
   readFileSync,
   realpathSync,
-  renameSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { writeAtomically } from "../core/index.ts";
 import { decide } from "../journal/verbs.ts";
 import { loadJournal, sessionFile } from "../journal/store.ts";
 import { workBinding } from "../journal/work.ts";
@@ -108,14 +106,7 @@ export function confined(root: string, name: string, what = "lexicon path"): str
   return path;
 }
 function atomic(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = path + "." + randomUUID() + ".tmp";
-  try {
-    writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
-    renameSync(temp, path);
-  } finally {
-    if (existsSync(temp)) unlinkSync(temp);
-  }
+  writeAtomically(path, text, { mode: 0o600, exclusive: true });
 }
 function body(path: string): string {
   return existsSync(path) ? readFileSync(path, "utf8") : "";

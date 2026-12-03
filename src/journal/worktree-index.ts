@@ -21,9 +21,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
+import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
-import { userCacheDir } from "../core/index.ts";
+import { userCacheDir, writeAtomically } from "../core/index.ts";
 import type { JournalRecord } from "./record.ts";
 
 const VERSION = 1;
@@ -106,14 +106,10 @@ export class WorktreeIndex {
     if (this.path === undefined) return;
     const dropped = Object.entries(this.old.files).some(([dir, names]) => Object.keys(names).some((name) => this.next.files[dir]?.[name] === undefined));
     if (!this.changed && !dropped) return;
-    const temporary = `${this.path}.${process.pid}.${Date.now()}.tmp`;
     try {
-      mkdirSync(join(this.path, ".."), { recursive: true, mode: 0o700 });
-      writeFileSync(temporary, JSON.stringify(this.next), { mode: 0o600 });
-      renameSync(temporary, this.path);
+      writeAtomically(this.path, JSON.stringify(this.next), { dirMode: 0o700, mode: 0o600 });
     } catch {
       // The index is a derivation: one that cannot be kept leaves the next reading to read every file, as this one did.
-      rmSync(temporary, { force: true });
     }
   }
 }

@@ -8,10 +8,10 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { perProcess } from "../core/index.ts";
+import { perProcess, writeAtomically } from "../core/index.ts";
 
 const CODE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_JSON = join(CODE_DIR, "..", "package.json");
@@ -193,10 +193,7 @@ export function codeIdentity(cacheDir: string, entries: readonly string[]): stri
   const fingerprint = hashFiles(files);
   held.set(name, fingerprint);
   try {
-    mkdirSync(cacheDir, { recursive: true });
-    const aside = `${path}.${process.pid}.tmp`;
-    writeFileSync(aside, JSON.stringify({ files, key: statKey(files), fingerprint }));
-    renameSync(aside, path);
+    writeAtomically(path, JSON.stringify({ files, key: statKey(files), fingerprint }));
   } catch {
     // Without the kept hash the next call hashes again; nothing is lost but time.
   }

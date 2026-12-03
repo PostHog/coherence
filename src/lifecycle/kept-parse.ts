@@ -7,8 +7,9 @@
  * why; it never answers as if what it lacked were empty.
  */
 
-import { closeSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { writeAtomically } from "../core/index.ts";
 import { codeIdentity } from "../enforcement/code-fingerprint.ts";
 
 /** Where Coherence keeps what it can regenerate: never committed, never read as the project's. */
@@ -72,10 +73,7 @@ export function withLock<T>(lock: string, fn: () => T): T | undefined {
  */
 export function writeKept(path: string, value: unknown, sweep = false, strict = false): void {
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    const aside = `${path}.${process.pid}.tmp`;
-    writeFileSync(aside, typeof value === "string" ? value : JSON.stringify(value));
-    renameSync(aside, path);
+    writeAtomically(path, typeof value === "string" ? value : JSON.stringify(value));
     if (!sweep) return;
     const now = Date.now();
     for (const name of readdirSync(dirname(path))) {

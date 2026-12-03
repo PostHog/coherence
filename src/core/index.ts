@@ -1,6 +1,7 @@
 /**
- * Layer 0 (`core`) public surface: the sole entry point outside components may
- * import from `src/core/`. Every module under `src/core/` imports only `node:*`
+ * Layer 0 (`core`) public surface: the primary Node runtime entry point for
+ * `src/core/` (browser/pure callers that need zero `node:*` imports use
+ * `src/core/pure.ts`). Every module under `src/core/` imports only `node:*`
  * built-ins or sibling files in `src/core/`.
  *
  * `work-meter.ts` is imported first so importing `src/core/index.ts` at the
@@ -37,12 +38,9 @@ export {
   type WatchedSpawn,
 } from "./work-meter.ts";
 
-export type { Io } from "./io.ts";
+export { perProcess, forgetPerProcess, CONFIG_NAME, CONFIG_NAME_FORM, LOCKFILES, type Io, type PackageManager } from "./pure.ts";
 export { JournalError, parseFlags, required, onePositional, type FlagShape, type Parsed } from "./args.ts";
 export { SESSION_TOKEN, sessionRefusal, fileStemOf } from "./session-token.ts";
-export { perProcess, forgetPerProcess } from "./process-caches.ts";
-export { CONFIG_NAME, CONFIG_NAME_FORM } from "./config-name.ts";
 export { userCacheDir, userConfigDir, type HomeSources } from "./user-dir.ts";
 export { CLI_BESIDE, cliArgs } from "./own-cli.ts";
-export { LOCKFILES, type PackageManager } from "./lockfiles.ts";
-export { writeAtomically } from "./atomic-write.ts";
+export { writeAtomically, type AtomicWriteOptions } from "./atomic-write.ts";

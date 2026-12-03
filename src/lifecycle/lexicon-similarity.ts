@@ -8,12 +8,12 @@ import {
   renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
   openSync,
   closeSync,
   writeSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { writeAtomically } from "../core/index.ts";
 import { performance } from "node:perf_hooks";
 import { confined } from "./lexicon-maintain.ts";
 import { digest, lexiconCoverage } from "./lexicon-coverage.ts";
@@ -58,14 +58,7 @@ async function shaFile(file: string): Promise<string> {
   return hash.digest("hex");
 }
 function put(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = path + "." + randomUUID() + ".tmp";
-  try {
-    writeFileSync(temp, JSON.stringify(value));
-    renameSync(temp, path);
-  } finally {
-    if (existsSync(temp)) unlinkSync(temp);
-  }
+  writeAtomically(path, JSON.stringify(value));
 }
 export async function configureModel(
   root: string,
