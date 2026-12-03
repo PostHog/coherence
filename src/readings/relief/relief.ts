@@ -220,7 +220,7 @@ export async function readRelief(rootGiven: string, signal?: AbortSignal, run?: 
   let model;
   try {
     model = loadSpecModel(root);
-    mass = computeMass(root, { model });
+    mass = computeMass(root, { model, cohesion: false });
   } catch (error) {
     return unread(`mass could not be read: ${(error as Error).message}`);
   }

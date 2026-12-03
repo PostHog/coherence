@@ -26,10 +26,17 @@ import { JournalError, parseFlags } from "../journal/args.ts";
 import type { Io } from "../journal/cli.ts";
 import { loadJournal } from "../journal/store.ts";
 import { decide } from "../journal/verbs.ts";
-import { scannedLanguagesRead, type LanguagesRead } from "../readings/scope/languages-read.ts";
+import { languageDataTable } from "../plugins/languages.ts";
 import type { LayerDeclaration } from "../spec/grammar.ts";
 import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
 import { componentOf, importsOf, isTest, sourceFiles } from "./source.ts";
+
+/** What languages a boundary reading scanned and which declared languages it skipped. */
+export interface BoundaryLanguagesRead {
+  declared: string[];
+  read: string[];
+  unread: { language: string; because: string }[];
+}
 
 export type BoundaryFindingKind = "cycle" | "layer" | "surface";
 
@@ -85,7 +92,7 @@ export interface BoundaryBaselineSummary {
 
 export interface BoundaryReport {
   root: string;
-  languages: LanguagesRead;
+  languages: BoundaryLanguagesRead;
   components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
   layers: LayerDeclaration[];
   /** Computed component-level reliance map (folder -> imported component folders). */
@@ -118,6 +125,9 @@ export const SPLIT_MIN_MODULARITY = 0.3;
 export const SPLIT_MIN_CLUSTER = 3;
 
 export const BOUNDARY_BASELINE_CHOSE = /^boundaries baseline (\{.*\})$/s;
+export const BOUNDARY_BASELINE_FILE_CHOSE = /^boundaries baseline v(\d+) \(sha256:([0-9a-f]{16}), (\d+) keys\) in (.+)$/;
+export const BASELINE_FILE = ".coherence/journal/boundaries-baseline.json";
+const BASELINE_VERSION = 1;
 const CACHE_FILE = join(".coherence", "cache", "boundaries.json");
 const CACHE_VERSION = 1;
 
@@ -134,6 +144,15 @@ export interface BoundaryCache {
 
 export function findingKey(kind: BoundaryFindingKind, fromFile: string, toFile: string): string {
   return `${kind}:${fromFile}->${toFile}`;
+}
+
+/**
+ * The key frozen in the shrink-only baseline:
+ * - `layer` and `surface` findings freeze by file pair (`<kind>:<fromFile>-><toFile>`), so every new upward import or internal reach-in fails immediately.
+ * - `cycle` findings freeze by component pair (`cycle:<fromComponent>-><toComponent>`), so new component cycles fail immediately without blocking ordinary files inside an already-baselined same-layer cycle.
+ */
+export function baselineKeyOf(f: Pick<BoundaryFinding, "kind" | "fromFile" | "toFile" | "fromComponent" | "toComponent">): string {
+  return f.kind === "cycle" ? `cycle:${f.fromComponent}->${f.toComponent}` : findingKey(f.kind, f.fromFile, f.toFile);
 }
 
 /* -------------------------------------------------- Tarjan SCC & BFS path */
@@ -328,6 +347,10 @@ export function detectSplitClusters(component: string, files: readonly string[],
 
 /* ------------------------------------------- Shrink-only journal baseline */
 
+function baselineKeysHash(sortedKeys: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify(sortedKeys)).digest("hex").slice(0, 16);
+}
+
 function parseBaselineJson(id: string, json: string): Set<string> {
   let value: unknown;
   try {
@@ -343,30 +366,71 @@ function parseBaselineJson(id: string, json: string): Set<string> {
   return keys;
 }
 
-/** The project's boundary baseline from the journal, intersected oldest-first so it only shrinks. */
+function readBaselineFile(root: string, id: string, relFile: string, expectedHash: string, expectedCount: number): Set<string> {
+  const full = resolve(root, relFile);
+  let text: string;
+  try {
+    text = readFileSync(full, "utf8");
+  } catch {
+    throw new Error(`boundaries baseline ${id} references missing ${relFile}; retract it and take the baseline again`);
+  }
+  const keys = parseBaselineJson(id, text);
+  const sorted = [...keys].sort();
+  if (sorted.length !== expectedCount || baselineKeysHash(sorted) !== expectedHash) {
+    throw new Error(`boundaries baseline ${id} does not match ${relFile} (expected ${expectedCount} keys, sha256:${expectedHash}); retract it and take the baseline again`);
+  }
+  return keys;
+}
+
+/** The project's boundary baseline from the journal, verified and intersected oldest-first so it only shrinks. */
 export function readBoundaryBaseline(root: string): BoundaryBaseline | undefined {
   const { records } = loadJournal(root);
   const retracted = new Set(records.flatMap((r) => (r.kind === "retraction" ? [r.of] : [])));
-  let effective: BoundaryBaseline | undefined;
+  let inlineEffective: BoundaryBaseline | undefined;
+  let latestFile: { id: string; hash: string; count: number; file: string } | undefined;
+  let lastCount: number | undefined;
+  let lastKind: "inline" | "file" | undefined;
   for (const r of records) {
     if (r.kind !== "decision" || retracted.has(r.id)) continue;
-    const match = BOUNDARY_BASELINE_CHOSE.exec(r.chose);
-    if (match === null) continue;
-    const next = parseBaselineJson(r.id, match[1]!);
-    effective = {
-      id: r.id,
-      keys: effective === undefined ? next : new Set([...effective.keys].filter((k) => next.has(k))),
-    };
+    const fileMatch = BOUNDARY_BASELINE_FILE_CHOSE.exec(r.chose);
+    if (fileMatch !== null) {
+      const count = Number(fileMatch[3]!);
+      if (lastCount !== undefined && count > lastCount) {
+        throw new Error(`boundaries baseline ${r.id} widened from ${lastCount} to ${count} keys; retract it and take the baseline again`);
+      }
+      latestFile = { id: r.id, hash: fileMatch[2]!, count, file: fileMatch[4]! };
+      lastCount = count;
+      lastKind = "file";
+      continue;
+    }
+    const inlineMatch = BOUNDARY_BASELINE_CHOSE.exec(r.chose);
+    if (inlineMatch !== null) {
+      const next = parseBaselineJson(r.id, inlineMatch[1]!);
+      inlineEffective = {
+        id: r.id,
+        keys: inlineEffective === undefined ? next : new Set([...inlineEffective.keys].filter((k) => next.has(k))),
+      };
+      lastCount = inlineEffective.keys.size;
+      lastKind = "inline";
+    }
   }
-  return effective;
+  if (lastKind === undefined) return undefined;
+  if (lastKind === "file" && latestFile !== undefined) {
+    const fileKeys = readBaselineFile(root, latestFile.id, latestFile.file, latestFile.hash, latestFile.count);
+    const keys = inlineEffective === undefined ? fileKeys : new Set([...fileKeys].filter((k) => inlineEffective.keys.has(k)));
+    return { id: latestFile.id, keys };
+  }
+  return inlineEffective;
 }
 
 export function applyBoundaryBaseline(findings: BoundaryFinding[], baseline: BoundaryBaseline, whole: boolean): BoundaryBaselineSummary {
   let baselined = 0;
   const present = new Set<string>();
   for (const f of findings) {
+    const bk = baselineKeyOf(f);
+    present.add(bk);
     present.add(f.key);
-    if (baseline.keys.has(f.key)) {
+    if (baseline.keys.has(bk) || baseline.keys.has(f.key)) {
       f.baselined = true;
       baselined += 1;
     }
@@ -384,17 +448,23 @@ export interface Who {
 }
 
 export function recordBoundaryBaseline(root: string, report: BoundaryReport, who: Who, because?: string): string {
-  const now = new Set(report.findings.map((f) => f.key));
+  const now = new Set(report.findings.map((f) => baselineKeyOf(f)));
   const prior = readBoundaryBaseline(root);
   const next = prior === undefined ? now : new Set([...prior.keys].filter((k) => now.has(k)));
-  const count = next.size;
+  const sorted = [...next].sort();
+  const count = sorted.length;
   if (prior === undefined && count === 0) return "Nothing to baseline: component boundaries hold no findings.";
-  if (prior !== undefined && prior.keys.size === next.size && [...prior.keys].every((k) => next.has(k))) {
-    return `Boundary baseline unchanged (${prior.id}): ${count} finding${count === 1 ? "" : "s"}.`;
+  if (prior !== undefined && prior.keys.size === count && [...prior.keys].every((k) => next.has(k))) {
+    return `Boundary baseline unchanged (${prior.id}): ${count} key${count === 1 ? "" : "s"}.`;
   }
-  const body = { keys: [...next].sort() };
+  const hash = baselineKeysHash(sorted);
+  const filePath = resolve(root, BASELINE_FILE);
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ version: BASELINE_VERSION, keys: sorted }, null, 2) + "\n");
+  renameSync(tmp, filePath);
   const argv = [
-    "boundaries baseline " + JSON.stringify(body),
+    `boundaries baseline v${BASELINE_VERSION} (sha256:${hash}, ${count} keys) in ${BASELINE_FILE}`,
     "--because",
     because?.trim() || (prior === undefined ? "these boundary findings predate enforcement; checks fail only on new ones" : "boundary findings fixed since the last baseline drop out of it"),
     "--over",
@@ -407,7 +477,8 @@ export function recordBoundaryBaseline(root: string, report: BoundaryReport, who
     ...(who.cite ?? []).flatMap((c) => ["--cite", c]),
   ];
   const id = decide(argv, { cwd: root, now: () => new Date() }).record.id;
-  return `${prior === undefined ? "Boundary baseline taken" : "Boundary baseline shrunk"} (${id}): ${count} finding${count === 1 ? "" : "s"}; checks now fail only on findings outside it.`;
+  invalidateBoundaryCache(root);
+  return `${prior === undefined ? "Boundary baseline taken" : "Boundary baseline shrunk"} (${id}): ${count} key${count === 1 ? "" : "s"} in ${BASELINE_FILE}; checks now fail only on findings outside it.`;
 }
 
 /* ----------------------------------------------------- Core tree analysis */
@@ -432,6 +503,23 @@ function cacheStamp(root: string, model: SpecModel, baselineId: string | undefin
   return hash.digest("hex").slice(0, 16);
 }
 
+function boundaryLanguagesRead(config: { languages: readonly string[]; declared?: readonly { name: string }[] }): BoundaryLanguagesRead {
+  const table = languageDataTable();
+  const read: string[] = [];
+  const unread: { language: string; because: string }[] = [];
+  for (const lang of config.languages) {
+    const reason = table[lang]?.notScanned;
+    if (reason === undefined) read.push(lang);
+    else unread.push({ language: lang, because: reason });
+  }
+  const declared = [...config.languages];
+  for (const d of config.declared ?? []) {
+    declared.push(d.name);
+    unread.push({ language: d.name, because: "a language the config declares is read only by its language server's references, for chokepoint checks; no reading scans its text" });
+  }
+  return { declared, read, unread };
+}
+
 /**
  * Full tree analysis of component boundaries, cycles, layer direction, exposed
  * surfaces, gravity wells, and split clusters.
@@ -439,7 +527,7 @@ function cacheStamp(root: string, model: SpecModel, baselineId: string | undefin
 export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
   const root = resolve(rootGiven);
   const config = readEnforcementConfig(root);
-  const languages = scannedLanguagesRead(config);
+  const languages = boundaryLanguagesRead(config);
   const model = options.model ?? loadSpecModel(root);
   const ignore = configIgnore(root);
   const all = languages.read.length === 1 ? sourceFiles(root, languages.read[0]!, ignore) : [...new Set(languages.read.flatMap((l) => sourceFiles(root, l, ignore)))].sort();
@@ -520,7 +608,8 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
   const layerByFolder = new Map<string, string | undefined>(model.components.map((c) => [c.folder, c.layer]));
   const legalAdj = layerLegalAdjacency(compAdj, layerByFolder, allowsByLayer);
   const sccs = findComponentCycles(compAdj);
-  const inCycleComp = new Set<string>(sccs.flat());
+  const sccIdByComp = new Map<string, number>();
+  sccs.forEach((scc, idx) => scc.forEach((c) => sccIdByComp.set(c, idx)));
   const cycles: ComponentCycle[] = sccs.map((scc) => {
     const sccSet = new Set(scc);
     const pairs: ComponentCycle["pairs"] = [];
@@ -598,7 +687,8 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
     if (exposedByFolder.get(owner.folder)?.has(file)) continue;
     if (owner.layer !== undefined && (allowsByLayer.get(owner.layer)?.size ?? -1) === 0) continue;
     const callers = [...stats.comps].sort();
-    const inCycle = inCycleComp.has(owner.folder) && callers.some((c) => compAdj.get(owner.folder)?.has(c) || shortestPath(compAdj, owner.folder, c) !== undefined);
+    const ownerScc = sccIdByComp.get(owner.folder);
+    const inCycle = ownerScc !== undefined && callers.some((c) => sccIdByComp.get(c) === ownerScc);
     gravityWells.push({
       file,
       component: owner.folder,
@@ -635,7 +725,7 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
     ...(c.exposes === undefined ? {} : { exposes: c.exposes }),
   }));
 
-  if (options.writeCache !== false) {
+  if (!options.raw && options.writeCache !== false) {
     const cache: BoundaryCache = {
       version: CACHE_VERSION,
       stamp: cacheStamp(root, model, baseline?.id),
@@ -800,7 +890,7 @@ export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInp
   const findings: BoundaryFinding[] = [];
   const seen = new Set<string>();
   const push = (f: BoundaryFinding): void => {
-    if (baselineSet.has(f.key) || seen.has(f.key)) return;
+    if (baselineSet.has(baselineKeyOf(f)) || baselineSet.has(f.key) || seen.has(f.key)) return;
     seen.add(f.key);
     findings.push(f);
   };
@@ -955,8 +1045,8 @@ export function formatBoundaries(report: BoundaryReport): string {
 }
 
 export const BOUNDARIES_USAGE = [
-  "  boundaries [--check] [--json]               check component cycles, declared layers, exposed surfaces, gravity wells, and split clusters; exit 1 on unbaselined findings",
-  "  boundaries baseline --session <id> --agent <name> [--because <reason>]   record or shrink the journal baseline so only new boundary findings fail",
+  "  boundaries [--check] [--json] [--raw]       check component cycles, declared layers, exposed surfaces, gravity wells, and split clusters (--raw ignores the baseline); exits 1 on unbaselined findings",
+  "  boundaries baseline --session <id> --agent <name> [--because <reason>]   record or shrink the verified baseline (.coherence/journal/boundaries-baseline.json) so only new boundary findings fail",
 ].join("\n");
 
 export function boundariesCommand(argv: string[], io: Io): number {

@@ -641,13 +641,28 @@ async function boundaryAfterWrite(root: string, written: readonly string[]): Pro
     }
     const cache = loadBoundaryCache(root);
     if (cache === undefined || cache.components.length < 2) return "";
-    const writes = written.flatMap((file) => {
-      try {
-        return [{ file, text: readFileSync(resolve(root, file), "utf8") }];
-      } catch {
-        return [];
-      }
-    });
+    const skipHead = cache.baseline.length === 0;
+    const writes = (
+      await Promise.all(
+        written.map(async (file) => {
+          let text: string;
+          try {
+            text = readFileSync(resolve(root, file), "utf8");
+          } catch {
+            return undefined;
+          }
+          let existing: string | undefined;
+          if (skipHead) {
+            try {
+              existing = (await run("git", ["show", `HEAD:${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT })).stdout;
+            } catch {
+              existing = undefined;
+            }
+          }
+          return { file, text, ...(existing === undefined ? {} : { existing }) };
+        }),
+      )
+    ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
     if (writes.length === 0) return "";
     return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
   } catch {
@@ -1802,6 +1817,18 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const { saveSessionGaps } = await import("../readings/scope/gaps.ts");
         const context = await voiced(root, input, start.text, voice);
         await keepMirrorsFromModel(root);
+        // Seed the boundary hook cache once at SessionStart when absent so turn-1 PreToolUse has boundary steering.
+        if (event === "SessionStart") {
+          const heldAtStart = specModelOrNull(root);
+          if (!("error" in heldAtStart) && heldAtStart.components.length >= 2) {
+            try {
+              const { loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
+              if (loadBoundaryCache(root) === undefined) refreshBoundaryCache(root, heldAtStart);
+            } catch {
+              // Never fail SessionStart over an advisory cache seed.
+            }
+          }
+        }
         const session = sessionOf(input);
         if (session !== undefined) openFeed(root, session);
         // A subagent's start is kept so its stop can find what it wrote under the coordinator's session.

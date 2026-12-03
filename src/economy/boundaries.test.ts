@@ -14,10 +14,12 @@ import { runHook } from "../lifecycle/hook.ts";
 import { computeMass, formatMass } from "./mass.ts";
 import {
   analyzeBoundaries,
+  BASELINE_FILE,
   boundariesCommand,
   checkBoundaryWrites,
   detectSplitClusters,
   formatBoundaries,
+  loadBoundaryCache,
   readBoundaryBaseline,
   recordBoundaryBaseline,
 } from "./boundaries.ts";
@@ -34,7 +36,7 @@ function makeTree(files: Record<string, string>, gitInit = false): string {
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
     execFileSync("git", ["add", "."], { cwd: dir });
-    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: dir });
   }
   return dir;
 }
@@ -230,28 +232,42 @@ describe("component boundaries: cycles, layers, exposed surfaces, and shrink-onl
       const c1 = captureIo(dir);
       assert.equal(boundariesCommand(["--check"], c1.io), 1);
 
-      // Take baseline in journal
+      // Take baseline in journal + .coherence/boundaries-baseline.json (cycles freeze by component pair)
       const raw = analyzeBoundaries(dir, { raw: true });
       const msg = recordBoundaryBaseline(dir, raw, { session: "sess-1", agent: "tester" });
       assert.match(msg, /Boundary baseline taken/);
+      assert.equal(existsSync(join(dir, BASELINE_FILE)), true);
       assert.equal(readBoundaryBaseline(dir)?.keys.size, 2);
 
-      // After baseline: boundaries exits 0
+      // After baseline: boundaries exits 0 and --raw does not clobber the cached baseline
       const c2 = captureIo(dir);
       assert.equal(boundariesCommand(["--check"], c2.io), 0);
+      assert.equal(loadBoundaryCache(dir)?.baseline.length, 2);
+      const cRaw = captureIo(dir);
+      assert.equal(boundariesCommand(["--raw"], cRaw.io), 1);
+      assert.equal(loadBoundaryCache(dir)?.baseline.length, 2, "--raw must not wipe cached baseline");
 
-      // Adding a new violating file fails immediately
+      // Adding another file inside the ALREADY-baselined component pair (b -> a) does not block feature work
       writeFileSync(join(dir, "src/b/b3.ts"), 'import { a2 } from "../a/a2.ts";\nexport const b3 = () => a2();\n');
+      assert.equal(analyzeBoundaries(dir).unbaselined, 0);
+
+      // Introducing a NEW cyclic component pair (src/c <-> src/a) fails immediately
+      mkdirSync(join(dir, "src/c"), { recursive: true });
+      writeFileSync(join(dir, "src/c/C.spec.md"), "# C\n\nC.\n\n## invariants\n");
+      writeFileSync(join(dir, "src/c/c1.ts"), 'import { a2 } from "../a/a2.ts";\nexport const c1 = () => a2();\n');
+      writeFileSync(join(dir, "src/a/a3.ts"), 'import { c1 } from "../c/c1.ts";\nexport const a3 = () => c1();\n');
       const afterNew = analyzeBoundaries(dir);
-      assert.equal(afterNew.unbaselined, 1);
-      assert.equal(afterNew.findings.find((f) => !f.baselined)?.key, "cycle:src/b/b3.ts->src/a/a2.ts");
+      assert.equal(afterNew.unbaselined, 2);
+      assert.ok(afterNew.findings.some((f) => !f.baselined && f.key === "cycle:src/c/c1.ts->src/a/a2.ts"));
 
       // Taking baseline again NEVER adds the new violation (shrink-only!)
       const msgSame = recordBoundaryBaseline(dir, analyzeBoundaries(dir, { raw: true }), { session: "sess-1", agent: "tester" });
       assert.match(msgSame, /unchanged/);
       assert.equal(readBoundaryBaseline(dir)?.keys.size, 2);
 
-      // Remove b3 and break the cycle in b2 -> baseline reports 2 gone and shrinks to 0
+      // Remove c, a3, b3 and break the cycle in b2 -> baseline reports 2 gone and shrinks to 0
+      rmSync(join(dir, "src/c"), { recursive: true, force: true });
+      rmSync(join(dir, "src/a/a3.ts"));
       rmSync(join(dir, "src/b/b3.ts"));
       writeFileSync(join(dir, "src/b/b2.ts"), "export const b2 = () => 99;\n");
       const cleaned = analyzeBoundaries(dir);
@@ -505,7 +521,7 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       assert.equal(analyzeBoundaries(dir).unbaselined, 0); // cache now thinks neither imports the other
       writeFileSync(join(dir, "src/alpha/a1.ts"), 'import { B } from "../beta/b1.ts";\nexport const A = B();\n');
       execFileSync("git", ["add", "src/alpha/a1.ts", "src/beta/b1.ts"], { cwd: dir });
-      execFileSync("git", ["commit", "-q", "-m", "alpha imports beta"], { cwd: dir });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "alpha imports beta"], { cwd: dir });
       // Next session completes the cycle in beta/b1.ts while cache is still stale.
       writeFileSync(join(dir, "src/beta/b1.ts"), 'import { A } from "../alpha/a1.ts";\nexport const B = () => A;\n');
       const caught = await runHook("SubagentStop", { cwd: dir, session_id: "s-catch", agent_type: "subagent" }, dir);
@@ -587,8 +603,20 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       assert.equal(preComment.exit, 0);
       assert.ok(!preComment.stdout.includes("Boundary (cycle):"), `should not warn on untouched pre-existing import: ${preComment.stdout}`);
 
-      // Editing a comment in a1.ts stays advisory at SubagentStop (exit 0, mentions boundaries baseline).
+      // Editing a comment in a1.ts stays silent at PostToolUse and advisory at SubagentStop (exit 0).
       writeFileSync(join(dir, "src/a/a1.ts"), '// harmless comment\nimport { B1 } from "../b/b1.ts";\nexport const A1 = B1;\n');
+      const postComment = await runHook(
+        "PostToolUse",
+        {
+          cwd: dir,
+          session_id: "s-upgrade",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/a/a1.ts"), content: '// harmless comment\nimport { B1 } from "../b/b1.ts";\nexport const A1 = B1;\n' },
+        },
+        dir,
+      );
+      assert.equal(postComment.exit, 0);
+      assert.ok(!postComment.stdout.includes("Boundary (cycle):"), `PostToolUse should not spam pre-existing HEAD imports: ${postComment.stdout}`);
       const advisory = await runHook("SubagentStop", { cwd: dir, session_id: "s-upgrade", agent_type: "subagent" }, dir);
       assert.equal(advisory.exit, 0, `unrelated comment edit must not refuse without a baseline: ${advisory.stderr}`);
 
@@ -666,6 +694,10 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       recordBoundaryBaseline(dir, raw, { session: "s-1", agent: "tester" });
       const active = readBoundaryBaseline(dir);
       assert.ok(active !== undefined && active.keys.size === 2);
+
+      // Tampering with .coherence/boundaries-baseline.json fails SHA-256 verification.
+      writeFileSync(join(dir, BASELINE_FILE), JSON.stringify({ version: 1, keys: [...active.keys, "cycle:src/x->src/y"] }));
+      assert.throws(() => readBoundaryBaseline(dir), /does not match/);
 
       // Retracting the baseline clears it.
       retract([active.id, "--because", "reset baseline", "--session", "s-1", "--agent", "tester"], { cwd: dir, now: () => new Date() });

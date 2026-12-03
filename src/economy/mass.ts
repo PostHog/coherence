@@ -89,6 +89,8 @@ export interface MassReport {
 
 export interface MassOptions {
   model?: SpecModel | undefined;
+  /** Compute advisory gravity wells and split clusters alongside mass (default true; pass false for callers like relief that only need mass). */
+  cohesion?: boolean | undefined;
 }
 
 const ZERO: Numbers = { lines: 0, files: 0, symbols: 0 };
@@ -200,7 +202,7 @@ export function computeMass(rootGiven: string, options: MassOptions = {}): MassR
     .sort((a, b) => a.folder.localeCompare(b.folder));
 
   const unreached = add(sum(outsideFiles), components.reduce((acc, c) => add(acc, c.unreached), ZERO));
-  const boundaryCohesion = model.components.length >= 2 ? analyzeBoundaries(root, { model, raw: true, writeCache: false }) : undefined;
+  const boundaryCohesion = options.cohesion !== false && model.components.length >= 2 ? analyzeBoundaries(root, { model, raw: true, writeCache: false }) : undefined;
   return {
     language: languages.read.join("+"),
     languages,

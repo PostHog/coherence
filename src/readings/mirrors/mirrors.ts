@@ -1014,7 +1014,7 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
   const reader = (files: readonly string[]): Map<string, string> => readAll(ctx.root, ctx.rev, files);
   const programs = ctx.activeExtractors.flatMap((ex) => ex.programs?.(ctx.root, ctx.rev, a.paths, ctx.isTest, reader) ?? []);
   const runs = [...new Set(ctx.activeExtractors.flatMap((ex) => ex.scriptsRun?.(ctx.root, ctx.rev, a.paths, reader) ?? []))].sort();
-  const boundaries = adviceBoundariesOf(a.paths, direct, reader);
+  const boundaries = adviceBoundariesOf(a.paths, direct, reader, a.testFolders);
   return {
     version: ADVICE_VERSION,
     commit: a.commit,
@@ -1042,8 +1042,12 @@ function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly 
 const GENERATED_NAME = /(?:\.gen|(?:^|[/._-])generated)\.[^/.]+$/;
 
 /** Compact component boundary snapshot derived from the repo's specs and direct file imports, for layer-aware Mirrors write-time advice. */
-function adviceBoundariesOf(paths: readonly string[], direct: ReadonlyMap<string, readonly string[]>, reader: (files: readonly string[]) => Map<string, string>): AdviceBoundaries | undefined {
-  const specFiles = paths.filter((p) => p.endsWith(".spec.md"));
+function adviceBoundariesOf(paths: readonly string[], direct: ReadonlyMap<string, readonly string[]>, reader: (files: readonly string[]) => Map<string, string>, testFolders: readonly string[]): AdviceBoundaries | undefined {
+  const excludedDir = (file: string): boolean => {
+    const parts = file.split("/").slice(0, -1);
+    return parts.some((seg) => seg === "fixtures" || testFolders.includes(seg));
+  };
+  const specFiles = paths.filter((p) => p.endsWith(".spec.md") && !excludedDir(p));
   if (specFiles.length < 2) return undefined;
   const texts = reader(specFiles);
   let layers: Record<string, string[]> | undefined;

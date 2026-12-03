@@ -670,15 +670,24 @@ function boundaryReuse(loaded: Loaded, from: string, home: Home): string | undef
     }
   }
 
-  // 2. Component-level cycle: does homeComp already reach fromComp? (Skip when importing strictly downward along declared layers.)
+  // 2. Component-level cycle: does homeComp already reach fromComp via layer-legal edges? (Skip when importing strictly downward along declared layers.)
   const compAdj = b.componentImports;
   if (!allowedDownward && compAdj !== undefined) {
+    const layerByFolder = new Map<string, string | undefined>(b.components.map((c) => [c.folder, c.layer]));
+    const isDisallowed = (a: string, c: string): boolean => {
+      const al = layerByFolder.get(a);
+      const cl = layerByFolder.get(c);
+      if (al === undefined || cl === undefined || al === cl) return false;
+      const allowed = b.layers?.[al];
+      return allowed !== undefined && !allowed.includes(cl);
+    };
     const visited = new Set<string>([homeComp.folder]);
     const queue = [homeComp.folder];
     let reaches = false;
     while (queue.length > 0 && !reaches) {
       const cur = queue.shift()!;
       for (const next of compAdj[cur] ?? []) {
+        if (isDisallowed(cur, next)) continue;
         if (next === fromComp.folder) {
           reaches = true;
           break;
