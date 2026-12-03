@@ -1,7 +1,7 @@
 {
   "name": "typescript",
-  "version": "1.16.1",
-  "pluginApi": 4,
+  "version": "1.17.0",
+  "pluginApi": 5,
   "title": "TypeScript and JavaScript",
   "description": "through typescript-language-server",
   "provides": {
@@ -143,6 +143,8 @@
   "syntax": {
     "entrances": "typescript-entrances.ts#TYPESCRIPT_ENTRANCES",
     "interfaces": "typescript-scope.ts#TYPESCRIPT_INTERFACES",
-    "notice": "tsserver.ts#tsserverNotice"
+    "notice": "tsserver.ts#tsserverNotice",
+    "mirrors": "typescript-mirrors.ts#TYPESCRIPT_MIRRORS",
+    "mirrorsAdvice": "typescript-mirrors-advice.ts#TYPESCRIPT_MIRRORS_ADVICE"
   }
 }

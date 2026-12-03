@@ -9,7 +9,7 @@ import type * as TS from "typescript";
 import { runHook } from "../../lifecycle/hook.ts";
 import { ADVICE_VERSION, adviceFor, adviceStopText, loadAdvice, recordAdviceIndex, tuningOf, tuningProposals, type AdviceIndex } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";
-import { extractPyImports, extractTsImports, formatMigrationImport, isSameLogicalSymbol } from "./import-scan.ts";
+import { extractImports, formatMigrationImport, isSameLogicalSymbol } from "./import-scan.ts";
 import { adviceMigrationsOf, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf, type CommitImportDiff } from "./migrations.ts";
 import { effectMotifsOf, extractEffectFunctions } from "./motifs.ts";
 
@@ -37,7 +37,7 @@ test("multi-line Python parenthesized reformatting and unrelated TS default expo
   // Ruff/Black reformatting single-line `from mod import A, B` to parenthesized multi-line keeps identical imports.
   const single = "from products.warehouse.source_config import DataWarehouseSourceCategory, SourceConfig\n";
   const multi = "from products.warehouse.source_config import (\n    DataWarehouseSourceCategory,\n    SourceConfig,\n)\n";
-  assert.deepEqual([...extractPyImports(single)].sort(), [...extractPyImports(multi)].sort());
+  assert.deepEqual([...extractImports("a.py", single)].sort(), [...extractImports("a.py", multi)].sort());
 
   const diffLog = [
     "COHERENCE_COMMIT 1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -69,7 +69,7 @@ test("multi-line Python parenthesized reformatting and unrelated TS default expo
   assert.deepEqual(mineMigrations(commits), []);
 
   // Multi-line TS imports skip `import type` and parse named + default bindings accurately.
-  const tsImports = extractTsImports("src/a/x.ts", 'import type { Foo } from "./types.ts";\nimport {\n  spawnSync,\n  type SpawnOptions,\n  execFile as ef,\n} from "node:child_process";\n');
+  const tsImports = extractImports("src/a/x.ts", 'import type { Foo } from "./types.ts";\nimport {\n  spawnSync,\n  type SpawnOptions,\n  execFile as ef,\n} from "node:child_process";\n');
   assert.deepEqual([...tsImports].sort(), ["node:child_process::execFile", "node:child_process::spawnSync"]);
 });
 

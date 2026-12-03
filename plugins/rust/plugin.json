@@ -1,7 +1,7 @@
 {
   "name": "rust",
-  "version": "1.16.1",
-  "pluginApi": 4,
+  "version": "1.17.0",
+  "pluginApi": 5,
   "title": "Rust",
   "description": "through rust-analyzer",
   "provides": {

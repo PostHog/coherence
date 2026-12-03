@@ -70,7 +70,7 @@ test("plugin eject copies a bundled plugin's source and its check.json into the 
 test("plugin check holds a plugin to every duty, bundled or by path, and a plugin that reports no references fails, by name", async (t) => {
   budget(t, 20, "d-467bd43d");
   const bundled = await checkPlugin(process.cwd(), "typescript");
-  assert.deepEqual(bundled.duties.map((o) => [o.name, o.verdict]), [["file rule", "pass"], ["declarations", "pass"], ["answers agree", "pass"], ["reference reading", "pass"], ["references", "pass"], ["server agrees", "pass"], ["chokepoint", "pass"], ["mass", "pass"], ["imports", "pass"], ["interfaces", "pass"], ["entrances", "pass"], ["one answer each", "pass"]], JSON.stringify(bundled.duties));
+  assert.deepEqual(bundled.duties.map((o) => [o.name, o.verdict]), [["file rule", "pass"], ["declarations", "pass"], ["answers agree", "pass"], ["reference reading", "pass"], ["references", "pass"], ["server agrees", "pass"], ["chokepoint", "pass"], ["mass", "pass"], ["imports", "pass"], ["interfaces", "pass"], ["entrances", "pass"], ["one answer each", "pass"], ["mirrors slots", "pass"]], JSON.stringify(bundled.duties));
 
   // A plugin that takes typescript's place and answers every references query with nothing.
   const root = project({

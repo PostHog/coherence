@@ -1112,9 +1112,12 @@ function pluginRefusalBlock(root: string): string {
   // A plugin written for an older interface still loads; what changed since is said once, so its author knows what to update.
   const stale = plugins.filter((p) => p.manifest.pluginApi < PLUGIN_API);
   if (stale.length > 0) lines.push(`Plugins written for an older pluginApi (this Coherence runs ${PLUGIN_API}): ${stale.map((p) => `${p.name} (${p.manifest.pluginApi}; since: ${changesSince(p.manifest.pluginApi).join("; ")})`).join("; ")}.`);
-  // A plugin's syntax slots run where the readings do, this session's hooks included (d-c18552a9): said once, for the plugins the project brings.
-  const hooked = plugins.filter((p) => p.source !== "bundled" && Object.keys(p.manifest.syntax ?? {}).length > 0);
-  if (hooked.length > 0) lines.push(`Plugin code in this session's hooks: ${hooked.map((p) => `${p.name} (${p.source}: ${Object.keys(p.manifest.syntax ?? {}).join(", ")})`).join("; ")} runs as a reading reads its language, with the project's privileges.`);
+  // A plugin's syntax slots (or custom Mirrors provider) run where the readings do, this session's hooks included (d-c18552a9): said once, for the plugins the project brings.
+  const hooked = plugins.filter((p) => p.source !== "bundled" && (Object.keys(p.manifest.syntax ?? {}).length > 0 || p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors"));
+  if (hooked.length > 0) {
+    const slotsFor = (p: (typeof hooked)[number]): string => [...Object.keys(p.manifest.syntax ?? {}), ...(p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors" ? ["mirrors"] : [])].join(", ");
+    lines.push(`Plugin code in this session's hooks: ${hooked.map((p) => `${p.name} (${p.source}: ${slotsFor(p)})`).join("; ")} runs as a reading reads its language, with the project's privileges.`);
+  }
   return lines.length === 0 ? "" : `${lines.join("\n")}\n\n`;
 }
 

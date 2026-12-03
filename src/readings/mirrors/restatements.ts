@@ -37,7 +37,8 @@ import { basename, posix } from "node:path";
 import { MANIFEST } from "../../plugins/plugin.ts";
 import { regexWords, setKey, wordsIn } from "./predicates.ts";
 import { RARITY_MIN, type Rarity } from "./rarity.ts";
-import { BUILD_CONFIG, DERIVED, DOC_FORMS, type Exclusion, type Finding, type Restatement, type RestatementKind, type RestatementSite, type SetRef } from "./model.ts";
+import { DERIVED, DOC_FORMS, type Exclusion, type Finding, type Restatement, type RestatementKind, type RestatementSite, type SetRef } from "./model.ts";
+import { adviceSyntaxForFile, isBuildConfigFile } from "./import-scan.ts";
 
 
 /** One place a literal value is written. */
@@ -147,6 +148,8 @@ export interface RestatementInput {
   platform?: ReadonlySet<string>;
   /** Where history places the copies: 2 changed apart, 3 changed together, 4 never changed; none without history. */
   standingOf?: (needles: readonly string[], files: readonly string[]) => number;
+  /** The language a file is written in, so restatements spanning two languages never suggest a same-language import or compiler type tie. */
+  languageOf?: (file: string) => string | undefined;
 }
 
 /** A function that reads text into a named type: the type, and the fields its guard checks. */
@@ -410,6 +413,11 @@ type Reach = { ok: true; via?: string } | { ok: false; why: string };
 /** Whether `from` could import a value from `source`: as its neighbors do, or through the one module it already reaches that part of the project by. */
 function reach(input: RestatementInput, from: string, source: string): Reach {
   if (from === source) return { ok: true };
+  const fromLang = input.languageOf?.(from);
+  const sourceLang = input.languageOf?.(source);
+  if (fromLang !== undefined && sourceLang !== undefined && fromLang !== sourceLang) {
+    return { ok: false, why: `${from} (${fromLang}) cannot import from ${source} (${sourceLang})` };
+  }
   if (input.untyped.has(from)) return { ok: false, why: `${from} is not type-checked` };
   if (input.manifests.has(from)) return { ok: false, why: `${from} is a manifest, which imports nothing` };
   const imports = (input.imports.get(from) ?? []).filter((i) => !i.typeOnly);
@@ -447,6 +455,8 @@ interface ResolvedSource {
   text: string;
   /** The chosen module file when the recommendation is to import from a project module (never set for manifests or test-only holds). */
   homeFile?: string;
+  /** True only when every other site can directly import `homeFile` (never true across languages or test-only boundaries). */
+  canImport?: boolean;
 }
 
 function resolveSource(input: RestatementInput, files: readonly string[], preferred: readonly string[], members: readonly string[] = []): ResolvedSource {
@@ -470,7 +480,7 @@ function resolveSource(input: RestatementInput, files: readonly string[], prefer
     const ok = reaches.filter(([, r]) => r.ok).length;
     if (ok === reaches.length) {
       const via = reaches.flatMap(([f, r]) => (r.ok && r.via !== undefined ? [`${f} through ${r.via}`] : []));
-      return { text: `one module, ${source}, imported by the rest${via.length === 0 ? "" : ` (${via.join("; ")})`}`, homeFile: source };
+      return { text: `one module, ${source}, imported by the rest${via.length === 0 ? "" : ` (${via.join("; ")})`}`, homeFile: source, canImport: true };
     }
     if (best === undefined || ok > best.ok || (ok === best.ok && reachBy(source) > reachBy(best.source))) best = { source, reaches, ok };
   }
@@ -616,16 +626,17 @@ export function restatementsOf(input: RestatementInput): Restatements {
     });
     const refused = declaration !== undefined ? ["a copy written the same cannot differ on purpose: import it, or hold it by a test"] : [];
     const resolved = resolveSource(input, live, c.preferred, c.members ?? []);
-    const source = `${c.source ?? ""}${resolved.text}${exportStep(c, resolved.homeFile)}`;
+    const source = `${c.source ?? ""}${resolved.text}${exportStep(c, resolved)}`;
     out.push(shape(c, live, [source, ...note, ...refused].join("; ")));
   };
 
-  /** The step that makes a private home importable: only appended when resolveSource chose that home module. */
-  const exportStep = (c: Candidate, homeFile: string | undefined): string => {
-    if (homeFile === undefined) return "";
-    const home = c.sites.find((s) => s.file === homeFile);
+  /** The step that makes a private home importable: only appended when resolveSource chose a directly importable home module. */
+  const exportStep = (c: Candidate, resolved: ResolvedSource): string => {
+    if (resolved.canImport !== true || resolved.homeFile === undefined) return "";
+    const home = c.sites.find((s) => s.file === resolved.homeFile);
     if (home === undefined || home.exported !== false || home.name === undefined) return "";
-    return `; ${home.name} is not exported: export it in ${home.file} first, then import { ${home.name} } from it`;
+    const formatted = adviceSyntaxForFile(home.file)?.syntax.formatPrivateSource?.({ name: home.name, file: home.file });
+    return formatted ?? `; ${home.name} is private: expose it in ${home.file} first, then import it`;
   };
 
   const shape = (c: Candidate, files: readonly string[], source: string): Restatement => {
@@ -642,7 +653,7 @@ export function restatementsOf(input: RestatementInput): Restatements {
       score: Math.round(c.bits * sites.length),
       standing,
       ...(crossPackage ? { crossPackage } : {}),
-      ...(sites.every((s) => BUILD_CONFIG.test(s.file)) ? { buildConfig: true } : {}),
+      ...(sites.every((s) => isBuildConfigFile(s.file)) ? { buildConfig: true } : {}),
       ...(c.idiom === true ? { idiom: true } : {}),
     };
   };
@@ -693,6 +704,15 @@ export function restatementsOf(input: RestatementInput): Restatements {
     const found = typed ? ({ by: "type" } as const) : setHold(w, a, b);
     const hold = kind === "subset" && found?.by === "import" ? undefined : found;
     const wholeName = listName(whole);
+    const wholeLang = input.languageOf?.(whole.file);
+    const partLang = input.languageOf?.(part.file);
+    const crossLang = wholeLang !== undefined && partLang !== undefined && wholeLang !== partLang;
+    const subsetSource =
+      kind === "subset" && wholeName !== undefined
+        ? crossLang
+          ? `keep one source (${whole.file}:${whole.line}) and hold ${listName(part) ?? "the part"} to ${wholeName}'s members by a test or generated file${odd === undefined ? "" : `; it holds ${odd.member}, which ${wholeName} lacks`}: `
+          : `type ${listName(part) ?? "the part"} against ${wholeName}'s members (${whole.file}:${whole.line}), so the compiler holds it to them${odd === undefined ? "" : `; it holds ${odd.member}, which ${wholeName} lacks`}: `
+        : undefined;
     weigh({
       kind,
       value,
@@ -704,7 +724,7 @@ export function restatementsOf(input: RestatementInput): Restatements {
       needles: f.shared,
       ...(hold === undefined ? {} : { hold }),
       ...(owned === undefined ? {} : { by: { key: "owned" as const, entry: owned } }),
-      ...(kind === "subset" && wholeName !== undefined ? { source: `type ${listName(part) ?? "the part"} against ${wholeName}'s members (${whole.file}:${whole.line}), so the compiler holds it to them${odd === undefined ? "" : `; it holds ${odd.member}, which ${wholeName} lacks`}: ` } : {}),
+      ...(subsetSource === undefined ? {} : { source: subsetSource }),
     });
   }
 

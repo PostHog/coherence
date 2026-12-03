@@ -4,6 +4,7 @@
     "typescript",
     "python",
     "rust",
-    "declared"
+    "declared",
+    "mirrors"
   ]
 }

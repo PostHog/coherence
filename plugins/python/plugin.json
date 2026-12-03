@@ -1,7 +1,7 @@
 {
   "name": "python",
-  "version": "1.16.1",
-  "pluginApi": 4,
+  "version": "1.17.0",
+  "pluginApi": 5,
   "title": "Python",
   "description": "through Pyright, with tach's module boundaries where a project draws them",
   "provides": {
@@ -130,6 +130,7 @@
   "syntax": {
     "entrances": "python-entrances.ts#PYTHON_ENTRANCES",
     "interfaces": "python-scope.ts#PYTHON_INTERFACES",
-    "boundaries": "tach-boundaries.ts#TACH_BOUNDARIES"
+    "boundaries": "tach-boundaries.ts#TACH_BOUNDARIES",
+    "mirrorsAdvice": "python-mirrors-advice.ts#PYTHON_MIRRORS_ADVICE"
   }
 }

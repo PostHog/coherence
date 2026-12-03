@@ -129,8 +129,8 @@ export interface MigrationArrow {
   from: string;
   /** Canonical target import as "<module>::<symbol>" (e.g. "src/lifecycle/work-meter::spawnSync"). */
   to: string;
-  /** Language of the migrated files. */
-  language: "ts" | "py";
+  /** Language tag of the migrated files (e.g. "ts", "py", "rs", "go"). */
+  language: string;
   /** True when both sides carry the same symbol name (or same module basename for default exports). */
   sameSymbol: boolean;
   /** Distinct files that replaced `from` with `to`. */
@@ -258,6 +258,3 @@ export interface Restatement {
   /** The other forms of the same family (a list, its rule, its subset), listed under the strongest and counted once. */
   forms?: Pick<Restatement, "kind" | "value" | "sites">[];
 }
-
-/** A build tool's own config: its strings are the tool's settings, ranked last by the reading and never advised at a write. */
-export const BUILD_CONFIG = /(?:^|\/)(?:rollup|rolldown|jest|webpack|vite|vitest|tsup|babel|esbuild|eslint|prettier|postcss|tailwind|next|nuxt|svelte|astro|playwright|karma|metro|rspack|turbo|electron\.vite)\.config\.[^/.]+$|(?:^|\/)vite\.[\w-]+\.[cm]?[jt]s$/;
