@@ -253,7 +253,7 @@ test("plugin check enforces hook-fast imports on syntax.mirrorsAdvice and mirror
     "plugins/bad-effect/index.ts": "export default {};\n",
     "plugins/bad-effect/mirrors.ts": [
       "export const BAD_MIRRORS = {",
-      '  extract: ({ file }) => ({ sets: [], values: [], imports: [], effects: [{ file, line: 1, name: "wrongField", exported: true, primitives: ["a", "b"] }] }),',
+      '  extract: ({ file }) => ({ sets: [], values: [], imports: [], effects: [{ file, line: 1, name: "wrongField", exported: true, primitives: ["a", "b"] }], parsers: [{ file, line: 1 }], shapes: { Foo: [{ fields: ["a"] }] } }),',
       "};",
       "",
     ].join("\n"),
@@ -271,11 +271,13 @@ test("plugin check enforces hook-fast imports on syntax.mirrorsAdvice and mirror
   assert.ok(provDuty !== undefined && provDuty.verdict === "fail", JSON.stringify(heavyProv.duties));
   assert.match(provDuty.reason, /statically imports heavy parser "typescript"/);
 
-  // Malformed FileMirrorFacts (e.g. `name` instead of `fn` in `effects`) fails both `plugin check` and `readMirrors` with an actionable hint.
+  // Malformed FileMirrorFacts (e.g. `name` instead of `fn` in `effects`, or malformed `parsers`/`shapes`) fails both `plugin check` and `readMirrors` with actionable hints.
   const badEffCheck = await checkPlugin(root, "./plugins/bad-effect");
   const badEffDuty = badEffCheck.duties.find((d) => d.name === "mirrors slots");
   assert.ok(badEffDuty !== undefined && badEffDuty.verdict === "fail", JSON.stringify(badEffCheck.duties));
   assert.match(badEffDuty.reason, /non-empty string `fn` \(found `name`; use `fn`\)/);
+  assert.match(badEffDuty.reason, /\.parsers\[0\] must have/);
+  assert.match(badEffDuty.reason, /\.shapes\["Foo"\]\[0\] must have/);
   await assert.rejects(() => readMirrors(root, { history: false }), /non-empty string `fn` \(found `name`; use `fn`\)/);
 });
 

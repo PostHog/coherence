@@ -369,6 +369,65 @@ export function fileMirrorFactsProblems(file: string, facts: unknown): string[] 
       }
     }
   }
+  const strArray = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === "string");
+  if (facts["chains"] !== undefined) {
+    if (!Array.isArray(facts["chains"])) {
+      problems.push(`mirrors.extract(${file}).chains must be an array`);
+    } else {
+      for (let i = 0; i < facts["chains"].length; i++) {
+        const ch = facts["chains"][i];
+        if (!isObj(ch) || typeof ch["file"] !== "string" || typeof ch["line"] !== "number" || !strArray(ch["members"]) || typeof ch["text"] !== "string") {
+          problems.push(`mirrors.extract(${file}).chains[${i}] must have { file: string, line: number, members: string[], text: string }`);
+          break;
+        }
+      }
+    }
+  }
+  if (facts["parsers"] !== undefined) {
+    if (!Array.isArray(facts["parsers"])) {
+      problems.push(`mirrors.extract(${file}).parsers must be an array`);
+    } else {
+      for (let i = 0; i < facts["parsers"].length; i++) {
+        const p = facts["parsers"][i];
+        if (!isObj(p) || typeof p["file"] !== "string" || typeof p["line"] !== "number" || typeof p["name"] !== "string" || typeof p["exported"] !== "boolean" || typeof p["type"] !== "string" || !strArray(p["fields"])) {
+          problems.push(`mirrors.extract(${file}).parsers[${i}] must have { file: string, line: number, name: string, exported: boolean, type: string, fields: string[] }`);
+          break;
+        }
+      }
+    }
+  }
+  if (facts["declarations"] !== undefined) {
+    if (!Array.isArray(facts["declarations"])) {
+      problems.push(`mirrors.extract(${file}).declarations must be an array`);
+    } else {
+      for (let i = 0; i < facts["declarations"].length; i++) {
+        const d = facts["declarations"][i];
+        if (!isObj(d) || typeof d["line"] !== "number" || typeof d["home"] !== "string" || typeof d["why"] !== "string") {
+          problems.push(`mirrors.extract(${file}).declarations[${i}] must have { line: number, home: string, why: string }`);
+          break;
+        }
+      }
+    }
+  }
+  if (facts["shapes"] !== undefined) {
+    if (!isObj(facts["shapes"])) {
+      problems.push(`mirrors.extract(${file}).shapes must be a record of shape arrays`);
+    } else {
+      outer: for (const [shapeName, list] of Object.entries(facts["shapes"])) {
+        if (!Array.isArray(list)) {
+          problems.push(`mirrors.extract(${file}).shapes[${JSON.stringify(shapeName)}] must be an array`);
+          break;
+        }
+        for (let i = 0; i < list.length; i++) {
+          const sh = list[i];
+          if (!isObj(sh) || !strArray(sh["fields"]) || !strArray(sh["optional"]) || typeof sh["indexed"] !== "boolean" || !strArray(sh["bases"])) {
+            problems.push(`mirrors.extract(${file}).shapes[${JSON.stringify(shapeName)}][${i}] must have { fields: string[], optional: string[], indexed: boolean, bases: string[] }`);
+            break outer;
+          }
+        }
+      }
+    }
+  }
   return problems;
 }
 
