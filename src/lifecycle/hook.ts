@@ -602,41 +602,45 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
   return { text: out.join("\n") + "\n", owed };
 }
 
-/**
- * The project-relative paths a tool event wrote under the root; none when it
- * wrote no file there. `host` is the folder the host runs in, which a tool's
- * relative path is written from: the root, unless the project is nested below
- * the folder holding the host's settings.
- */
-/** Write-time boundary steering before a write lands: checks incoming imports against cached component cycles, layers, and exposed surfaces. */
+/** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree. */
 async function boundaryBeforeWrite(root: string, input: HookInput, host: string): Promise<string> {
   const raw = writtenTexts(input);
   if (raw.length === 0) return "";
-  const writes = raw.flatMap(({ name, text }) => {
-    const absolute = resolve(host, name);
-    if (!within(root, absolute)) return [];
-    const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
-    return [{ file, text }];
-  });
-  if (writes.length === 0) return "";
   try {
-    const { checkBoundaryWrites, formatWriteBoundaryFindings } = await import("../economy/boundaries.ts");
-    const findings = checkBoundaryWrites(root, writes);
+    const { checkBoundaryWrites, formatWriteBoundaryFindings, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    const cache = loadBoundaryCache(root);
+    if (cache === undefined || cache.components.length < 2) return "";
+    const writes = raw.flatMap(({ name, text }) => {
+      const absolute = resolve(host, name);
+      if (!within(root, absolute)) return [];
+      const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+      let existing: string | undefined;
+      try {
+        existing = readFileSync(absolute, "utf8");
+      } catch {
+        existing = undefined;
+      }
+      return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
+    });
+    if (writes.length === 0) return "";
+    const findings = checkBoundaryWrites(root, writes, cache);
     return formatWriteBoundaryFindings(findings);
   } catch {
     return "";
   }
 }
 
-/** Post-write boundary check over the full written files on disk (catches multi-line imports and shell edits). */
+/** Post-write boundary check over the full written files on disk (catches multi-line imports and shell edits); spec/config edits only invalidate the cache. */
 async function boundaryAfterWrite(root: string, written: readonly string[]): Promise<string> {
   if (written.length === 0) return "";
   try {
-    const { checkBoundaryWrites, formatWriteBoundaryFindings, loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
+    const { checkBoundaryWrites, formatWriteBoundaryFindings, invalidateBoundaryCache, loadBoundaryCache } = await import("../economy/boundaries.ts");
     if (written.some((f) => f.endsWith(".spec.md") || f === CONFIG_FILE)) {
-      if (loadBoundaryCache(root) !== undefined) refreshBoundaryCache(root);
+      invalidateBoundaryCache(root);
       return "";
     }
+    const cache = loadBoundaryCache(root);
+    if (cache === undefined || cache.components.length < 2) return "";
     const writes = written.flatMap((file) => {
       try {
         return [{ file, text: readFileSync(resolve(root, file), "utf8") }];
@@ -645,37 +649,61 @@ async function boundaryAfterWrite(root: string, written: readonly string[]): Pro
       }
     });
     if (writes.length === 0) return "";
-    return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes));
+    return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
   } catch {
     return "";
   }
 }
 
-/** Boundary check at Stop / SubagentStop over changed files; unbaselined findings not excused by an unable wall count toward SubagentStop refusal. */
+/** Boundary check at Stop / SubagentStop over changed files; recomputes exact boundaries and refreshes the cache. */
 async function boundaryStopText(root: string, changed: readonly string[], walls: readonly Unable[], model?: SpecModel): Promise<{ text: string; owed: number }> {
   if (changed.length === 0) return { text: "", owed: 0 };
+  if (model !== undefined && model.components.length < 2) return { text: "", owed: 0 };
   try {
-    const { checkBoundaryWrites, refreshBoundaryCache } = await import("../economy/boundaries.ts");
-    const cache = refreshBoundaryCache(root, model);
-    if (cache === undefined || cache.components.length < 2) return { text: "", owed: 0 };
-    const writes = changed.flatMap((file) => {
-      try {
-        return [{ file, text: readFileSync(resolve(root, file), "utf8") }];
-      } catch {
-        return [];
+    const { analyzeBoundaries } = await import("../economy/boundaries.ts");
+    const { importsOf } = await import("../economy/source.ts");
+    const { languageOfFile } = await import("../enforcement/config.ts");
+    const report = analyzeBoundaries(root, { model, writeCache: true });
+    if (report.components.length < 2) return { text: "", owed: 0 };
+    const changedSet = new Set(changed);
+    const active = report.findings.filter((f) => !f.baselined && changedSet.has(f.fromFile));
+    if (active.length === 0) return { text: "", owed: 0 };
+
+    // When a project has no recorded boundary baseline yet, pre-existing imports already committed at HEAD stay advisory
+    // so upgrading never refuses an unrelated edit in a legacy file; newly added violating imports still refuse.
+    const headImportsByFile = new Map<string, Set<string> | undefined>();
+    const importedAtHead = async (file: string): Promise<Set<string> | undefined> => {
+      if (headImportsByFile.has(file)) return headImportsByFile.get(file);
+      const lang = languageOfFile(file, report.languages.read);
+      if (lang === undefined) {
+        headImportsByFile.set(file, undefined);
+        return undefined;
       }
-    });
-    if (writes.length === 0) return { text: "", owed: 0 };
-    const findings = checkBoundaryWrites(root, writes, cache);
-    if (findings.length === 0) return { text: "", owed: 0 };
+      try {
+        const res = await run("git", ["show", `HEAD:${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
+        const targets = new Set(importsOf(root, file, res.stdout, lang).map((i) => i.module));
+        headImportsByFile.set(file, targets);
+        return targets;
+      } catch {
+        headImportsByFile.set(file, undefined);
+        return undefined;
+      }
+    };
+
     const lines: string[] = [];
     let owed = 0;
-    for (const f of findings) {
+    for (const f of active) {
       const wall = excusedBy(walls, [f.fromFile, f.toFile, f.key]);
+      const preExisting = report.baseline === undefined && (await importedAtHead(f.fromFile))?.has(f.toFile) === true;
       lines.push(`  [${f.kind}] ${f.fromFile} -> ${f.toFile}: ${f.detail}`);
       lines.push(`    ${f.guidance}`);
-      if (wall === undefined) owed += 1;
-      else lines.push(`    ${ADVISORY(wall)}`);
+      if (wall !== undefined) {
+        lines.push(`    ${ADVISORY(wall)}`);
+      } else if (preExisting) {
+        lines.push("    (advisory: pre-existing at HEAD; run `boundaries baseline` to freeze legacy coupling)");
+      } else {
+        owed += 1;
+      }
     }
     return { text: lines.join("\n"), owed };
   } catch {
@@ -757,6 +785,12 @@ async function adviceAfterShell(root: string, session: string | undefined): Prom
   return said;
 }
 
+/**
+ * The project-relative paths a tool event wrote under the root; none when it
+ * wrote no file there. `host` is the folder the host runs in, which a tool's
+ * relative path is written from: the root, unless the project is nested below
+ * the folder holding the host's settings.
+ */
 export function writtenFiles(root: string, input: HookInput, host: string = root): string[] {
   return writtenPaths(input, host).flatMap((absolute) => {
     if (!within(root, absolute)) return [];

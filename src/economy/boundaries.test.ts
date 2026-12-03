@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +8,8 @@ import { startParsers } from "../plugins/syntax-trees.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { parseSpec } from "../spec/grammar.ts";
 import { adviceForProvider, ADVICE_VERSION, type AdviceIndex } from "../readings/mirrors/advice.ts";
+import { readMirrors } from "../readings/mirrors/mirrors.ts";
+import { decide, retract } from "../journal/verbs.ts";
 import { runHook } from "../lifecycle/hook.ts";
 import { computeMass, formatMass } from "./mass.ts";
 import {
@@ -470,6 +472,255 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       assert.equal(findings.length, 2);
       assert.ok(findings.every((f) => f.kind === "cycle"));
       assert.ok(formatBoundaries(analyzeBoundaries(dir)).includes("boundaries:"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Stop check recomputes live imports so fixing a cycle passes and cross-turn cycles are caught", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/alpha/Alpha.spec.md": "# Alpha\n\nAlpha.\n\n## invariants\n",
+        "src/alpha/a1.ts": "export const A = 1;\n",
+        "src/beta/Beta.spec.md": "# Beta\n\nBeta.\n\n## invariants\n",
+        "src/beta/b1.ts": 'import { A } from "../alpha/a1.ts";\nexport const B = () => A;\n',
+      },
+      true,
+    );
+    try {
+      // Seed cache while beta -> alpha exists.
+      assert.equal(analyzeBoundaries(dir).unbaselined, 0);
+
+      // Flip the direction: remove beta -> alpha and add alpha -> beta. No cycle exists on disk!
+      writeFileSync(join(dir, "src/beta/b1.ts"), "export const B = () => 2;\n");
+      writeFileSync(join(dir, "src/alpha/a1.ts"), 'import { B } from "../beta/b1.ts";\nexport const A = B();\n');
+      const flipped = await runHook("SubagentStop", { cwd: dir, session_id: "s-flip", agent_type: "subagent" }, dir);
+      assert.equal(flipped.exit, 0, `expected clean flip to pass, got stderr: ${flipped.stderr}`);
+
+      // Now commit alpha -> beta (with beta clean), leave a stale cache that predates alpha -> beta,
+      // then add beta -> alpha in the next session: SubagentStop must still catch the cycle.
+      writeFileSync(join(dir, "src/alpha/a1.ts"), "export const A = 1;\n");
+      writeFileSync(join(dir, "src/beta/b1.ts"), "export const B = () => 2;\n");
+      assert.equal(analyzeBoundaries(dir).unbaselined, 0); // cache now thinks neither imports the other
+      writeFileSync(join(dir, "src/alpha/a1.ts"), 'import { B } from "../beta/b1.ts";\nexport const A = B();\n');
+      execFileSync("git", ["add", "src/alpha/a1.ts", "src/beta/b1.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-q", "-m", "alpha imports beta"], { cwd: dir });
+      // Next session completes the cycle in beta/b1.ts while cache is still stale.
+      writeFileSync(join(dir, "src/beta/b1.ts"), 'import { A } from "../alpha/a1.ts";\nexport const B = () => A;\n');
+      const caught = await runHook("SubagentStop", { cwd: dir, session_id: "s-catch", agent_type: "subagent" }, dir);
+      assert.equal(caught.exit, 2, `expected stale-cache cycle to be refused, got stdout=${caught.stdout}`);
+      assert.ok(caught.stderr.includes("[cycle]"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("legal downward imports inside a baselined upward cycle are allowed, while new upward imports refuse", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "Root.spec.md": "# Root\n\nRoot.\n\n## layers\n- core: base\n- app -> core: top\n\n## invariants\n",
+        "src/core/Core.spec.md": "# Core\n\nCore.\nlayer: core\n\n## invariants\n",
+        "src/core/legacy.ts": 'import { APP } from "../app/base.ts";\nexport const LEGACY = APP;\n',
+        "src/core/util.ts": "export const U = 1;\n",
+        "src/app/App.spec.md": "# App\n\nApp.\nlayer: app\n\n## invariants\n",
+        "src/app/base.ts": 'import { U } from "../core/util.ts";\nexport const APP = U;\n',
+      },
+      true,
+    );
+    try {
+      // Baseline the pre-existing upward import (core/legacy -> app/base).
+      const raw = analyzeBoundaries(dir, { raw: true });
+      // Strictly downward app/base -> core/util must NOT be blamed as a cycle finding!
+      assert.ok(!raw.findings.some((f) => f.fromFile === "src/app/base.ts"), `downward edge wrongly blamed: ${JSON.stringify(raw.findings)}`);
+      recordBoundaryBaseline(dir, raw, { session: "s-1", agent: "tester" });
+      assert.equal(analyzeBoundaries(dir).unbaselined, 0);
+
+      // Adding a new legal downward file app/new.ts -> core/util.ts must pass cleanly!
+      writeFileSync(join(dir, "src/app/new.ts"), 'import { U } from "../core/util.ts";\nexport const NEW = U;\n');
+      assert.equal(analyzeBoundaries(dir).unbaselined, 0);
+      const ok = await runHook("SubagentStop", { cwd: dir, session_id: "s-down", agent_type: "subagent" }, dir);
+      assert.equal(ok.exit, 0, `legal downward import should pass, got: ${ok.stderr}`);
+
+      // Adding a new illegal upward file core/bad.ts -> app/base.ts must still refuse!
+      writeFileSync(join(dir, "src/core/bad.ts"), 'import { APP } from "../app/base.ts";\nexport const BAD = APP;\n');
+      const refused = await runHook("SubagentStop", { cwd: dir, session_id: "s-up", agent_type: "subagent" }, dir);
+      assert.equal(refused.exit, 2);
+      assert.ok(refused.stderr.includes("[layer]"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("without a baseline, touching a file with a pre-existing HEAD cycle stays advisory while a new cyclic import refuses", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a1.ts": 'import { B1 } from "../b/b1.ts";\nexport const A1 = B1;\n',
+        "src/a/a2.ts": "export const A2 = 2;\n",
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b1.ts": "export const B1 = 1;\n",
+        "src/b/b2.ts": 'import { A2 } from "../a/a2.ts";\nexport const B2 = A2;\n',
+      },
+      true,
+    );
+    try {
+      // Seed cache so PreToolUse can run.
+      analyzeBoundaries(dir);
+
+      // PreToolUse with WriteInput.existing skips pre-existing imports when editing a comment.
+      const preComment = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-upgrade",
+          tool_name: "Write",
+          tool_input: {
+            file_path: join(dir, "src/a/a1.ts"),
+            content: '// harmless comment\nimport { B1 } from "../b/b1.ts";\nexport const A1 = B1;\n',
+          },
+        },
+        dir,
+      );
+      assert.equal(preComment.exit, 0);
+      assert.ok(!preComment.stdout.includes("Boundary (cycle):"), `should not warn on untouched pre-existing import: ${preComment.stdout}`);
+
+      // Editing a comment in a1.ts stays advisory at SubagentStop (exit 0, mentions boundaries baseline).
+      writeFileSync(join(dir, "src/a/a1.ts"), '// harmless comment\nimport { B1 } from "../b/b1.ts";\nexport const A1 = B1;\n');
+      const advisory = await runHook("SubagentStop", { cwd: dir, session_id: "s-upgrade", agent_type: "subagent" }, dir);
+      assert.equal(advisory.exit, 0, `unrelated comment edit must not refuse without a baseline: ${advisory.stderr}`);
+
+      // Adding a NEW cyclic import in a1.ts still refuses (exit 2).
+      writeFileSync(join(dir, "src/a/a1.ts"), 'import { B1 } from "../b/b1.ts";\nimport { B2 } from "../b/b2.ts";\nexport const A1 = B1 + B2;\n');
+      const refused = await runHook("SubagentStop", { cwd: dir, session_id: "s-upgrade", agent_type: "subagent" }, dir);
+      assert.equal(refused.exit, 2);
+      assert.ok(refused.stderr.includes("src/b/b2.ts"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PostToolUse on a spec invalidates the boundary cache without rebuilding synchronously, and PreToolUse never builds one", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": "export const A = 1;\n",
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": "export const B = 2;\n",
+      },
+      true,
+    );
+    const cacheFile = join(dir, ".coherence", "cache", "boundaries.json");
+    try {
+      // Fresh checkout: PreToolUse must NOT build the cache on the hot path.
+      assert.equal(existsSync(cacheFile), false);
+      const preCold = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-cold",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/a/a.ts"), content: "export const A = 2;\n" },
+        },
+        dir,
+      );
+      assert.equal(preCold.exit, 0);
+      assert.equal(existsSync(cacheFile), false);
+
+      // Seed cache, then edit a spec -> PostToolUse invalidates (removes) cache rather than scanning synchronously.
+      analyzeBoundaries(dir);
+      assert.equal(existsSync(cacheFile), true);
+      const postSpec = await runHook(
+        "PostToolUse",
+        {
+          cwd: dir,
+          session_id: "s-cold",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/a/A.spec.md"), content: "# A\n\nA updated.\n\n## invariants\n" },
+        },
+        dir,
+      );
+      assert.equal(postSpec.exit, 0);
+      assert.equal(existsSync(cacheFile), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("retracted baseline clears it, malformed baseline throws in readBoundaryBaseline, and computeMass stays resilient", () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const A = B;\n',
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
+      },
+      true,
+    );
+    try {
+      const raw = analyzeBoundaries(dir, { raw: true });
+      recordBoundaryBaseline(dir, raw, { session: "s-1", agent: "tester" });
+      const active = readBoundaryBaseline(dir);
+      assert.ok(active !== undefined && active.keys.size === 2);
+
+      // Retracting the baseline clears it.
+      retract([active.id, "--because", "reset baseline", "--session", "s-1", "--agent", "tester"], { cwd: dir, now: () => new Date() });
+      assert.equal(readBoundaryBaseline(dir), undefined);
+
+      // Recording a malformed boundaries baseline decision makes readBoundaryBaseline throw, while computeMass succeeds.
+      decide(
+        [
+          "boundaries baseline {not-valid-json}",
+          "--over",
+          "none",
+          "--because",
+          "simulate corrupt record",
+          "--session",
+          "s-1",
+          "--agent",
+          "tester",
+        ],
+        { cwd: dir, now: () => new Date() },
+      );
+      assert.throws(() => readBoundaryBaseline(dir), /unreadable/);
+      const mass = computeMass(dir);
+      assert.ok(mass.total.files >= 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("readMirrors populates advice.boundaries from specs and steers downward end-to-end", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "Root.spec.md": "# Root\n\nRoot.\n\n## layers\n- core: bottom\n- app -> core: top\n\n## invariants\n",
+        "src/core/Core.spec.md": "# Core\n\nCore.\nlayer: core\n\n## invariants\n",
+        "src/core/util.ts": "export const U = 1;\n",
+        "src/app/App.spec.md": "# App\n\nApp.\nlayer: app\nexposes: api.ts\n\n## invariants\n",
+        "src/app/api.ts": 'import { U } from "../core/util.ts";\nexport const API = U;\n',
+        "src/app/internal.ts": 'export const RETRY_HEADER = "x-coherence-retry-token";\n',
+      },
+      true,
+    );
+    try {
+      const reading = await readMirrors(dir, { history: false });
+      assert.ok(reading.advice !== undefined, "expected readMirrors to build advice index");
+      assert.ok(reading.advice.boundaries !== undefined, "expected readMirrors to populate advice.boundaries");
+      assert.deepEqual(reading.advice.boundaries.layers, { core: [], app: ["core"] });
+      assert.deepEqual(reading.advice.boundaries.componentImports, { "src/app": ["src/core"] });
+      const advised = adviceForProvider({
+        root: dir,
+        index: reading.advice,
+        file: "src/core/http.ts",
+        text: 'const H = "x-coherence-retry-token";\n',
+      });
+      assert.equal(advised.length, 1);
+      assert.ok(advised[0]!.text.includes("promote `RETRY_HEADER`"), `expected promote guidance, got: ${advised[0]!.text}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

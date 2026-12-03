@@ -1047,13 +1047,16 @@ function adviceBoundariesOf(paths: readonly string[], direct: ReadonlyMap<string
   if (specFiles.length < 2) return undefined;
   const texts = reader(specFiles);
   let layers: Record<string, string[]> | undefined;
+  let layersDepth = Number.POSITIVE_INFINITY;
   const components: AdviceBoundaries["components"] = [];
-  for (const file of specFiles) {
+  for (const file of [...specFiles].sort()) {
     const text = texts.get(file);
     if (text === undefined) continue;
     const parsed = parseSpec(text, file);
     const folder = posix.dirname(file);
-    if (parsed.layers !== undefined && parsed.layers.length > 0) {
+    const depth = folder === "." ? 0 : folder.split("/").length;
+    if (parsed.layers !== undefined && parsed.layers.length > 0 && depth < layersDepth) {
+      layersDepth = depth;
       layers = Object.fromEntries(parsed.layers.map((l) => [l.name, [...l.allows]]));
     }
     components.push({

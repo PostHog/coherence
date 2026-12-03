@@ -658,17 +658,21 @@ function boundaryReuse(loaded: Loaded, from: string, home: Home): string | undef
   if (fromComp === undefined || homeComp === undefined || fromComp.folder === homeComp.folder) return undefined;
 
   // 1. Declared layer direction: never advise importing upward or outside allowed layers.
+  let allowedDownward = false;
   if (fromComp.layer !== undefined && homeComp.layer !== undefined && fromComp.layer !== homeComp.layer) {
     const allowed = b.layers?.[fromComp.layer];
-    if (allowed !== undefined && !allowed.includes(homeComp.layer)) {
-      const target = allowed.length === 0 ? "a shared lower module with no upward imports" : `a shared lower layer (${allowed.join(", ")})`;
-      return `${home.file} lives in ${homeComp.folder} (layer ${homeComp.layer}), which ${fromComp.folder} (layer ${fromComp.layer}) may not import: promote \`${home.name}\` to ${target} and import it in both.`;
+    if (allowed !== undefined) {
+      if (!allowed.includes(homeComp.layer)) {
+        const target = allowed.length === 0 ? "a shared lower module with no upward imports" : `a shared lower layer (${allowed.join(", ")})`;
+        return `${home.file} lives in ${homeComp.folder} (layer ${homeComp.layer}), which ${fromComp.folder} (layer ${fromComp.layer}) may not import: promote \`${home.name}\` to ${target} and import it in both.`;
+      }
+      allowedDownward = true;
     }
   }
 
-  // 2. Component-level cycle: does homeComp already reach fromComp?
+  // 2. Component-level cycle: does homeComp already reach fromComp? (Skip when importing strictly downward along declared layers.)
   const compAdj = b.componentImports;
-  if (compAdj !== undefined) {
+  if (!allowedDownward && compAdj !== undefined) {
     const visited = new Set<string>([homeComp.folder]);
     const queue = [homeComp.folder];
     let reaches = false;

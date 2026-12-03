@@ -98,16 +98,20 @@ layer: engines
   via: detects component-level cycles even with zero file-level cycle and zero layer config
   because: file-level cycle checks miss component cycles where A/one imports B/two and B/three imports A/four; catching component cycles by default stops architectural mud before any layer rules are declared
   crossing: project-source -> reading
+  refuted: skipped findComponentCycles in analyzeBoundaries when no ## layers are declared -> "detects component-level cycles even with zero file-level cycle and zero layer config" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
   kinds: none
 - boundary baseline only shrinks: A recorded boundary baseline freezes pre-existing findings in the journal, catches any new violating import immediately, and can only shrink on subsequent baseline records unless retracted.
   over: every sequence of boundary baseline decisions in the journal
   via: shrink-only journal baseline freezes existing findings, catches new ones, and shrinks on cleanup
   because: brownfield repositories adopt boundaries by freezing legacy coupling; a baseline that widened silently would let agents grow coupling without failing checks
   crossing: record -> reading
+  refuted: let readBoundaryBaseline and recordBoundaryBaseline replace rather than intersect prior baseline keys so a new finding widens the baseline -> "shrink-only journal baseline freezes existing findings, catches new ones, and shrinks on cleanup" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
   kinds: none
 - write-time boundary steering warns before landing and refuses at subagent stop: PreToolUse names component cycles, upward layer imports, and internal surface reach-ins before the write lands, and SubagentStop refuses when an unbaselined boundary violation remains in changed files.
   over: every PreToolUse write and SubagentStop check against declared layers, exposed surfaces, and component reliance
   via: PreToolUse warns before bad import lands, and SubagentStop refuses until fixed
   because: steering at the moment an import line is written costs seconds to fix, while refusing at SubagentStop ensures a subagent cannot leave unbaselined coupling behind
   crossing: project-source -> reading
+  refuted: suppressed boundaryBeforeWrite in PreToolUse so bad imports are not warned before landing -> "PreToolUse warns before bad import lands, and SubagentStop refuses until fixed" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
+  refuted: removed boundary.owed from SubagentStop refusal condition so unbaselined boundary violations do not refuse -> "PreToolUse warns before bad import lands, and SubagentStop refuses until fixed" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
   kinds: none

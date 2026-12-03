@@ -200,7 +200,7 @@ export function computeMass(rootGiven: string, options: MassOptions = {}): MassR
     .sort((a, b) => a.folder.localeCompare(b.folder));
 
   const unreached = add(sum(outsideFiles), components.reduce((acc, c) => add(acc, c.unreached), ZERO));
-  const boundaryCohesion = model.components.length >= 2 ? analyzeBoundaries(root, { model, writeCache: false }) : undefined;
+  const boundaryCohesion = model.components.length >= 2 ? analyzeBoundaries(root, { model, raw: true, writeCache: false }) : undefined;
   return {
     language: languages.read.join("+"),
     languages,

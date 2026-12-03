@@ -14,11 +14,11 @@
  * Existing repositories adopt without a big-bang rewrite via a shrink-only
  * journal baseline (`boundaries baseline`): existing findings are frozen by
  * file pair, any new cycle, upward import, or reach-in fails immediately, and
- * fixing debt shrinks the baseline automatically.
+ * fixing debt shrinks the baseline on the next `boundaries baseline` run.
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { configIgnore } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
@@ -200,6 +200,44 @@ export function shortestPath(adjacency: ReadonlyMap<string, ReadonlySet<string>>
     }
   }
   return undefined;
+}
+
+function isDisallowedLayerEdge(
+  fromLayer: string | undefined,
+  toLayer: string | undefined,
+  allowsByLayer: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (fromLayer === undefined || toLayer === undefined || fromLayer === toLayer) return false;
+  const allowed = allowsByLayer.get(fromLayer);
+  return allowed !== undefined && !allowed.has(toLayer);
+}
+
+function isAllowedDownwardLayerEdge(
+  fromLayer: string | undefined,
+  toLayer: string | undefined,
+  allowsByLayer: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (fromLayer === undefined || toLayer === undefined || fromLayer === toLayer) return false;
+  const allowed = allowsByLayer.get(fromLayer);
+  if (allowed === undefined || !allowed.has(toLayer)) return false;
+  return shortestPath(allowsByLayer, toLayer, fromLayer) === undefined;
+}
+
+function layerLegalAdjacency(
+  compAdj: ReadonlyMap<string, ReadonlySet<string>>,
+  layerByFolder: ReadonlyMap<string, string | undefined>,
+  allowsByLayer: ReadonlyMap<string, ReadonlySet<string>>,
+): Map<string, Set<string>> {
+  const legal = new Map<string, Set<string>>();
+  for (const [from, targets] of compAdj) {
+    const kept = new Set<string>();
+    const fromLayer = layerByFolder.get(from);
+    for (const to of targets) {
+      if (!isDisallowedLayerEdge(fromLayer, layerByFolder.get(to), allowsByLayer)) kept.add(to);
+    }
+    legal.set(from, kept);
+  }
+  return legal;
 }
 
 /* ------------------------------------------- Deterministic split clusters */
@@ -477,6 +515,10 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
   };
 
   // 1. Component cycles (Tarjan SCCs of size >= 2).
+  // When ## layers is declared (a strict DAG), strictly downward allowed edges never cause cycles
+  // on their own; blame only disallowed layer edges and same-layer/unlayered cycles in legalAdj.
+  const layerByFolder = new Map<string, string | undefined>(model.components.map((c) => [c.folder, c.layer]));
+  const legalAdj = layerLegalAdjacency(compAdj, layerByFolder, allowsByLayer);
   const sccs = findComponentCycles(compAdj);
   const inCycleComp = new Set<string>(sccs.flat());
   const cycles: ComponentCycle[] = sccs.map((scc) => {
@@ -487,9 +529,14 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
         if (!sccSet.has(b)) continue;
         const files = pairFiles.get(`${a}\0${b}`) ?? [];
         pairs.push({ fromComponent: a, toComponent: b, files });
+        const aLayer = byFolder.get(a)?.layer;
+        const bLayer = byFolder.get(b)?.layer;
+        if (isAllowedDownwardLayerEdge(aLayer, bLayer, allowsByLayer)) continue;
+        const disallowed = isDisallowedLayerEdge(aLayer, bLayer, allowsByLayer);
+        const back = shortestPath(disallowed ? compAdj : legalAdj, b, a);
+        if (back === undefined) continue;
+        const loop = `${a} -> ${back.join(" -> ")}`;
         for (const edge of files) {
-          const back = shortestPath(compAdj, b, a);
-          const loop = back === undefined ? `${a} <-> ${b}` : `${a} -> ${back.join(" -> ")}`;
           pushFinding({
             kind: "cycle",
             key: findingKey("cycle", edge.from, edge.to),
@@ -634,6 +681,16 @@ export function writeBoundaryCache(root: string, cache: BoundaryCache): void {
   }
 }
 
+export function invalidateBoundaryCache(rootGiven: string): void {
+  const root = resolve(rootGiven);
+  CACHED_IN_MEM.delete(root);
+  try {
+    rmSync(join(root, CACHE_FILE), { force: true });
+  } catch {
+    // Unwritable cache folder never blocks a hook.
+  }
+}
+
 /** Fast, mtime-memoized read of the cached boundary snapshot (< 0.5 ms); never loads specs or runs. */
 export function loadBoundaryCache(rootGiven: string): BoundaryCache | undefined {
   const root = resolve(rootGiven);
@@ -749,8 +806,9 @@ export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInp
   };
 
   // Fold this batch's component imports into a working adjacency copy so mutual cycles created across two newly written files in the same batch are also caught.
+  const layerByFolder = new Map<string, string | undefined>(cache.components.map((c) => [c.folder, c.layer]));
   const workingAdj = new Map<string, Set<string>>(Object.entries(cache.componentImports).map(([k, v]) => [k, new Set(v)]));
-  const parsedWrites: { file: string; fromComp: (typeof cache.components)[number]; targets: string[] }[] = [];
+  const parsedWrites: { file: string; fromComp: (typeof cache.components)[number]; checkTargets: string[] }[] = [];
   for (const w of writes) {
     if (isTest(w.file, cache.testFolders)) continue;
     const lang = languageOfFile(w.file, cache.languages);
@@ -759,7 +817,8 @@ export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInp
     if (fromComp === undefined) continue;
     const targets = [...new Set(importsOf(root, w.file, w.text, lang).map((i) => i.module))].sort();
     if (targets.length === 0) continue;
-    parsedWrites.push({ file: w.file, fromComp, targets });
+    const existingTargets = w.existing === undefined ? undefined : new Set(importsOf(root, w.file, w.existing, lang).map((i) => i.module));
+    const checkTargets = existingTargets === undefined ? targets : targets.filter((t) => !existingTargets.has(t));
     for (const toFile of targets) {
       const toComp = owningComponent(cache.components, toFile);
       if (toComp === undefined || toComp.folder === fromComp.folder) continue;
@@ -767,27 +826,33 @@ export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInp
       set.add(toComp.folder);
       workingAdj.set(fromComp.folder, set);
     }
+    if (checkTargets.length > 0) parsedWrites.push({ file: w.file, fromComp, checkTargets });
   }
 
-  for (const { file, fromComp, targets } of parsedWrites) {
-    for (const toFile of targets) {
+  const legalAdj = layerLegalAdjacency(workingAdj, layerByFolder, allowsByLayer);
+
+  for (const { file, fromComp, checkTargets } of parsedWrites) {
+    for (const toFile of checkTargets) {
       const toComp = owningComponent(cache.components, toFile);
       if (toComp === undefined || toComp.folder === fromComp.folder) continue;
 
-      // 1. Cycle check: does `toComp` reach `fromComp`?
-      const back = shortestPath(workingAdj, toComp.folder, fromComp.folder);
-      if (back !== undefined) {
-        const loop = `${fromComp.folder} -> ${back.join(" -> ")}`;
-        push({
-          kind: "cycle",
-          key: findingKey("cycle", file, toFile),
-          fromFile: file,
-          toFile,
-          fromComponent: fromComp.folder,
-          toComponent: toComp.folder,
-          detail: `component cycle (${loop})`,
-          guidance: `move the shared definition to a lower layer or pass it in rather than importing ${toFile} from ${fromComp.folder}`,
-        });
+      // 1. Cycle check: strictly downward allowed layer edges never trigger cycle findings on their own.
+      if (!isAllowedDownwardLayerEdge(fromComp.layer, toComp.layer, allowsByLayer)) {
+        const disallowed = isDisallowedLayerEdge(fromComp.layer, toComp.layer, allowsByLayer);
+        const back = shortestPath(disallowed ? workingAdj : legalAdj, toComp.folder, fromComp.folder);
+        if (back !== undefined) {
+          const loop = `${fromComp.folder} -> ${back.join(" -> ")}`;
+          push({
+            kind: "cycle",
+            key: findingKey("cycle", file, toFile),
+            fromFile: file,
+            toFile,
+            fromComponent: fromComp.folder,
+            toComponent: toComp.folder,
+            detail: `component cycle (${loop})`,
+            guidance: `move the shared definition to a lower layer or pass it in rather than importing ${toFile} from ${fromComp.folder}`,
+          });
+        }
       }
 
       // 2. Layer check.
