@@ -9,7 +9,7 @@
 
 import { isLanguage } from "./index.ts";
 import { languageOfFile } from "./language-files.ts";
-import { CONFIG_NAME, CONFIG_NAME_FORM } from "../enforcement/config-name.ts";
+import { CONFIG_NAME, CONFIG_NAME_FORM } from "../core/index.ts";
 
 /** One language the config declares. */
 export interface DeclaredLanguage {

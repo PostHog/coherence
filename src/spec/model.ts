@@ -15,7 +15,7 @@
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { countWork, readProjectText, spawnSync } from "../lifecycle/work-meter.ts";
+import { countWork, readProjectText, spawnSync } from "../core/index.ts";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isModuleHandler, parseSpec, type Entrance, type FoldedFolder, type Invariant, type LayerDeclaration, type Mirror, type Problem, type TrustLevel } from "./grammar.ts";
 import { applicableShapes, loadSeed, type Seed } from "./seed.ts";

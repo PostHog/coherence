@@ -20,7 +20,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { registryOf, registryProblems } from "../adapters/project-config.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { readComponentInterfaces } from "../readings/scope/component-interfaces.ts";
 import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, structureState, type Gap } from "../readings/scope/gaps.ts";
 import { flowOf } from "../readings/scope/structure-flow.ts";

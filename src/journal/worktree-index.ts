@@ -23,7 +23,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
-import { userCacheDir } from "../lifecycle/user-dir.ts";
+import { userCacheDir } from "../core/index.ts";
 import type { JournalRecord } from "./record.ts";
 
 const VERSION = 1;

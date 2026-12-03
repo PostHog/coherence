@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { runHook, type HookInput, type HookOptions, type HookResult } from "./hook.ts";
 import type { AntigravityEvent, HookEvent } from "./hook-events.ts";
 import { installedRoot } from "./project.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { fileStemOf } from "../core/index.ts";
 
 type Payload = Record<string, unknown>;
 

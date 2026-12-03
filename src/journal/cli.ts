@@ -27,7 +27,7 @@
  * with a fixed clock and capture what they print.
  */
 
-import { JournalError, parseFlags } from "./args.ts";
+import { JournalError, parseFlags, type Io } from "../core/index.ts";
 import { CAUGHT, KIND_NAMES, STEP_RESULTS, alternation } from "./record.ts";
 import { parseCursor, parseKind, renderDamaged, renderJson, renderOne, renderSubjects, renderTimeline, type Filters } from "./read.ts";
 import { gitBranch, loadJournal } from "./store.ts";
@@ -51,14 +51,7 @@ import {
 import { WORK_USAGE, work } from "./workVerbs.ts";
 import { recordsOnOtherBranches } from "./branches.ts";
 
-export interface Io {
-  cwd: string;
-  out: (line: string) => void;
-  err: (line: string) => void;
-  now?: () => Date;
-  /** What stands against a record before it is written; see Context.vet. */
-  vet?: (record: object) => string[];
-}
+export type { Io } from "../core/index.ts";
 
 /** A command prints through its Io and returns the exit code. */
 export type Command = (argv: string[], io: Io) => number;

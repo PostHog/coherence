@@ -18,11 +18,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendWhole, storeLines } from "./append.ts";
-import { JournalError } from "./args.ts";
+import { JournalError } from "../core/index.ts";
 import { isWorkKind, parseStamped, TERMINAL_STATES, type WorkRecord, type WorkState } from "./record.ts";
 import { shardFor } from "./shards.ts";
 import { isStoreFile, storeDir } from "./stores.ts";
-import { SESSION_TOKEN, sessionRefusal } from "./session-token.ts";
+import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 
 export const WORK_DIR = storeDir("work");
 

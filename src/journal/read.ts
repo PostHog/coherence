@@ -18,7 +18,7 @@
  * carries citations: it stays subjects only.
  */
 
-import { JournalError } from "./args.ts";
+import { JournalError } from "../core/index.ts";
 import type { Elsewhere } from "./branches.ts";
 import { originText } from "./defect-states.ts";
 import { GLYPH, enactmentTally, anySubjectOf, citedBy, citesOf, isKind, kindLabel, pointsAt, subjectOf, type AnyRecord, type Escalation, type JournalRecord, type Kind } from "./record.ts";

@@ -18,12 +18,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { configIgnore } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
-import { JournalError, parseFlags } from "../journal/args.ts";
-import type { Io } from "../journal/cli.ts";
+import { JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
 import { loadJournal } from "../journal/store.ts";
 import { decide } from "../journal/verbs.ts";
 import { languageDataTable } from "../plugins/languages.ts";
@@ -468,10 +467,7 @@ export function recordBoundaryBaseline(root: string, report: BoundaryReport, who
   }
   const hash = baselineKeysHash(sorted);
   const filePath = resolve(root, BASELINE_FILE);
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ version: BASELINE_VERSION, keys: sorted }, null, 2) + "\n");
-  renameSync(tmp, filePath);
+  writeAtomically(filePath, JSON.stringify({ version: BASELINE_VERSION, keys: sorted }, null, 2) + "\n");
   const argv = [
     `boundaries baseline v${BASELINE_VERSION} (sha256:${hash}, ${count} keys) in ${BASELINE_FILE}`,
     "--because",
@@ -770,10 +766,7 @@ const CACHED_IN_MEM = new Map<string, { mtime: number; cache: BoundaryCache | un
 export function writeBoundaryCache(root: string, cache: BoundaryCache): void {
   const path = join(root, CACHE_FILE);
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(cache));
-    renameSync(tmp, path);
+    writeAtomically(path, JSON.stringify(cache));
     CACHED_IN_MEM.delete(resolve(root));
   } catch {
     // Unwritable cache folder never blocks a reading or hook.

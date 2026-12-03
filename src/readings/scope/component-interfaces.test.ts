@@ -799,5 +799,5 @@ test("the kept answers rest on every module the language adapters reach: their e
       assert.ok(held.has(target), `${file} imports ${specifier}, so a change to it may change an answer`);
     }
   }
-  for (const reached of ["adapters/installed.ts", "../plugins/python/tach.ts", "adapters/toml.ts", "adapters/project-config.ts", "lifecycle/work-meter.ts"]) assert.ok(held.has(join(src, reached)), reached);
+  for (const reached of ["adapters/installed.ts", "../plugins/python/tach.ts", "adapters/toml.ts", "adapters/project-config.ts", "core/work-meter.ts"]) assert.ok(held.has(join(src, reached)), reached);
 });

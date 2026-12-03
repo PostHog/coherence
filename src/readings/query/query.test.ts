@@ -11,7 +11,7 @@ import { after, before, test } from "node:test";
 import { connectAdapter, serve } from "../../enforcement/server.ts";
 import { predictClosure } from "../../economy/closure.ts";
 import { economyFor } from "../../economy/cli.ts";
-import type { Io } from "../../journal/cli.ts";
+import type { Io } from "../../core/index.ts";
 import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
 import { buildScopePage } from "../scope/build.ts";
 import { makeFixture, type Fixture } from "../scope/check-fixture.ts";

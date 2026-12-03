@@ -20,7 +20,7 @@ import { computeMass, formatMass } from "../../economy/mass.ts";
 import { readEnforcementConfig } from "../../enforcement/config.ts";
 import { withWarmAdapters } from "../../enforcement/run.ts";
 import { recordedServers, serve } from "../../enforcement/server.ts";
-import type { Io } from "../../journal/cli.ts";
+import type { Io } from "../../core/index.ts";
 import { formatObservationSummary } from "../../observation/observed.ts";
 import { buildObservation } from "../../observation/observe.ts";
 import { scaffoldCommand } from "../../scaffold/cli.ts";

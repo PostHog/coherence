@@ -48,7 +48,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { execFileSync } from "../../lifecycle/work-meter.ts";
+import { execFileSync } from "../../core/index.ts";
 import { basename, join } from "node:path";
 import { configIgnore, projectFiles } from "../../adapters/project-files.ts";
 import { readEnforcementConfig } from "../../enforcement/config.ts";
@@ -62,7 +62,7 @@ import { loadSpecModel, type SpecModel } from "../../spec/model.ts";
 import { loadSpec } from "./build.ts";
 import { boundsOf, withinBounds } from "./component-interfaces.ts";
 import type { InterfaceReading, ShellState } from "./model.ts";
-import { writeAtomically } from "./shared-structure.ts";
+import { writeAtomically } from "../../core/index.ts";
 import { STRUCTURE_DIR, refreshUnderWay } from "./background-refresh.ts";
 export { STRUCTURE_DIR, refreshInBackground, refreshUnderWay, structureRefreshFoundNoServer, structureRefreshSlot } from "./background-refresh.ts";
 import { flowOf, flowUntrusted, type FlowModel } from "./structure-flow.ts";

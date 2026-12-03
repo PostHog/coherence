@@ -11,7 +11,8 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { journalVerbs, type Io } from "../journal/cli.ts";
+import { journalVerbs } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { runHook, type HookResult } from "./hook.ts";
 import { runAntigravityHook } from "./antigravity.ts";
 import { HOOK_TIMES_DIR, hookLatencyOrientText, hookLatencyStopText, recordHookTime } from "./hook-latency.ts";

@@ -12,7 +12,7 @@
  * method, and a refusal would train a session to work around it.
  */
 
-import { readProjectText, spawnSync } from "./work-meter.ts";
+import { readProjectText, spawnSync } from "../core/index.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { loadSpecModel, projectPractices, type SpecModel } from "../spec/model.ts";
@@ -23,7 +23,7 @@ import { loadJournal } from "../journal/store.ts";
 import type { Enactment } from "../journal/record.ts";
 import { holdsProject, projectRoot, within } from "./project.ts";
 import { shellCommandOf, simpleCommands, type SimpleCommand } from "./shell-writes.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { fileStemOf } from "../core/index.ts";
 
 export const PRACTICES_DIR = join(".coherence", "practices");
 

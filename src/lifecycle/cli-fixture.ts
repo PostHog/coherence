@@ -30,7 +30,7 @@
 
 import { Readable } from "node:stream";
 import type { CommandCall, CommandOutput } from "../cli.ts";
-import { forgetPerProcess } from "./process-caches.ts";
+import { forgetPerProcess } from "../core/index.ts";
 
 export interface CliOptions {
   /** The folder the command runs in; the test process's own by default. */

@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { computeMass } from "../../economy/mass.ts";
-import { LOCKFILES } from "../../lifecycle/lockfiles.ts";
+import { LOCKFILES } from "../../core/index.ts";
 import { districtsOf, groupFiles, type ReliefFolded } from "./groups.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 

@@ -15,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { TOOL_HOOKS } from "./hook-events.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { fileStemOf } from "../core/index.ts";
 import { LINE_EXTENSION } from "../journal/stores.ts";
 
 /** Not .coherence/hooks, which holds the project's own hook voice and is committed; these are regenerated. */

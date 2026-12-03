@@ -1,8 +1,8 @@
 // Kept apart from gaps.ts, which re-exports it, so a hook that only starts a background run loads none of the structure reading.
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync, spawn } from "../../lifecycle/work-meter.ts";
-import { writeAtomically } from "./shared-structure.ts";
+import { execFileSync, spawn } from "../../core/index.ts";
+import { writeAtomically } from "../../core/index.ts";
 
 export const STRUCTURE_DIR = join(".coherence", "structure");
 

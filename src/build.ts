@@ -12,7 +12,7 @@
  * npm runs this as prepare, so an install from the git repository builds too.
  */
 
-import { spawnSync } from "./lifecycle/work-meter.ts";
+import { spawnSync } from "./core/index.ts";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import { basename, dirname, join, relative, resolve } from "node:path";

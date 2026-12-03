@@ -21,7 +21,7 @@ import { test } from "node:test";
 import { budget } from "../enforcement/test-budgets.ts";
 import { fileURLToPath } from "node:url";
 import { runHook, type HookEvent, type HookInput } from "./hook.ts";
-import { closeWork, countWork, lastHookWork, openWork, projectSized as projectSizedLine, type Work } from "./work-meter.ts";
+import { closeWork, countWork, lastHookWork, openWork, projectSized as projectSizedLine, userCacheDir, type Work } from "../core/index.ts";
 import { sizedProject, type SizedProject } from "./size-fixture.ts";
 import { countingFs, type FsCount } from "./fs-count-fixture.ts";
 import { countingGit } from "../adapters/git-count-fixture.ts";
@@ -118,7 +118,8 @@ function family(key: string): string {
     .replace(/note-\d+/g, "note-N")
     .replace(/part-\d+/g, "part-N")
     .replace(/\/h\d+\.jsonl/g, "/hN.jsonl")
-    .replace(new RegExp(SHARD_SUFFIX.source, "g"), ".<token>.$1");
+    .replace(new RegExp(SHARD_SUFFIX.source, "g"), ".<token>.$1")
+    .replace(/\.\d+\.[0-9a-f]+\.tmp\b/g, ".<pid>.<rand>.tmp");
 }
 
 /** A call's work as weights by family: what the budget is judged on. */
@@ -181,6 +182,8 @@ async function atBothSizes<T>(body: (project: SizedProject) => Promise<T>): Prom
       // The session's start: its full reading keeps the vocabulary an edit reads, its baseline and its feed cursor.
       const start = await runHook("SessionStart", { session_id: SESSION, cwd: project.root }, project.root, {});
       start.commit?.();
+      // Start each size's tool-use measurements with an empty kept-parse store so a shard folder populated by 1× or by 10×'s SessionStart does not turn a cold ENOENT lstat into a warm hit only at 10×.
+      if (process.env["COHERENCE_LEAK_GUARD"] !== undefined) rmSync(join(userCacheDir(), "parses"), { recursive: true, force: true });
       out.push(await body(project));
     } finally {
       rmSync(project.top, { recursive: true, force: true });

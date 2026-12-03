@@ -34,7 +34,7 @@
  */
 
 import { isAbsolute, resolve } from "node:path";
-import { spawnSync } from "./work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 
 /** The package's version, and every bundled manifest that follows it: each plugin's and each mod's but a 0.x one's, which keeps a version of its own. */
 export function versionsOf(repo: string): { version: string; manifests: { file: string; version: string }[]; unreadable: string[] } {

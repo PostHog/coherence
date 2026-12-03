@@ -22,7 +22,7 @@
 import { statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { projectSized, type WatchedSpawn } from "../lifecycle/work-meter.ts";
+import { projectSized, type WatchedSpawn } from "../core/index.ts";
 
 /** This repository: the checkout whose command line the spawn budget counts and whose tree no unit test reads. */
 export const REPOSITORY = resolve(fileURLToPath(new URL("../..", import.meta.url)));

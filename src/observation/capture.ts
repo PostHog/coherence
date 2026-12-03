@@ -17,8 +17,8 @@
  * run's coverage is recorded as one region for the run.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
-import { perProcess } from "../lifecycle/process-caches.ts";
+import { spawnSync } from "../core/index.ts";
+import { perProcess } from "../core/index.ts";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";

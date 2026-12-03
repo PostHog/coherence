@@ -19,7 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from
 import { join } from "node:path";
 import type { Attribution, TestVerdict } from "./capture.ts";
 import type { LanguagesRead } from "../readings/scope/languages-read.ts";
-import { SESSION_TOKEN, sessionRefusal } from "../journal/session-token.ts";
+import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 
 export const OBSERVATIONS_DIR = join(".coherence", "observations");
 

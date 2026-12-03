@@ -26,8 +26,8 @@ import { parseSpec } from "../spec/grammar.ts";
 import { modelFileKind } from "../spec/model.ts";
 import { parsePractices } from "../spec/practice.ts";
 import { loadSeed } from "../spec/seed.ts";
-import { readProjectText } from "./work-meter.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { readProjectText } from "../core/index.ts";
+import { fileStemOf } from "../core/index.ts";
 
 /** Where what an edit said of each written spec is kept, per session; transient state, ignored with the rest of .coherence. */
 export const SPEC_SAID_DIR = join(".coherence", "spec-said");

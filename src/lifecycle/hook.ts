@@ -73,9 +73,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { writeAtomically } from "../readings/scope/shared-structure.ts";
-import { userCacheDir } from "./user-dir.ts";
-import { closeWork, execFile, openWork, readProjectText, spawn } from "./work-meter.ts";
+import { writeAtomically } from "../core/index.ts";
+import { userCacheDir } from "../core/index.ts";
+import { closeWork, execFile, openWork, readProjectText, spawn } from "../core/index.ts";
 import { promisify } from "node:util";
 import type { CheckReport } from "./check.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
@@ -117,8 +117,8 @@ import type { coverageChanges } from "./lexicon-cli.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
 import { namesWrittenFiles, writerNaming, writtenNames, writtenTexts } from "./host-tools.ts";
 import { earlierHookLines, OWN_CLI, versionBlock } from "./version.ts";
-import { cliArgs } from "./own-cli.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { cliArgs } from "../core/index.ts";
+import { fileStemOf } from "../core/index.ts";
 
 const run = promisify(execFile);
 

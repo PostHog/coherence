@@ -34,8 +34,8 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
-import { JournalError, parseFlags } from "../journal/args.ts";
-import type { Io } from "../journal/cli.ts";
+import { JournalError, parseFlags } from "../core/index.ts";
+import type { Io } from "../core/index.ts";
 import { writeStructurePreview } from "../readings/scope/build.ts";
 import type { StructurePreview } from "../readings/scope/derive.ts";
 import { loadSeed } from "../spec/seed.ts";

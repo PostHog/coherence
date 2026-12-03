@@ -16,7 +16,7 @@
  * a detached process takes a new one).
  */
 
-import { execFileSync, spawn } from "../../lifecycle/work-meter.ts";
+import { execFileSync, spawn } from "../../core/index.ts";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

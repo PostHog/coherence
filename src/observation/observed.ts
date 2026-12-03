@@ -6,9 +6,9 @@
  * fact it gives, never read as current.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { resolve } from "node:path";
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { gitState } from "../journal/store.ts";
 import { languagesReadLine } from "../readings/scope/languages-read.ts";
 import { freshness, freshnessLabel, loadObservations, RELATION, type ObservationRecord, type ObservedInterface } from "./record.ts";

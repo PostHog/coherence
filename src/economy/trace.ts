@@ -19,7 +19,7 @@
  * session ran on.
  */
 
-import { execFileSync } from "../lifecycle/work-meter.ts";
+import { execFileSync } from "../core/index.ts";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
@@ -32,7 +32,7 @@ import { readerNaming } from "../lifecycle/host-tools.ts";
 import type { SpecModel } from "../spec/model.ts";
 import type { Instrument } from "./closure.ts";
 import { toRelative } from "./source.ts";
-import { SESSION_TOKEN, sessionRefusal } from "../journal/session-token.ts";
+import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 
 export const TRACES_DIR = join(".coherence", "traces");
 

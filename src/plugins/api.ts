@@ -52,7 +52,7 @@ export { isSourceFile, toRelative, type ImportTarget } from "../economy/source.t
 export { configRecord } from "../adapters/project-config.ts";
 export { killTree } from "../enforcement/totality.ts";
 export type { Literal } from "../lifecycle/mirrors.ts";
-export { spawn, spawnSync } from "../lifecycle/work-meter.ts";
+export { spawn, spawnSync } from "../core/index.ts";
 export { typescriptCompiler } from "./specifiers.ts";
 export type { InterfaceSymbol } from "../observation/interfaces.ts";
 export type { InterfaceFacts } from "../readings/scope/component-interfaces.ts";

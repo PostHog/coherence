@@ -18,7 +18,7 @@
  * sorted by path and every path's sources are in one fixed order.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
 import { gitEnvironment } from "../adapters/project-config.ts";

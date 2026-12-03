@@ -14,7 +14,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_FILE } from "../enforcement/config.ts";
-import { CONFIG_NAME } from "../enforcement/config-name.ts";
+import { CONFIG_NAME } from "../core/index.ts";
 import { MANIFEST } from "./plugin.ts";
 import { PACKAGE_SPECIFIER } from "./registry.ts";
 import { moduleSpecifiers } from "./specifiers.ts";

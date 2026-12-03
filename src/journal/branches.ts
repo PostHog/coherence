@@ -8,7 +8,7 @@
  * git fails, nothing is found elsewhere.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { JOURNAL_DIR } from "./store.ts";
 import { recordTexts } from "./stores.ts";
 import { WORK_DIR } from "./work.ts";

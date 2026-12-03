@@ -13,7 +13,7 @@
  */
 
 import { resolve } from "node:path";
-import type { Io } from "../../journal/cli.ts";
+import type { Io } from "../../core/index.ts";
 import { economyFor, queryEconomyCommand, type EconomyOf } from "../../economy/cli.ts";
 import { lexiconCoverage } from "../../lifecycle/lexicon-coverage.ts";
 import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";

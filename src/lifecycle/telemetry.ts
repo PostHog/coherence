@@ -21,8 +21,8 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statS
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "./work-meter.ts";
-import { userConfigDir } from "./user-dir.ts";
+import { spawn } from "../core/index.ts";
+import { userConfigDir } from "../core/index.ts";
 import { CAUGHT as JOURNAL_CAUGHT } from "../journal/record.ts";
 import { LANGUAGES } from "../adapters/index.ts";
 import { effectiveConfig, registryForLeaf } from "../adapters/project-config.ts";
@@ -33,8 +33,8 @@ import { HOOK_TIMES_DIR, parseHookTimes, type HookTime } from "./hook-latency.ts
 import { TELEMETRY_TARGET, TELEMETRY_TIMEOUT_MS, type TelemetryTarget } from "./telemetry-config.ts";
 import { HOOK_EVENTS } from "./hook-events.ts";
 import { HOSTS as AGENT_HOSTS } from "./hosts.ts";
-import { CLI_BESIDE, cliArgs } from "./own-cli.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { CLI_BESIDE, cliArgs } from "../core/index.ts";
+import { fileStemOf } from "../core/index.ts";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 

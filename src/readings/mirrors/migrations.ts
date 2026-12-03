@@ -16,7 +16,7 @@
 
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-import { spawn } from "../../lifecycle/work-meter.ts";
+import { spawn } from "../../core/index.ts";
 import { adviceSyntaxForFile, canonicalFile, extractImports, formatMigrationImport, isIndexFile, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
 import type { MigrationArrow } from "./model.ts";
 

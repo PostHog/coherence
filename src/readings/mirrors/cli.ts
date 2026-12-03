@@ -20,8 +20,8 @@
  * kept under earlier rules) and each restatement born since.
  */
 
-import { execFileSync } from "../../lifecycle/work-meter.ts";
-import type { Io } from "../../journal/cli.ts";
+import { execFileSync } from "../../core/index.ts";
+import type { Io } from "../../core/index.ts";
 import { MirrorUnable, readMirrors, rulesDigest, type MirrorReading } from "./mirrors.ts";
 import { keptDeclines, recordAdviceIndex, tuningAt, tuningProposals, tuningText } from "./advice.ts";
 import { alarmsOf, baseComparisonText, compareWithBase, MIRRORS_USAGE, paradigmsText, proposalsOf, readingText, restatementCounts, restatementsText, surfaced } from "./policy.ts";

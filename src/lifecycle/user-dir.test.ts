@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { isAbsolute, join } from "node:path";
 import { test } from "node:test";
-import { userCacheDir, userConfigDir } from "./user-dir.ts";
+import { userCacheDir, userConfigDir } from "../core/index.ts";
 
 test("Coherence's folders in the user's configuration and cache are always absolute paths: XDG_CONFIG_HOME and XDG_CACHE_HOME where absolute, else ~/.config and ~/.cache under a home that is absolute, HOME's, the account's or Node's, else one in the temporary folder, so nothing Coherence keeps lands in whatever folder a process starts in", () => {
   assert.equal(userConfigDir({ XDG_CONFIG_HOME: "/xdg", HOME: "/home/u" }), join("/xdg", "coherence"));

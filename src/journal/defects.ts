@@ -25,7 +25,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { JournalError } from "./args.ts";
+import { JournalError } from "../core/index.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readPlugins } from "../plugins/registry.ts";
 import { effectiveConfig } from "../adapters/project-config.ts";

@@ -37,12 +37,12 @@
  * to refuse a stop, with the reason on stderr.
  */
 
-// First, before any other module loads: every spawn this process makes is counted from here on (lifecycle/work-meter.ts).
-import "./lifecycle/work-meter.ts";
+// First, before any other module loads: every spawn this process makes is counted from here on (core/work-meter.ts via core/index.ts).
+import "./core/index.ts";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Io } from "./journal/cli.ts";
+import type { Io } from "./core/index.ts";
 import { deliveredText, renderCompact, renderCompactWithin, tokenEstimate } from "./lifecycle/lexicon.ts";
 import type { HookResult } from "./lifecycle/hook.ts";
 import type { Host } from "./lifecycle/hosts.ts";

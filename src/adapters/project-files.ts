@@ -19,8 +19,8 @@
  * this project, so it is never a bypass, never vocabulary, never mass.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
-import { perProcess } from "../lifecycle/process-caches.ts";
+import { spawnSync } from "../core/index.ts";
+import { perProcess } from "../core/index.ts";
 import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { CONFIG_FILE, configRecord, readConfigFile, repositoryTop } from "./project-config.ts";

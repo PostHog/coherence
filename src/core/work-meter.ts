@@ -33,8 +33,9 @@
  * too, below the meter, at the file system (fs-count-fixture.ts), so a read
  * that slips past these doors still shows there.
  *
- * runHook opens the scope and closes it; a count outside any scope is one
- * comparison against undefined, so the meter costs nothing a hook can feel.
+ * runHook opens the scope (via openWork in index.ts) and closes it; a count
+ * outside any scope is one comparison against undefined, so the meter costs
+ * nothing a hook can feel.
  */
 
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -72,8 +73,8 @@ export interface WorkScope {
   outer: Work | undefined;
 }
 
-/** Open a scope; work counted until it closes is its own. runHook is the one caller outside the tests. */
-export function openWork(): WorkScope {
+/** Open a scope; work counted until it closes is its own. Reached only through openWork in index.ts. */
+export function openWorkScope(): WorkScope {
   const scope = { work: emptyWork(), outer: current };
   current = scope.work;
   return scope;

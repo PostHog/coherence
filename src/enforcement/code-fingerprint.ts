@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { perProcess } from "../lifecycle/process-caches.ts";
+import { perProcess } from "../core/index.ts";
 
 const CODE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_JSON = join(CODE_DIR, "..", "package.json");

@@ -9,8 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, relative } from "node:path";
-import { parseFlags, type Parsed } from "../journal/args.ts";
-import type { Io } from "../journal/cli.ts";
+import { parseFlags, type Parsed } from "../core/index.ts";
+import type { Io } from "../core/index.ts";
 import { isCoherenceItself, loadProjectLexicons } from "./project.ts";
 import { runCheck } from "./check.ts";
 import { recordBaseline } from "./lexicon-baseline.ts";
@@ -38,7 +38,7 @@ import {
   type Proposal,
   type Who,
 } from "./lexicon-maintain.ts";
-import { SESSION_TOKEN, sessionRefusal } from "../journal/session-token.ts";
+import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 
 export const LEXICON_WORK_USAGE = `  lexicon coverage [--json] [<path>...]   recurring terms without a definition and senses at risk, ranked; --json: every observed use and population fact
                                           <path>: read only the project's files under these folders or files, relative to the root or absolute inside it

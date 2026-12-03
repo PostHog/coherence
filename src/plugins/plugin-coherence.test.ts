@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { computeMass, formatMass } from "../economy/mass.ts";
-import { LOCKFILES } from "../lifecycle/lockfiles.ts";
+import { LOCKFILES } from "../core/index.ts";
 import { repeatedAnswers } from "./languages.ts";
 import type { PluginManifest } from "./plugin.ts";
 import { BUNDLED_DIR } from "./registry.ts";

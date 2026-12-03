@@ -53,7 +53,7 @@ export interface StatusReading {
 }
 
 /**
- * The file stem the hooks give a session (fileStemOf in src/journal/session-token.ts),
+ * The file stem the hooks give a session (fileStemOf in src/core/session-token.ts),
  * spelled here because this module imports nothing but node's own; held equal by its test.
  */
 export function statusFileStem(session: string): string {

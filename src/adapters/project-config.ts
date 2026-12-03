@@ -28,8 +28,8 @@
  * Without a registry, a project's config is its own file, as before.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
-import { perProcess } from "../lifecycle/process-caches.ts";
+import { spawnSync } from "../core/index.ts";
+import { perProcess } from "../core/index.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 

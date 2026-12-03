@@ -18,7 +18,7 @@ import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import { deliveryPractices } from "./practice-delivery.ts";
 import { projectPractices } from "../spec/model.ts";
 import { countingGit } from "../adapters/git-count-fixture.ts";
-import { lastHookWork } from "./work-meter.ts";
+import { lastHookWork } from "../core/index.ts";
 import { serve, serverPaths, type Serving } from "../enforcement/server.ts";
 import { withWarmAdapter } from "../enforcement/run.ts";
 import { loadRuns, pendingDeferredChecks } from "../enforcement/record.ts";

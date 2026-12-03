@@ -1,5 +1,5 @@
 /**
- * The flag parser the journal verbs share.
+ * The flag parser the CLI verbs share.
  *
  * Each verb declares its flags with a shape: `one` takes a single value and
  * is refused if given twice, `many` collects every value in order, `switch`

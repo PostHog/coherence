@@ -17,7 +17,7 @@ import { loadRuns } from "../../enforcement/record.ts";
 import { connectAdapter, serve, type Serving } from "../../enforcement/server.ts";
 import { loadJournal } from "../../journal/store.ts";
 import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
-import { closeWork, openWork } from "../../lifecycle/work-meter.ts";
+import { closeWork, openWork } from "../../core/index.ts";
 import { CONFIG_FILE, loadSpecModel } from "../../spec/model.ts";
 import { keptUnlessRejected, scopeState, type BuildOptions, type Shell } from "./build.ts";
 import { makeFixture, type Fixture } from "./check-fixture.ts";

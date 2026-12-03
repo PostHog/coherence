@@ -111,7 +111,7 @@ test("the status line links the live Scope page while its warm server answers, n
 });
 
 test("the status line names a session's files as the hooks do", async () => {
-  const { fileStemOf } = await import("../journal/session-token.ts");
+  const { fileStemOf } = await import("../core/index.ts");
   const { statusFileStem } = await import("./statusline.ts");
   for (const session of ["11c93d87-0407-4ce7-9a27-189f3a835bb6", "agent:a1/b", "..", ".", "", ".hidden", "x".repeat(200)]) assert.equal(statusFileStem(session), fileStemOf(session), JSON.stringify(session));
 });

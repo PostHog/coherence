@@ -60,7 +60,8 @@ import { RpcError } from "../../adapters/jsonrpc.ts";
 import { closureOf } from "../../enforcement/code-fingerprint.ts";
 import { isBasisFile, languageCode, parsedOf, serverExtensions } from "../../plugins/languages.ts";
 import type { KeptReport } from "./model.ts";
-import { sharedStructureDir, writeAtomically } from "./shared-structure.ts";
+import { sharedStructureDir } from "./shared-structure.ts";
+import { writeAtomically } from "../../core/index.ts";
 
 /** Where each language's kept answers live: transient, beside the recorded reading. */
 const KEPT_DIR = join(".coherence", "structure");

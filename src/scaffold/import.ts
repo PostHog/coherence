@@ -8,8 +8,8 @@
  * The via: tests the drafts name print on stderr, for a human to place.
  */
 
-import { parseFlags } from "../journal/args.ts";
-import type { Io } from "../journal/cli.ts";
+import { parseFlags } from "../core/index.ts";
+import type { Io } from "../core/index.ts";
 import { boundarySources } from "../plugins/languages.ts";
 import { findUpward, renderDraft, writeDrafts } from "./boundaries.ts";
 import { ScaffoldError } from "./scaffold.ts";

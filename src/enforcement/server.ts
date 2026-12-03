@@ -46,7 +46,7 @@
  * before.
  */
 
-import { countWork, spawn } from "../lifecycle/work-meter.ts";
+import { countWork, spawn } from "../core/index.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingHttpHeaders, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
@@ -59,7 +59,7 @@ import type { Definition, Ladder, LanguageAdapter, Occasion, Refutation, Referen
 import { instrumentFor } from "../adapters/index.ts";
 import { readEnforcementConfig } from "./config.ts";
 import { codeFingerprint } from "./code-fingerprint.ts";
-import { CLI_BESIDE, cliArgs } from "../lifecycle/own-cli.ts";
+import { CLI_BESIDE, cliArgs } from "../core/index.ts";
 
 export const RUN_DIR = join(".coherence", "run");
 export const DEFAULT_IDLE_MS = 5 * 60 * 1000;

@@ -26,13 +26,13 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { readProjectText } from "./work-meter.ts";
+import { readProjectText } from "../core/index.ts";
 import { languageOfFile } from "../adapters/language-files.ts";
 import { syntaxOf } from "../plugins/languages.ts";
 import { escapeRegExp } from "../enforcement/totality.ts";
 import { mirrorRecipeText, type MirrorRecipe } from "../spec/grammar.ts";
 import { declaredMirrors, SPEC_SUFFIX, type ModelMirror } from "../spec/model.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { fileStemOf } from "../core/index.ts";
 
 /** Where the index and each session's said memory live: transient, regenerated state. */
 export const MIRRORS_DIR = join(".coherence", "mirrors");

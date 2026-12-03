@@ -15,7 +15,7 @@
 
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import { fileStemOf } from "../journal/session-token.ts";
+import { fileStemOf } from "../core/index.ts";
 
 export const HOOK_SAID_DIR = join(".coherence", "hook-said");
 /** How many of an event's last words are kept. */

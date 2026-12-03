@@ -40,7 +40,7 @@ import { createHash, hash, type Hash } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadJournal } from "../journal/store.ts";
 import { recordWords } from "../journal/record.ts";
-import { countWork } from "./work-meter.ts";
+import { countWork } from "../core/index.ts";
 import {
   corpusFiles,
   readCorpus,

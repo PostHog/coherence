@@ -7,8 +7,8 @@
  * exists. Coherence's own lexicon travels with this package.
  */
 
-import { spawnSync } from "./work-meter.ts";
-import { perProcess } from "./process-caches.ts";
+import { spawnSync } from "../core/index.ts";
+import { perProcess } from "../core/index.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";

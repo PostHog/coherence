@@ -18,7 +18,7 @@
 
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { JournalError, onePositional, parseFlags, required, type FlagShape, type Parsed } from "./args.ts";
+import { JournalError, onePositional, parseFlags, required, type FlagShape, type Parsed } from "../core/index.ts";
 import {
   INSTRUMENT_IS_WRONG,
   deriveOutcome,

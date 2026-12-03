@@ -13,7 +13,7 @@
 import { deadEndLines, readDeadEnds } from "../journal/dead-ends.ts";
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { leafOf, registryOf, registryProblems, type Registry } from "../adapters/project-config.ts";
 import { loadSpecModel } from "./model.ts";
 import { formatReport, hasProblems } from "./report.ts";

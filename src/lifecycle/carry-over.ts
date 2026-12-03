@@ -17,7 +17,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Conjecture, Decision, JournalRecord } from "../journal/record.ts";
 import { isTerminal, type WorkOrder } from "../journal/work.ts";
-import { fileStemOf } from "../journal/session-token.ts";
+import { fileStemOf } from "../core/index.ts";
 
 /** How far back a start looks for decisions. */
 export const RECENT_DAYS = 7;

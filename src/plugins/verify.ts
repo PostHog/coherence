@@ -12,7 +12,7 @@
  * records the plugin and the evidence label its manifest gives the form.
  */
 
-import { spawn } from "../lifecycle/work-meter.ts";
+import { spawn } from "../core/index.ts";
 import type { TotalityResult } from "../enforcement/totality.ts";
 import type { LoadedPlugin, PluginTag } from "./plugin.ts";
 import { tagOf } from "./plugin.ts";

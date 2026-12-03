@@ -45,12 +45,12 @@
 
 import { accessSync, constants as fsConstants, existsSync, lstatSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { readProjectTextAsync } from "./work-meter.ts";
+import { readProjectTextAsync } from "../core/index.ts";
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { acceptedNames, rejectedNames, type Lexicon, type RejectedName } from "./lexicon.ts";
 import { STOPLIST } from "./stoplist.ts";
 import { singular } from "./inflection.ts";
-import { LOCKFILES } from "./lockfiles.ts";
+import { LOCKFILES } from "../core/index.ts";
 import { configIgnore, exclusionOf, projectFiles, underIgnored, walkBounds, type Bounds } from "../adapters/project-files.ts";
 import { isCoherenceItself, vocabularyFacts } from "./project.ts";
 import { PROSE_STORE_FOLDERS, isStoreFile, recordTexts } from "../journal/stores.ts";

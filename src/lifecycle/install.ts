@@ -48,7 +48,7 @@
  * agent host keeps a hook of ours.
  */
 
-import { spawnSync } from "./work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { mkdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";

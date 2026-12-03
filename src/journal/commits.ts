@@ -6,7 +6,7 @@
  * more than one. Outside a git checkout, or when git fails, nothing is known.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 
 /** The names among these that are no commit this repository can show; undefined when git cannot be asked. */
 export function missingCommits(root: string, commits: readonly string[]): Set<string> | undefined {

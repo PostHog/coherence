@@ -25,7 +25,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { userCacheDir } from "../lifecycle/user-dir.ts";
+import { userCacheDir } from "../core/index.ts";
 import { userInfo } from "node:os";
 import { createRequire } from "node:module";
 import { Language, Parser, Query, type Node, type QueryMatch, type Tree } from "web-tree-sitter";

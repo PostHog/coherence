@@ -23,8 +23,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
-import { spawnSync } from "../lifecycle/work-meter.ts";
-import { CONFIG_NAME, CONFIG_NAME_FORM } from "./config-name.ts";
+import { spawnSync } from "../core/index.ts";
+import { CONFIG_NAME, CONFIG_NAME_FORM } from "../core/index.ts";
 
 export interface Peer {
   /** The name a bullet's peer: line uses. */

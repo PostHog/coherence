@@ -28,7 +28,7 @@
 
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { spawnSync } from "./work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { basename, join } from "node:path";
 import { cacheDir, storeVersion, withLock, writeKept } from "./kept-parse.ts";
 import { boundedTerm, buildTerm, candidacyOf, coverageFingerprint, coverageTotals, digest, lexiconReading, singularForms, type Candidate, type Contribution, type Coverage, type FileTerm, type FileTerms, type TermFacts, type VocabularyTerm, type VocabularyUse } from "./lexicon-coverage.ts";

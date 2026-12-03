@@ -35,7 +35,7 @@ import { isStoreFile, storeDir } from "../journal/stores.ts";
 import type { PeerReading } from "./peers.ts";
 import { heldSites, isDeferredEntry, noteRunAppend, noteSitesAppend, runFileIdentity, type HeldSites } from "./run-index.ts";
 export { isDeferredEntry };
-import { SESSION_TOKEN, sessionRefusal } from "../journal/session-token.ts";
+import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 
 export const RUNS_DIR = storeDir("runs");
 

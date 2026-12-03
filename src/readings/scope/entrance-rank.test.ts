@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import type { Io } from "../../journal/cli.ts";
+import type { Io } from "../../core/index.ts";
 import { scaffoldCommand } from "../../scaffold/cli.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 import { readEnforcementConfig } from "../../enforcement/config.ts";

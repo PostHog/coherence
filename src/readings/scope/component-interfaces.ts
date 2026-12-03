@@ -74,7 +74,7 @@
  * This is Node-only; the browser bundle never imports it.
  */
 
-import { execFile } from "../../lifecycle/work-meter.ts";
+import { execFile } from "../../core/index.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";

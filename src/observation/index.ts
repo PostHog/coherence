@@ -4,7 +4,7 @@
  * and the adapter; this owns the mapping and the store.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { realpathSync } from "node:fs";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
 import { DECLARED_NOT_READ, primaryOnly } from "../readings/scope/languages-read.ts";
