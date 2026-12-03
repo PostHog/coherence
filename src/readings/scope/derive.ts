@@ -6,6 +6,7 @@
  * its view.
  */
 
+import { isDeferredEntry } from "../../enforcement/deferred.ts";
 import { defectStates, type DefectState } from "../../journal/defect-states.ts";
 import { pointsAt, type PointingKind } from "../../journal/kinds.ts";
 import type { JournalRecord as StoredRecord } from "../../journal/record.ts";
@@ -162,6 +163,7 @@ export function latestByEnforcement(records: readonly RunRecord[]): Map<string, 
   const latest = new Map<string, LatestEntry>();
   for (const record of records) {
     for (const entry of record.invariants) {
+      if (isDeferredEntry(entry)) continue;
       latest.set(entryKey(entry.component, entry.name, entry.form), { ...entry, at: record.at, commit: record.commit, session: record.session });
     }
   }
