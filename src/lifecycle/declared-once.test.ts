@@ -9,10 +9,8 @@ import { BUDGET_FLAG_NAMES, BUDGET_FLAGS } from "../readings/scope/component-int
 import { flowPartialText } from "../readings/scope/structure-flow.ts";
 import { HOOK_EVENTS, TOOL_HOOKS } from "./hook-events.ts";
 import { HOSTS } from "./hosts.ts";
-import { singular, singularForms } from "./inflection.ts";
-import { DISPOSITIONS, singularForms as coverageSingulars } from "./lexicon-coverage.ts";
-import { LEXICON_WORK_USAGE } from "./lexicon-cli.ts";
-import { CHANGE_ACTIONS } from "./lexicon-maintain.ts";
+import { CHANGE_ACTIONS, DISPOSITIONS, LEXICON_WORK_USAGE, singular, singularForms } from "../lexicon/index.ts";
+import { singularForms as coverageSingulars } from "../lexicon/lexicon-coverage.ts";
 import { LOCKFILES } from "../core/index.ts";
 import { HOSTS as TELEMETRY_HOSTS, SUMMARY_EVENTS } from "./telemetry.ts";
 import { packageManager } from "./version.ts";
@@ -92,8 +90,8 @@ test("every list the hooks, telemetry, ci, the update line and the lexicon verbs
   const declaredIn: [readonly string[], string][] = [
     [HOOK_EVENTS, "src/lifecycle/hook-events.ts"],
     [HOSTS, "src/lifecycle/hosts.ts"],
-    [CHANGE_ACTIONS, "src/lifecycle/lexicon-maintain.ts"],
-    [DISPOSITIONS, "src/lifecycle/lexicon-coverage.ts"],
+    [CHANGE_ACTIONS, "src/lexicon/lexicon-maintain.ts"],
+    [DISPOSITIONS, "src/lexicon/lexicon-coverage.ts"],
     [BUDGET_FLAG_NAMES, "src/readings/scope/component-interfaces.ts"],
   ];
   // The mod is its own package and imports nothing of src, so its copy of the hook events is held equal here.
@@ -107,6 +105,6 @@ test("every list the hooks, telemetry, ci, the update line and the lexicon verbs
     for (const [values, home] of declaredIn) if (at !== home && !(held.has(at) && values === HOOK_EVENTS)) assert.deepEqual(copiesOf(values, code), [], `${at} writes ${values.join("|")} out by hand; import it from ${home}`);
     if (at !== "src/lifecycle/hook-events.ts" && !held.has(at)) assert.deepEqual(copiesOf([...TOOL_HOOKS], code), [], `${at} writes the tool hooks out by hand`);
     if (at !== "src/core/lockfiles.ts") for (const [lockfile] of LOCKFILES) assert.ok(!new RegExp(`["'\`]${escape(lockfile)}["'\`]`).test(code), `${at} names ${lockfile} by hand; read it from core/lockfiles.ts`);
-    if (at !== "src/lifecycle/inflection.ts") assert.doesNotMatch(code, /\(\?:?ss\|sh\|ch\|x\|z\)es\$/, `${at} keeps a plural rule of its own; use inflection.ts`);
+    if (at !== "src/lexicon/inflection.ts") assert.doesNotMatch(code, /\(\?:?ss\|sh\|ch\|x\|z\)es\$/, `${at} keeps a plural rule of its own; use inflection.ts`);
   }
 });

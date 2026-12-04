@@ -17,7 +17,7 @@ import { spawn } from "../../core/index.ts";
 import { resolve } from "node:path";
 import { withWarmAdapter } from "../../enforcement/run.ts";
 import type { Io } from "../../core/index.ts";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 import { DEFAULTS, projectNameOf, writeScopePage, type BuildOptions } from "./build.ts";
 import { BUDGET_FLAG_NAMES, BUDGET_FLAGS, budgetFlags, readComponentInterfaces } from "./component-interfaces.ts";
 import { readAndRecord } from "./gaps.ts";

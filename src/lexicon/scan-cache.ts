@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { cacheDir, writeKept } from "./kept-parse.ts";
+import { cacheDir, writeKept } from "../enforcement/kept-parse.ts";
 import type { FileScan, ScanCache } from "./lexicon-coverage.ts";
 
 /** Buckets per kind: an edit reads at most this many term buckets, whatever the project's size. */

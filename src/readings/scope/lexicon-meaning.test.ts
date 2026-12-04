@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { answerLexicon } from "../query/query.ts";
 import { renderLexiconView } from "./lexicon-view.ts";
-import type { Coverage } from "../../lifecycle/lexicon-coverage.ts";
+import type { Coverage } from "../../lexicon/index.ts";
 import { projectLexiconCoverage } from "./lexicon-projection.ts";
 import type { LexiconCoverage, LexiconViewState } from "./model.ts";
 

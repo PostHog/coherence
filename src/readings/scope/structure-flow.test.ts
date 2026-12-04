@@ -20,7 +20,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 import { answer, answerStructure } from "../query/query.ts";
 import { buildScopePage } from "./build.ts";

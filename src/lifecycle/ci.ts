@@ -29,7 +29,7 @@ import type { CiStep } from "../plugins/plugin.ts";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import type { Io } from "../core/index.ts";
-import { isCoherenceItself, PACKAGE_NAME } from "./project.ts";
+import { isCoherenceItself, PACKAGE_NAME } from "../lexicon/index.ts";
 import { LOCKFILES, type PackageManager as AnyManager } from "../core/index.ts";
 
 export const CI_HOSTS = ["github"] as const;

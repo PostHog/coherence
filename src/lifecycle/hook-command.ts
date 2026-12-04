@@ -6,7 +6,8 @@
  * runs before any Node resolver exists; it builds no path to open.
  */
 
-import { PACKAGE_NAME, SIBLING } from "./project.ts";
+import { PACKAGE_NAME } from "../lexicon/index.ts";
+import { SIBLING } from "./project.ts";
 
 /** Whether a command is Coherence's hook for `event`: this tool's binary or its own src/cli.ts, followed by hook <event> (hook-antigravity <event> for Antigravity), as install's ownership test reads it. */
 export function isOwnHook(command: unknown, event: string): boolean {

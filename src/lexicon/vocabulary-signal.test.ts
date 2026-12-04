@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { attention, attentionText, lexiconCoverage, type Coverage } from "./lexicon-coverage.ts";
-import { runHook } from "./hook.ts";
+import { runHook } from "../lifecycle/hook.ts";
 import { stopWarmServers } from "../enforcement/server-fixture.ts";
 import { lexiconWorkCommand } from "./lexicon-cli.ts";
 import { FUNCTION_WORDS, STOPLIST } from "./stoplist.ts";

@@ -22,7 +22,7 @@ import {
   loadProjectLexicons,
   projectLexiconPath,
 } from "./project.ts";
-import { parseLexicon as parseScopeLexicon } from "../readings/scope/model.ts";
+import { parseLexiconDocument as parseScopeLexicon } from "./schema.ts";
 
 export interface Who {
   session: string;

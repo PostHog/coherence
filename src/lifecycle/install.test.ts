@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cliName, HOOK_EVENTS, REFUSE_EXIT } from "./hook.ts";
 import { budget } from "../enforcement/test-budgets.ts";
-import { PACKAGE_NAME } from "./project.ts";
+import { PACKAGE_NAME } from "../lexicon/index.ts";
 import { ANTIGRAVITY_WRITER_MATCHER, CLAUDE_WRITER_MATCHER } from "./host-tools.ts";
 import { ANTIGRAVITY_EVENTS } from "./hook-events.ts";
 import { modInstalled, ownModLinked } from "./mod-install.ts";

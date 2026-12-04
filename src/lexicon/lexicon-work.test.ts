@@ -28,7 +28,8 @@ import {
 import { loadJournal } from "../journal/store.ts";
 import { COHERENCE_LEXICON, PACKAGE_NAME } from "./project.ts";
 import { loadLexicon } from "./lexicon.ts";
-import { parseLexicon as parseScopeLexicon, type LexiconCoverage } from "../readings/scope/model.ts";
+import { parseLexiconDocument as parseScopeLexicon } from "./schema.ts";
+import type { LexiconCoverage } from "../readings/scope/model.ts";
 
 const who = { session: "lexicon-test", agent: "test" };
 function fixture(): string {
@@ -414,7 +415,7 @@ test("lexicon draft and fixed queries work without specs or an existing domain l
 });
 
 test("lexicon lifecycle uses child identities and installed roots, and advances changed contexts only after delivery", async () => {
-  const { runHook, writtenFiles } = await import("./hook.ts");
+  const { runHook, writtenFiles } = await import("../lifecycle/hook.ts");
   const root = fixture();
   try {
     mkdirSync(join(root, ".codex"));
@@ -545,7 +546,7 @@ test("Scope and the fixed lexicon query expose the same live sense evidence and 
 test("an installed hook command locates its project from a non-git subdirectory for both hosts", async () => {
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
-  const { cli } = await import("./cli-fixture.ts");
+  const { cli } = await import("../lifecycle/cli-fixture.ts");
   const root = fixture();
   try {
     writeFileSync(

@@ -40,14 +40,14 @@ import { loadJournal } from "../../journal/store.ts";
 import { keptDeclines, tuningAt, tuningProposals } from "../mirrors/advice.ts";
 import { lastMirrorsScope } from "../mirrors/recorded.ts";
 import { WORK_DIR, foldOrders, loadWork as loadWorkRecords, workDir } from "../../journal/work.ts";
-import { COHERENCE_LEXICON, projectLexiconPath } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON, parseLexiconDocument as parseLexicon, projectLexiconPath } from "../../lexicon/index.ts";
 import { loadSpecModel, projectPractices, type SpecModel } from "../../spec/model.ts";
 import { KERNEL_PREFIX } from "../../spec/practices.ts";
 import { pageCoverage } from "./coverage-reading.ts";
 import type { ReliefReading } from "../relief/relief.ts";
 import type { ReliefLayout } from "./relief/layout.ts";
 import { windowJournal, windowRuns } from "./derive.ts";
-import { parseLexicon, type CoverageUnread, type Lexicon, type LexiconCoverage, type InterfaceReading, type Ladder, type PracticesData, type LadderRung, type Layer, type ShellState, type SpecData, type StructurePreview, type WorkData } from "./model.ts";
+import type { CoverageUnread, Lexicon, LexiconCoverage, InterfaceReading, Ladder, PracticesData, LadderRung, Layer, ShellState, SpecData, StructurePreview, WorkData } from "./model.ts";
 import { DEFAULT_VIEW, VIEWS } from "./shell.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));

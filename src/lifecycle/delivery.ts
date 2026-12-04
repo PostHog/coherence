@@ -20,9 +20,7 @@ import { CONTEXT_BUDGET, HOOK_EVENTS, changedFiles, gapReading, startReading, ty
 import { readGapBaseline } from "../readings/scope/gaps.ts";
 import { busiestFolder, undeclaredNow } from "../readings/scope/undeclared.ts";
 import type { HostStatus } from "./install.ts";
-import { loadProjectLexicons } from "./project.ts";
-import { attention, type Coverage } from "./lexicon-coverage.ts";
-import { deliveredText } from "./lexicon.ts";
+import { attention, deliveredText, loadProjectLexicons, type Coverage } from "../lexicon/index.ts";
 
 export type Reading = "orient" | "peer feed" | "practice" | "regulate";
 

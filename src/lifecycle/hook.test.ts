@@ -15,9 +15,9 @@ import { BOUNDARY_RULE, CONTEXT_BUDGET, VOCABULARY_TOKENS, HOOK_EVENTS, INSTRUCT
 import { hookInputOf, runAntigravityHook } from "./antigravity.ts";
 import { stopWarmServers } from "../enforcement/server-fixture.ts";
 import { TRACES_DIR, recordReadTrace, recordWriteTrace } from "../economy/trace.ts";
-import { COHERENCE_LEXICON, installedRoot, PACKAGE_NAME } from "./project.ts";
+import { installedRoot } from "./project.ts";
 import { ATTRIBUTES_FILE, ATTRIBUTES_TEXT, EARLIER_IGNORE_TEXTS, IGNORE_FILE, IGNORE_TEXT } from "./state-files.ts";
-import { loadLexicon, rejectedNames, tokenEstimate } from "./lexicon.ts";
+import { COHERENCE_LEXICON, loadLexicon, PACKAGE_NAME, rejectedNames, tokenEstimate } from "../lexicon/index.ts";
 import { cli } from "./cli-fixture.ts";
 import { gapProject } from "../readings/scope/gaps-fixture.ts";
 import { undeclaredProject } from "../readings/scope/undeclared-fixture.ts";

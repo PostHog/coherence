@@ -43,10 +43,26 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Io } from "./core/index.ts";
-import { deliveredText, renderCompact, renderCompactWithin, tokenEstimate } from "./lifecycle/lexicon.ts";
+import {
+  clashText,
+  deliveredText,
+  formatReport,
+  hasFindings,
+  isCoherenceItself,
+  lastNamed,
+  LEXICON_WORK_USAGE,
+  lexiconWorkCommand,
+  loadProjectLexicons,
+  PACKAGE_NAME,
+  recordVetter,
+  renderCompact,
+  renderCompactWithin,
+  runCheck,
+  tokenEstimate,
+} from "./lexicon/index.ts";
 import type { HookResult } from "./lifecycle/hook.ts";
 import type { Host } from "./lifecycle/hosts.ts";
-import { isCoherenceItself, loadProjectLexicons, PACKAGE_NAME, projectRoot } from "./lifecycle/project.ts";
+import { projectRoot } from "./lifecycle/project.ts";
 import type { SettingsRoot } from "./lifecycle/install.ts";
 import type { ModStep } from "./lifecycle/mod-install.ts";
 import { keepAttributes, keepIgnore, STATE_DIR } from "./lifecycle/state-files.ts";
@@ -56,8 +72,7 @@ import { reachNote, refreshLatest, startUpdateCheck, versionText } from "./lifec
 
 // Each verb loads its own modules when it runs: a hook pays for the hook alone, never for every command the binary knows.
 async function usage(): Promise<string> {
-  const [{ LEXICON_WORK_USAGE }, { SPEC_USAGE }, { SCAFFOLD_USAGE }, { ENFORCEMENT_USAGE }, { ECONOMY_USAGE }, { BOUNDARIES_USAGE }, { QUERY_USAGE }, { SCOPE_USAGE }, { HOOK_EVENTS, ANTIGRAVITY_EVENTS }, { HOSTS }, { CI_USAGE }, { TELEMETRY_USAGE }, { JOURNAL_USAGE }] = await Promise.all([
-    import("./lifecycle/lexicon-cli.ts"),
+  const [{ SPEC_USAGE }, { SCAFFOLD_USAGE }, { ENFORCEMENT_USAGE }, { ECONOMY_USAGE }, { BOUNDARIES_USAGE }, { QUERY_USAGE }, { SCOPE_USAGE }, { HOOK_EVENTS, ANTIGRAVITY_EVENTS }, { HOSTS }, { CI_USAGE }, { TELEMETRY_USAGE }, { JOURNAL_USAGE }] = await Promise.all([
     import("./spec/cli.ts"),
     import("./scaffold/cli.ts"),
     import("./enforcement/cli.ts"),
@@ -226,7 +241,6 @@ async function lexiconCommand(call: CommandCall, args: string[], root: string): 
     out: (line) => call.stdout.write(line + "\n"),
     err: (line) => call.stderr.write(line + "\n"),
   };
-  const { lexiconWorkCommand } = await import("./lifecycle/lexicon-cli.ts");
   if (args[0] === "--help") return lexiconWorkCommand(["help"], io);
   if (args[0] && !args[0].startsWith("--")) return lexiconWorkCommand(args, io);
   const { flags, positionals } = parse(args, new Set());
@@ -236,11 +250,9 @@ async function lexiconCommand(call: CommandCall, args: string[], root: string): 
     return 1;
   }
   const { coherence, project, clashes = [] } = await loadProjectLexicons(root);
-  const { clashText } = await import("./plugins/lexicon.ts");
   // A plugin concept another layer already names stays out of the stack until the project settles it: said here, as spec --check says it.
   for (const clash of clashes) call.stderr.write(`lexicon stack: ${clashText(clash)}\n`);
   if (flags.has("check")) {
-    const { formatReport, hasFindings, runCheck } = await import("./lifecycle/check.ts");
     const report = await runCheck({ root, paths: positionals, coherence, project });
     call.stdout.write(flags.has("json") ? JSON.stringify(report, null, 2) + "\n" : formatReport(report));
     return hasFindings(report) ? 1 : 0;
@@ -250,7 +262,7 @@ async function lexiconCommand(call: CommandCall, args: string[], root: string): 
     return 0;
   }
   // In the order the start injection keeps, so what is printed first is what the host's budget trims last.
-  const [{ lastNamed }, { loadJournal }, { CONTEXT_BUDGET, VOCABULARY_TOKENS }] = await Promise.all([import("./lifecycle/lexicon-recency.ts"), import("./journal/store.ts"), import("./lifecycle/hook.ts")]);
+  const [{ loadJournal }, { CONTEXT_BUDGET, VOCABULARY_TOKENS }] = await Promise.all([import("./journal/store.ts"), import("./lifecycle/hook.ts")]);
   const named = lastNamed(loadJournal(root).records, [...coherence.concepts, ...(project?.concepts ?? [])]);
   const own = await isCoherenceItself(root);
   const compact = renderCompact(coherence, project, own, () => true, named);
@@ -584,7 +596,6 @@ async function versionCommand(call: CommandCall, args: string[], root: string): 
 /** The journal's check before a write: a rejected name that binds here, named with what it was rejected for. */
 async function journalVet(root: string): Promise<(record: object) => string[]> {
   const { coherence, project } = await loadProjectLexicons(root);
-  const { recordVetter } = await import("./lifecycle/check.ts");
   const vet = await recordVetter(root, coherence, project);
   return (record) => vet(record).map((f) => `"${f.text}" is rejected for ${f.concept}: ${f.because}`);
 }

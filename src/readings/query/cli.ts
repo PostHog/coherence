@@ -15,8 +15,7 @@
 import { resolve } from "node:path";
 import type { Io } from "../../core/index.ts";
 import { economyFor, queryEconomyCommand, type EconomyOf } from "../../economy/cli.ts";
-import { lexiconCoverage } from "../../lifecycle/lexicon-coverage.ts";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON, lexiconCoverage } from "../../lexicon/index.ts";
 import { buildScopePage, projectNameOf } from "../scope/build.ts";
 import { BUDGET_FLAG_NAMES, budgetFlags, languageServerMemory, readComponentInterfaces, readsOwnBounds, type InterfaceBudget } from "../scope/component-interfaces.ts";
 import type { LanguageAdapter } from "../../adapters/adapter.ts";

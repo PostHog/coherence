@@ -16,7 +16,7 @@ import { flowOf } from "./structure-flow.ts";
 import { makeFixture } from "./check-fixture.ts";
 import { buildScopePage } from "./build.ts";
 import { renderMasthead, renderView } from "./shell.ts";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 
 function entrance(name: string, handler: string, file: string | undefined): SpecEntrance {
   return { name, meaning: name, handler, line: 1, handlerLine: 2, component: "src/server", file } as SpecEntrance;

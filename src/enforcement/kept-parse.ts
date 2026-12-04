@@ -10,7 +10,7 @@
 import { closeSync, mkdirSync, openSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { writeAtomically } from "../core/index.ts";
-import { codeIdentity } from "../enforcement/code-fingerprint.ts";
+import { codeIdentity } from "./code-fingerprint.ts";
 
 /** Where Coherence keeps what it can regenerate: never committed, never read as the project's. */
 export function cacheDir(root: string): string {
@@ -23,7 +23,7 @@ export function cacheDir(root: string): string {
  * edit to that code discards what it kept.
  */
 export function storeVersion(root: string, shape: string, entries: readonly string[]): string {
-  return `${shape}@${codeIdentity(cacheDir(root), ["lifecycle/kept-parse.ts", ...entries])}`;
+  return `${shape}@${codeIdentity(cacheDir(root), ["enforcement/kept-parse.ts", ...entries])}`;
 }
 
 /** An aside older than this was left by a process that died before its rename. */

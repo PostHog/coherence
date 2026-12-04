@@ -1,5 +1,5 @@
 /** Node-only evidence projection. Definitions stay whole; oversized entries are omitted, not rewritten. */
-import { attention, awaitsReview, KEPT_USES_PER_TERM, type Coverage, type VocabularyTerm } from "../../lifecycle/lexicon-coverage.ts";
+import { attention, awaitsReview, KEPT_USES_PER_TERM, type Coverage, type VocabularyTerm } from "../../lexicon/index.ts";
 import type { LexiconCoverage, LexiconEvidenceTerm } from "./model.ts";
 
 export const LEXICON_PAGE_LIMITS = {

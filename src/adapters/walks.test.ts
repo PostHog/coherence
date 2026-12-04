@@ -21,9 +21,8 @@ import { projectFiles, walkBounds, walkedProjectFiles } from "./project-files.ts
 import { pythonFiles } from "../../plugins/python/python.ts";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { sourceFiles } from "../economy/source.ts";
-import { collectFiles } from "../lifecycle/check.ts";
-import { loadLexicon } from "../lifecycle/lexicon.ts";
-import { COHERENCE_LEXICON } from "../lifecycle/project.ts";
+import { collectFiles } from "../lexicon/check.ts";
+import { COHERENCE_LEXICON, loadLexicon } from "../lexicon/index.ts";
 import { findSpecs } from "../spec/model.ts";
 import { detectedEntrances } from "../readings/scope/component-interfaces.ts";
 

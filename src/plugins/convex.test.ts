@@ -17,7 +17,7 @@ import type { RunEntry } from "../enforcement/record.ts";
 import { instrumentFor } from "../adapters/index.ts";
 import { detectEntranceCandidates } from "../adapters/entrance-candidates.ts";
 import { countingFs } from "../lifecycle/fs-count-fixture.ts";
-import { loadProjectLexicons } from "../lifecycle/project.ts";
+import { loadProjectLexicons } from "../lexicon/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { checkPlugin } from "./check.ts";
 import { entranceRules, forProject, pluginWellKnown } from "./languages.ts";

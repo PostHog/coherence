@@ -1116,8 +1116,8 @@ entry also carries `evidence`, the label its manifest gives the form.
 What the interface does not carry yet:
 
 - **Language knowledge still in the core.** The vocabulary's code scan reads
-  many languages' declarations (`src/lifecycle/lexicon-coverage.ts`,
-  `src/lifecycle/check.ts`); entrance detection's package-script rule names
+  many languages' declarations (`src/lexicon/lexicon-coverage.ts`,
+  `src/lexicon/check.ts`); entrance detection's package-script rule names
   the runners it follows, and its pyproject console scripts; declared mirrors
   resolve TypeScript specifiers in `src/lifecycle/mirrors.ts`; a module's own files (a Python package's `__init__`, a Rust module's folder)
   are read in `src/enforcement/check.ts`; run routes pytest; the observation

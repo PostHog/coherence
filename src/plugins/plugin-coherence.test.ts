@@ -89,7 +89,7 @@ function code(text: string): string {
  * machine-written files out of the lexicon's corpus.
  */
 const MAY_NAME: Readonly<Record<string, string>> = {
-  "lifecycle/check.ts": "the lexicon check leaves every ecosystem's lockfiles out of its corpus, a language with a plugin or not",
+  "lexicon/check.ts": "the lexicon check leaves every ecosystem's lockfiles out of its corpus, a language with a plugin or not",
 };
 
 test("the core names no language's files: what a plugin lists as its basis or its module files appears in no core module's code, so knowledge of a language stays in its plugin", () => {

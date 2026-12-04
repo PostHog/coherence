@@ -11,7 +11,6 @@
     "cycle:src/economy->src/readings/scope",
     "cycle:src/economy->src/spec",
     "cycle:src/enforcement->src/journal",
-    "cycle:src/enforcement->src/lifecycle",
     "cycle:src/enforcement->src/observation",
     "cycle:src/enforcement->src/spec",
     "cycle:src/journal->src/economy",
@@ -36,14 +35,12 @@
     "cycle:src/readings/scope->src/lifecycle",
     "cycle:src/spec->src/enforcement",
     "cycle:src/spec->src/journal",
-    "cycle:src/spec->src/lifecycle",
     "layer:src/adapters/project-files.ts->src/lifecycle/hosts.ts",
     "layer:src/economy/closure.ts->src/readings/scope/languages-read.ts",
     "layer:src/economy/mass.ts->src/readings/scope/languages-read.ts",
     "layer:src/economy/trace.ts->src/lifecycle/hook.ts",
     "layer:src/economy/trace.ts->src/lifecycle/host-tools.ts",
     "layer:src/economy/trace.ts->src/readings/scope/background-refresh.ts",
-    "layer:src/enforcement/run-index.ts->src/lifecycle/kept-parse.ts",
     "layer:src/journal/convergence.ts->src/lifecycle/hook-latency.ts",
     "layer:src/journal/verbs.ts->src/lifecycle/telemetry.ts",
     "layer:src/observation/index.ts->src/readings/scope/languages-read.ts",
@@ -79,7 +76,6 @@
     "layer:src/plugins/languages.ts->src/readings/scope/component-interfaces.ts",
     "layer:src/plugins/languages.ts->src/readings/scope/language-data.ts",
     "layer:src/plugins/languages.ts->src/scaffold/boundaries.ts",
-    "layer:src/plugins/lexicon.ts->src/lifecycle/lexicon.ts",
     "layer:src/plugins/plugin.ts->src/economy/source.ts",
     "layer:src/plugins/plugin.ts->src/enforcement/record.ts",
     "layer:src/plugins/plugin.ts->src/lifecycle/mirrors.ts",
@@ -88,8 +84,6 @@
     "layer:src/plugins/plugin.ts->src/scaffold/boundaries.ts",
     "layer:src/plugins/shapes.ts->src/economy/source.ts",
     "layer:src/plugins/shapes.ts->src/enforcement/config.ts",
-    "layer:src/plugins/verify.ts->src/enforcement/totality.ts",
-    "layer:src/spec/model.ts->src/lifecycle/lexicon.ts",
-    "layer:src/spec/model.ts->src/lifecycle/project.ts"
+    "layer:src/plugins/verify.ts->src/enforcement/totality.ts"
   ]
 }

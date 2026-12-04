@@ -27,7 +27,7 @@ import { TypeScriptAdapter } from "../../../plugins/typescript/typescript.ts";
 import { RpcError } from "../../adapters/jsonrpc.ts";
 import { projectFiles } from "../../adapters/project-files.ts";
 import { oldGit } from "../../adapters/old-git-fixture.ts";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 import { answerStructure } from "../query/query.ts";
 import { buildScopePage } from "./build.ts";
 import { proposeClosures, renderProposal, type Proposal } from "../../scaffold/control.ts";

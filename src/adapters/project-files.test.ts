@@ -21,9 +21,8 @@ import { checkChokepoint } from "../enforcement/check.ts";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { computeMass } from "../economy/mass.ts";
 import { sourceFiles } from "../economy/source.ts";
-import { collectFiles } from "../lifecycle/check.ts";
-import { loadLexicon } from "../lifecycle/lexicon.ts";
-import { COHERENCE_LEXICON } from "../lifecycle/project.ts";
+import { collectFiles } from "../lexicon/check.ts";
+import { COHERENCE_LEXICON, loadLexicon } from "../lexicon/index.ts";
 import { editContext } from "../lifecycle/hook.ts";
 
 const TSCONFIG = `{ "compilerOptions": { "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext", "strict": true, "noEmit": true, "allowImportingTsExtensions": true }, "include": ["src/**/*.ts"] }\n`;

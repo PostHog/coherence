@@ -77,8 +77,7 @@ const WHO = ["--session", "s1", "--agent", "alpha"];
 
 test("the work states are the five the lexicon declares for the work order, and none is a rejected name", async () => {
   const { WORK_STATES } = await import("./record.ts");
-  const { loadLexicon, rejectedNames } = await import("../lifecycle/lexicon.ts");
-  const { COHERENCE_LEXICON } = await import("../lifecycle/project.ts");
+  const { COHERENCE_LEXICON, loadLexicon, rejectedNames } = await import("../lexicon/index.ts");
   const raw = JSON.parse(readFileSync(COHERENCE_LEXICON, "utf8")) as { concepts: { name: string; definition: string; detail?: { states?: { list?: string[] } } }[] };
   const order = raw.concepts.find((c) => c.name === "work order");
   assert.ok(order !== undefined, "the lexicon declares the work order");

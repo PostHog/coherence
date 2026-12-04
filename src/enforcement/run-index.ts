@@ -27,7 +27,7 @@
 
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { cacheDir, storeVersion, withLock, writeKept } from "../lifecycle/kept-parse.ts";
+import { cacheDir, storeVersion, withLock, writeKept } from "./kept-parse.ts";
 import { RECORD_SEPARATOR, isPacked, isStoreFile, storeDir } from "../journal/stores.ts";
 import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDeferredEntry } from "./deferred.ts";
 

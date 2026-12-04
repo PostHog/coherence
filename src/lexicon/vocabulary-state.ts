@@ -30,7 +30,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "../core/index.ts";
 import { basename, join } from "node:path";
-import { cacheDir, storeVersion, withLock, writeKept } from "./kept-parse.ts";
+import { cacheDir, storeVersion, withLock, writeKept } from "../enforcement/kept-parse.ts";
 import { boundedTerm, buildTerm, candidacyOf, coverageFingerprint, coverageTotals, digest, lexiconReading, singularForms, type Candidate, type Contribution, type Coverage, type FileTerm, type FileTerms, type TermFacts, type VocabularyTerm, type VocabularyUse } from "./lexicon-coverage.ts";
 import { corpusFiles, NESTED_CHECKOUT, walkRules } from "./check.ts";
 import { projectFiles } from "../adapters/project-files.ts";
@@ -79,7 +79,7 @@ function readJson<T>(path: string): T | undefined {
 async function stateVersion(root: string, layers: { coherence: Lexicon; project: Lexicon | undefined }): Promise<string> {
   const facts = await vocabularyFacts(root);
   const lexicons = createHash("sha256").update(JSON.stringify([layers.coherence, layers.project ?? null, facts])).digest("hex").slice(0, 16);
-  return `${storeVersion(root, SHAPE, ["lifecycle/lexicon-coverage.ts", "lifecycle/vocabulary-state.ts"])}:${lexicons}`;
+  return `${storeVersion(root, SHAPE, ["lexicon/lexicon-coverage.ts", "lexicon/vocabulary-state.ts"])}:${lexicons}`;
 }
 
 function bump(record: Record<string, number>, key: string, by: number): void {

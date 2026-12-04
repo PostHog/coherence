@@ -72,7 +72,7 @@ import { readInterfacesApart, scopeStateApart } from "./apart.ts";
 import type { LanguageAdapter } from "../../adapters/adapter.ts";
 import { isLanguage, type Language } from "../../adapters/index.ts";
 import { readByModel } from "../../spec/model.ts";
-import { DEFAULT_PROJECT_LEXICON, projectLexiconPath } from "../../lifecycle/project.ts";
+import { DEFAULT_PROJECT_LEXICON, projectLexiconPath } from "../../lexicon/index.ts";
 import { JOURNAL_WINDOW, RUN_WINDOW } from "./derive.ts";
 import type { CoverageUnread, InterfaceReading, JournalRecord, LexiconCoverage, RunRecord, ShellState, WorkOrder } from "./model.ts";
 import { runKeyOf } from "./updates.ts";

@@ -14,7 +14,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { COHERENCE_LEXICON } from "../../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../../lexicon/index.ts";
 import { buildScopePage } from "../build.ts";
 import { resolveHash } from "../derive.ts";
 import { makeFixture, type Fixture } from "../check-fixture.ts";

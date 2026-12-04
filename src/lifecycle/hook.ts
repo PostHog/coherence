@@ -77,7 +77,35 @@ import { writeAtomically } from "../core/index.ts";
 import { userCacheDir } from "../core/index.ts";
 import { closeWork, execFile, openWork, readProjectText, spawn } from "../core/index.ts";
 import { promisify } from "node:util";
-import type { CheckReport } from "./check.ts";
+import type { CheckReport, Coverage, Delivered, Lexicon } from "../lexicon/index.ts";
+import {
+  CONFIG_FILE,
+  attentionText,
+  baselinePath,
+  coverageChanges,
+  currentReading,
+  deliverCandidates,
+  editVocabulary,
+  failingRejected,
+  formatReport,
+  hasFindings,
+  headCommit,
+  heldCandidates,
+  holdCandidates,
+  introducedCandidates,
+  isCoherenceItself,
+  keptReading,
+  lastNamed,
+  lexiconCoverage,
+  loadProjectLexicons,
+  pendingCandidates,
+  priorBaseline,
+  real as realSpelling,
+  renderCompactWithin,
+  runCheck,
+  saveBaseline,
+  within,
+} from "../lexicon/index.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
 import type { NoServerAnswer, withWarmAdapter } from "../enforcement/run.ts";
 import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../enforcement/run-index.ts";
@@ -103,17 +131,13 @@ import { chokepointIndex, loadSpecModel, type ChokepointEntry, type SpecModel } 
 import { loadJournal } from "../journal/store.ts";
 import { citesOf, type AnyRecord, type JournalRecord, type Unable } from "../journal/record.ts";
 import { loadOrders, loadWork, ownedIn, type WorkOrder } from "../journal/work.ts";
-import { renderCompactWithin, type Delivered, type Lexicon } from "./lexicon.ts";
-import { lastNamed } from "./lexicon-recency.ts";
-import { CONFIG_FILE, DURABLE_FOLDERS, hookProject, installedRoot, isCoherenceItself, loadProjectLexicons, real as realSpelling, within, type HookProject } from "./project.ts";
+import { DURABLE_FOLDERS, hookProject, installedRoot, type HookProject } from "./project.ts";
 import { keepStateFiles } from "./state-files.ts";
 
-import type { Coverage } from "./lexicon-coverage.ts";
-import { cacheDir } from "./kept-parse.ts";
+import { cacheDir } from "../enforcement/kept-parse.ts";
 import { mirrorBlock, refreshMirrorsInBackground } from "../readings/mirrors/recorded.ts";
 import type { GapState } from "../readings/scope/gaps.ts";
 import { refreshInBackground, refreshUnderWay, structureRefreshSlot } from "../readings/scope/background-refresh.ts";
-import type { coverageChanges } from "./lexicon-cli.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
 import { namesWrittenFiles, writerNaming, writtenNames, writtenTexts } from "./host-tools.ts";
 import { earlierHookLines, OWN_CLI, versionBlock } from "./version.ts";
@@ -226,7 +250,6 @@ function treeKeyPath(root: string, session: string): string {
  * onto a clean tree changes files the listings never name.
  */
 async function treeKey(root: string): Promise<string | undefined> {
-  const { headCommit } = await import("./vocabulary-state.ts");
   const head = headCommit(root);
   if (head === undefined) return undefined;
   const changed = await changedFiles(root);
@@ -246,8 +269,6 @@ async function treeKey(root: string): Promise<string | undefined> {
 
 // The tree is keyed before the reading, so a write during it moves the key and the first prompt reads again.
 async function startVocabulary(root: string): Promise<{ reading: Coverage; keepBaseline: (session: string) => void }> {
-  const { saveBaseline } = await import("./lexicon-cli.ts");
-  const { currentReading } = await import("./vocabulary-state.ts");
   const tree = await treeKey(root);
   const reading = await currentReading(root, await loadProjectLexicons(root));
   const keepBaseline = (session: string): void => {
@@ -582,7 +603,6 @@ export function specStopText(root: string, changed: readonly string[] = [], wall
  */
 export async function lexiconStopText(report: CheckReport | undefined, walls: readonly Unable[] = []): Promise<{ text: string; owed: number }> {
   if (report === undefined) return { text: "", owed: 0 };
-  const { failingRejected, formatReport, hasFindings } = await import("./check.ts");
   if (!hasFindings(report)) return { text: "", owed: 0 };
   const lines = formatReport(report).trimEnd().split("\n");
   const failing = failingRejected(report);
@@ -1221,7 +1241,6 @@ export async function startReading(root: string, input: HookInput = {}, report?:
   // What other sessions settled and left open, which this one did not see happen, rides after the work it owns.
   const carried = carryBlock(journal, loadOrders(root), sessionOf(input), commands);
   const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + (await boundaryBlock(root)) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
-  const { attentionText, lexiconCoverage } = await import("./lexicon-coverage.ts");
   const reading=report ?? await lexiconCoverage(root);
   // The ranked short list, or nothing: a total nobody can act on trains a reader to skip the line.
   const signal=attentionText(reading, commands);
@@ -1322,7 +1341,6 @@ async function vocabularyAtEdit(root: string, changes: ReturnType<typeof coverag
  * stop marks delivered once the line reached the host.
  */
 async function vocabularyAtStop(root: string, reading: Coverage, prior: Record<string, string>): Promise<{ text: string; named: string[] }> {
-  const { coverageChanges, introducedCandidates } = await import("./lexicon-cli.ts");
   const cli = await cliName(root);
   const introduced = introducedCandidates(reading, prior).slice(0, 5);
   const risky = coverageChanges(reading, prior).filter((c) => c.state !== "unresolved").slice(0, 3);
@@ -1356,7 +1374,6 @@ export function feedContext(root: string, input: HookInput): { text: string; com
 async function checkChanged(root: string, paths: readonly string[]): Promise<CheckReport | undefined> {
   if (paths.length === 0) return undefined;
   const { coherence, project } = await loadProjectLexicons(root);
-  const { runCheck } = await import("./check.ts");
   return runCheck({ root, paths: [...paths], coherence, project });
 }
 
@@ -1900,9 +1917,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         // against that state, never the corpus; with no state valid for this code and lexicon, it takes the full reading once, which keeps one.
         // A write no command line shows is read at the stop, which always reads in full.
         const tree = event === "UserPromptSubmit" && session ? await treeKey(root) : undefined;
-        // A tool use that wrote nothing reads no vocabulary, so it loads none of the modules that do.
-        const lexiconCli = event === "UserPromptSubmit" || written.length > 0 ? await import("./lexicon-cli.ts") : undefined;
-        const baseline = session !== undefined && lexiconCli !== undefined && existsSync(lexiconCli.baselinePath(root, session));
+        const baseline = session !== undefined && (event === "UserPromptSubmit" || written.length > 0) && existsSync(baselinePath(root, session));
         // What this event says: a sense at risk, and at a prompt the terms that came to recur without a definition since the last stop.
         let changes: { term: string; component: string; evidence: string; state: string; reason: string }[] = [];
         // The terms edits held for the stop that no stop named: a session that never stopped cleanly is told them at its next prompt.
@@ -1910,8 +1925,6 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         let keep = (): void => {};
         let vocabularyNote = "";
         if (baseline && event === "PostToolUse" && written.length > 0) {
-          const { coverageChanges, heldCandidates, holdCandidates, priorBaseline, saveBaseline } = lexiconCli;
-          const { currentReading, editVocabulary, keptReading } = await import("./vocabulary-state.ts");
           const layers = await loadProjectLexicons(root);
           const prior = priorBaseline(root, session!);
           // The kept vocabulary is an optimization: anything that keeps it from answering falls back to the full reading, which says why.
@@ -1939,8 +1952,6 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
             if (changes.length === 0) keep();
           }
         } else if (baseline && event === "UserPromptSubmit") {
-          const { coverageChanges, introducedCandidates, pendingCandidates, priorBaseline, saveBaseline } = lexiconCli;
-          const { currentReading } = await import("./vocabulary-state.ts");
           // A few names, read apart from the baseline: a prompt over an unchanged tree stays as cheap as it was.
           const held = pendingCandidates(root, session!);
           pending = held.terms;
@@ -1972,7 +1983,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const stdout = JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
         // An override took the feed's and the vocabulary line's place, so neither reached the host and neither advances.
         const delivered = voice.override === undefined && (feed.text !== "" || mirror.text !== "" || specAtEdit.text !== "" || shellAdvice.text !== "" || changes.length > 0 || pending.length > 0 || lastStop !== "");
-        const commit=()=> { if(feed.text) feed.commit(); if(mirror.text) mirror.commit(); if(shellAdvice.text) shellAdvice.commit(); if(specAtEdit.text) specAtEdit.commit(); if(changes.length && session) keep(); if(pending.length && session) lexiconCli?.deliverCandidates(root,session,pending); if(lastStop && session) dropCarry(root,session); };
+        const commit=()=> { if(feed.text) feed.commit(); if(mirror.text) mirror.commit(); if(shellAdvice.text) shellAdvice.commit(); if(specAtEdit.text) specAtEdit.commit(); if(changes.length && session) keep(); if(pending.length && session) deliverCandidates(root,session,pending); if(lastStop && session) dropCarry(root,session); };
         return {stdout:stdout+"\n",stderr:"",exit:0,...(delivered ? {commit} : {})};
       }
       case "Stop":
@@ -2002,8 +2013,6 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const heldModel = specModelOrNull(root);
         const boundary = "error" in heldModel ? { text: "", owed: 0 } : await boundaryStopText(root, changed.files, walls, heldModel);
         const workText = workStopText(root, input);
-        const { baselinePath, deliverCandidates, priorBaseline } = await import("./lexicon-cli.ts");
-        const { currentReading } = await import("./vocabulary-state.ts");
         const reading=session && existsSync(baselinePath(root,session)) ? await currentReading(root, await loadProjectLexicons(root)) : undefined;
         const coverage=reading && session ? await vocabularyAtStop(root, reading, priorBaseline(root, session)) : { text: "", named: [] };
         const coverageText=coverage.text;

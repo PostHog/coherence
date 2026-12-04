@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cli } from "./cli-fixture.ts";
 import { runHook } from "./hook.ts";
-import { PACKAGE_NAME } from "./project.ts";
+import { PACKAGE_NAME } from "../lexicon/index.ts";
 import type { Env } from "./telemetry.ts";
 import {
   CHECK_INTERVAL_MS,

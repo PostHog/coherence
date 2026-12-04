@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { Io } from "../core/index.ts";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../lifecycle/cli-fixture.ts";
 import { lexiconWorkCommand } from "./lexicon-cli.ts";
 import { coverageText, lexiconCoverage } from "./lexicon-coverage.ts";
 

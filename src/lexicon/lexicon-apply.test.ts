@@ -19,10 +19,10 @@ test("an applied proposal's decision text has one writer and one reading: the co
   assert.match(`vocabulary apply ${id} {}`, APPLY_CHOSE, "a record written under an earlier name of the verb still reads as applied: the reading takes any lowercase word before apply");
   const spelled = readdirSync(SRC, { recursive: true })
     .map(String)
-    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("fixtures") && file !== join("lifecycle", "lexicon-coverage.ts"))
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("fixtures") && file !== join("lexicon", "lexicon-coverage.ts"))
     .filter((file) => {
       const code = readFileSync(join(SRC, file), "utf8");
       return code.includes("apply [a-z]p-") || /["'`]lexicon apply (?:\$\{|["'`]\s*\+)/.test(code);
     });
-  assert.deepEqual(spelled, [], "write and read an applied proposal's decision with applyChose and APPLY_CHOSE from src/lifecycle/lexicon-coverage.ts");
+  assert.deepEqual(spelled, [], "write and read an applied proposal's decision with applyChose and APPLY_CHOSE from src/lexicon/lexicon-coverage.ts");
 });

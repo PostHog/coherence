@@ -63,8 +63,8 @@ test("every atomic writeFileSync + renameSync over a .tmp file in src/ passes th
   // Files intentionally allowed to manage their own renameSync beside writeFileSync:
   // - core/atomic-write.ts: the canonical implementation itself
   // - plugins/syntax-trees.ts: isolated parse-store writer (strict userCacheDir-only import guard + O_EXCL 0o600 fd write)
-  // - lifecycle/vocabulary-state.ts: swaps an entire multi-file staging directory atomically under vocabulary.lock (its files use writeKept -> writeAtomically)
-  const ALLOWED = new Set(["core/atomic-write.ts", "plugins/syntax-trees.ts", "lifecycle/vocabulary-state.ts"]);
+  // - lexicon/vocabulary-state.ts: swaps an entire multi-file staging directory atomically under vocabulary.lock (its files use writeKept -> writeAtomically)
+  const ALLOWED = new Set(["core/atomic-write.ts", "plugins/syntax-trees.ts", "lexicon/vocabulary-state.ts"]);
   const walk = (dir: string): string[] =>
     readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
       if (entry.name === "fixtures" || entry.name === "node_modules") return [];
