@@ -1449,7 +1449,9 @@ export interface HookOptions {
    * (the default), `runHook` runs `DEFAULT_CONTRIBUTORS`.
    */
   contributors?: readonly HookContributor[] | undefined;
-  /** Per-contributor timeout in milliseconds (default 60000; <= 0 disables). */
+  /** Whole-hook deadline across all contributors in milliseconds (default 50000, inside the 60 s host kill limit; <= 0 disables). */
+  deadlineMs?: number | undefined;
+  /** Optional per-contributor timeout cap in milliseconds (capped by `deadlineMs`; <= 0 disables). */
   contributorTimeoutMs?: number | undefined;
 }
 
@@ -1473,7 +1475,10 @@ export interface ContributorContext {
   /** Additional project roots when a stop sits above several nested projects. */
   extraProjects: readonly string[];
   writtenFiles: readonly string[];
-  writtenTexts: readonly ContributorWrite[];
+  /** Lazily computed candidate file writes for tool events (zero work when unread). */
+  readonly writtenTexts: readonly ContributorWrite[];
+  /** Aborted when this contributor's timeout or the whole-hook deadline elapses so async work can cancel cleanly. */
+  signal: AbortSignal;
   /** Memoized git working-tree change listing (shared across contributors in one hook invocation). */
   changed: () => Promise<ChangedFiles>;
   /** Memoized `unable` records for this session (shared across contributors in one hook invocation). */
@@ -1510,6 +1515,16 @@ export interface ContributorResult {
 export interface HookContributor {
   readonly id: string;
   readonly events: readonly HookEvent[];
+  /**
+   * When true, a throw or timeout from this contributor at `SubagentStop` fails
+   * closed (refuses once) so a refusal it carried cannot be dropped silently.
+   * Advisory contributors leave this false/unset so their failures stay advisory
+   * and never refuse a stop (preserving the rule that gaps, undeclared entrances,
+   * economy, latency, and Mirrors advice never refuse).
+   */
+  readonly enforces?: boolean | undefined;
+  /** Optional per-event ordering priority (lower runs earlier; ties keep array order; defaults to 0). */
+  readonly priority?: Partial<Record<HookEvent, number>> | undefined;
   run(ctx: ContributorContext): Promise<ContributorResult | void> | ContributorResult | void;
 }
 
@@ -1525,8 +1540,8 @@ const START_EVENT_LIST: readonly HookEvent[] = [...START_EVENTS] as HookEvent[];
 const TOOL_EVENT_LIST: readonly HookEvent[] = [...TOOL_HOOKS] as HookEvent[];
 const STOP_EVENT_LIST: readonly HookEvent[] = ["Stop", "SubagentStop"];
 
-/** Default per-contributor timeout in milliseconds (matches the 60 s host hook timeout; <= 0 disables). */
-const DEFAULT_CONTRIBUTOR_TIMEOUT_MS = 60_000;
+/** Whole-hook deadline across all contributors (50 s, inside the 60 s host hook timeout so Coherence always flushes before SIGKILL). */
+const DEFAULT_HOOK_DEADLINE_MS = 50_000;
 
 /**
  * Session orientation contributor (`SessionStart` / `SubagentStart`):
@@ -1594,7 +1609,7 @@ const changedStatusContributor: HookContributor = {
   async run(ctx) {
     const changed = await ctx.changed();
     if (changed.failure === undefined) return;
-    const line = ctx.reportChangedFailure(changed.failure, "the lexicon check ran over nothing");
+    const line = ctx.reportChangedFailure(changed.failure, "the lexicon check ran over nothing (and changed-file spec and boundary checks did too)");
     return line === undefined ? undefined : { advisory: line };
   },
 };
@@ -1617,6 +1632,7 @@ const regulateCarryContributor: HookContributor = {
 const traceContributor: HookContributor = {
   id: "trace",
   events: ["PostToolUse"],
+  priority: { PostToolUse: -1 },
   run(ctx) {
     if (ctx.session === undefined) return;
     recordReadTrace(ctx.root, ctx.session, ctx.input);
@@ -1628,6 +1644,7 @@ const traceContributor: HookContributor = {
 const feedContributor: HookContributor = {
   id: "feed",
   events: ["UserPromptSubmit", "PostToolUse"],
+  priority: { PostToolUse: -1 },
   run(ctx) {
     const feed = feedContext(ctx.root, ctx.input);
     return feed.text === "" ? undefined : { context: feed.text, commit: feed.commit };
@@ -1638,6 +1655,7 @@ const feedContributor: HookContributor = {
 const editChokepointsContributor: HookContributor = {
   id: "edit-chokepoints",
   events: ["PostToolUse", ...STOP_EVENT_LIST],
+  priority: { PostToolUse: -1 },
   async run(ctx) {
     if (ctx.event === "PostToolUse") {
       const edit = await editContext(ctx.root, ctx.input, { ...ctx.options, host: ctx.host, startedAt: ctx.startedAt });
@@ -1669,6 +1687,7 @@ const editChokepointsContributor: HookContributor = {
 export const specAtEditContributor: HookContributor = {
   id: "spec-at-edit",
   events: ["PostToolUse"],
+  priority: { PostToolUse: -1 },
   async run(ctx) {
     if (ctx.writtenFiles.length === 0) return;
     const { specAlarm } = await import("./spec-at-edit.ts");
@@ -1689,6 +1708,7 @@ export const specAtEditContributor: HookContributor = {
 export const lexiconCheckContributor: HookContributor = {
   id: "lexicon-check",
   events: STOP_EVENT_LIST,
+  enforces: true,
   async run(ctx) {
     const changed = await ctx.changed();
     if (changed.failure !== undefined) {
@@ -1707,6 +1727,7 @@ export const lexiconCheckContributor: HookContributor = {
 const specStopContributor: HookContributor = {
   id: "spec-stop",
   events: STOP_EVENT_LIST,
+  enforces: true,
   async run(ctx) {
     const changed = await ctx.changed();
     const spec = specStopText(ctx.root, changed.files, ctx.walls());
@@ -1720,6 +1741,7 @@ const specStopContributor: HookContributor = {
 const practicePreContributor: HookContributor = {
   id: "practice-pre",
   events: ["PreToolUse"],
+  priority: { PreToolUse: -3 },
   async run(ctx) {
     const cli = await ctx.cli();
     const practice = await withLazyParsers(() =>
@@ -1733,6 +1755,7 @@ const practicePreContributor: HookContributor = {
 const carryOverContributor: HookContributor = {
   id: "carry-over",
   events: ["PreToolUse"],
+  priority: { PreToolUse: -2 },
   async run(ctx) {
     const near = decisionsNear(ctx.root, ctx.session, [...ctx.writtenFiles], await ctx.cli());
     return near.text === "" ? undefined : { context: near.text, commit: near.commit };
@@ -1749,6 +1772,8 @@ const carryOverContributor: HookContributor = {
 export const boundariesContributor: HookContributor = {
   id: "boundaries",
   events: ["SessionStart", ...TOOL_EVENT_LIST, ...STOP_EVENT_LIST],
+  enforces: true,
+  priority: { PostToolUse: -1 },
   async run(ctx) {
     if (ctx.event === "SessionStart") {
       await startParsers();
@@ -1787,6 +1812,7 @@ export const boundariesContributor: HookContributor = {
 const mirrorAlarmContributor: HookContributor = {
   id: "mirror-alarm",
   events: [...START_EVENT_LIST, "PostToolUse", ...STOP_EVENT_LIST],
+  priority: { PostToolUse: -1 },
   async run(ctx) {
     if (ctx.event !== "PostToolUse") {
       await keepMirrorsFromModel(ctx.root);
@@ -1960,6 +1986,7 @@ const latencyContributor: HookContributor = {
 export const mirrorsAdviceContributor: HookContributor = {
   id: "mirrors-advice",
   events: [...TOOL_EVENT_LIST, ...STOP_EVENT_LIST],
+  priority: { PreToolUse: -1, PostToolUse: -1 },
   async run(ctx) {
     if (ctx.event === "PreToolUse") {
       if (ctx.writtenFiles.length === 0 && ctx.writtenTexts.length === 0) return;
@@ -2385,7 +2412,8 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
    */
   async function answer(): Promise<HookResult> {
     const result = await respond();
-    if (options.contributors !== undefined) return result;
+    const activeContributors = options.contributors ?? DEFAULT_CONTRIBUTORS;
+    if (!activeContributors.some((c) => c.id === "orient")) return result;
     if (place?.kind !== "project" || within(place.root, installed ?? given) || !TOOL_HOOKS.has(event) || result.exit !== 0) return result;
     const session = sessionOf(input);
     if (session === undefined || oriented(place.root, session)) return result;
@@ -2423,20 +2451,13 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         : event === "PostToolUse"
           ? keepProjectFilesOf(root, writtenFiles(root, input, host))
           : [];
-    const texts: ContributorWrite[] = TOOL_HOOKS.has(event)
-      ? writtenTexts(input).flatMap(({ name, text }) => {
-          const absolute = resolve(host, name);
-          if (!within(root, absolute)) return [];
-          const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
-          return [{ file, text }];
-        })
-      : [];
     const contributorIds = new Set(contributors.map((c) => c.id));
+    let cachedTexts: readonly ContributorWrite[] | undefined;
     let changedTask: Promise<ChangedFiles> | undefined;
     let cachedWalls: readonly Unable[] | undefined;
     let cachedCli: Promise<string> | undefined;
     let changedFailureReported = false;
-    const ctx: ContributorContext = {
+    const baseCtx = {
       event,
       root,
       host,
@@ -2447,7 +2468,19 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       startedAt: began,
       extraProjects: routed?.kind === "several" ? routed.projects : [],
       writtenFiles: files,
-      writtenTexts: texts,
+      get writtenTexts(): readonly ContributorWrite[] {
+        if (cachedTexts === undefined) {
+          cachedTexts = TOOL_HOOKS.has(event)
+            ? writtenTexts(input).flatMap(({ name, text }) => {
+                const absolute = resolve(host, name);
+                if (!within(root, absolute)) return [];
+                const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+                return [{ file, text }];
+              })
+            : [];
+        }
+        return cachedTexts;
+      },
       changed: () => (changedTask ??= changedFiles(root)),
       walls: () => (cachedWalls ??= unableWalls(root, input)),
       cli: () => (cachedCli ??= cliName(root)),
@@ -2455,40 +2488,74 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       invalidateModel: () => {
         eventModels?.delete(root);
       },
-      hasContributor: (id) => contributorIds.has(id),
-      reportChangedFailure: (failure, note) => {
+      hasContributor: (id: string) => contributorIds.has(id),
+      reportChangedFailure: (failure: string, note: string) => {
         if (changedFailureReported) return undefined;
         changedFailureReported = true;
         return `Changed files: not known (${failure}); ${note}`;
       },
     };
+
+    // Stable sort matching contributors by per-event priority (default 0 preserves array order).
+    const ordered = contributors
+      .filter((c) => c.events.includes(event))
+      .map((c, index) => ({ c, index, p: c.priority?.[event] ?? 0 }))
+      .sort((a, b) => a.p - b.p || a.index - b.index)
+      .map((entry) => entry.c);
+
     const parts: string[] = [];
     let hasRefuse = false;
     let blockStop = false;
     const commits: (() => void)[] = [];
     const alwaysCommits: (() => void)[] = [];
-    const timeoutMs = options.contributorTimeoutMs ?? DEFAULT_CONTRIBUTOR_TIMEOUT_MS;
-    for (const contributor of contributors) {
-      if (!contributor.events.includes(event)) continue;
+    const deadlineMs = options.deadlineMs ?? DEFAULT_HOOK_DEADLINE_MS;
+    const deadlineAt = deadlineMs > 0 ? Date.now() + deadlineMs : undefined;
+    const perCapMs = options.contributorTimeoutMs;
+
+    for (const contributor of ordered) {
+      const controller = new AbortController();
+      const ctx: ContributorContext = Object.create(baseCtx, {
+        signal: { value: controller.signal, enumerable: true },
+      });
+      const remainingDeadline = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+      const effectiveTimeoutMs =
+        remainingDeadline !== undefined && perCapMs !== undefined && perCapMs > 0
+          ? Math.min(remainingDeadline, perCapMs)
+          : remainingDeadline !== undefined
+            ? remainingDeadline
+            : perCapMs !== undefined && perCapMs > 0
+              ? perCapMs
+              : undefined;
+
       let res;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
+        if (effectiveTimeoutMs !== undefined && effectiveTimeoutMs <= 0) {
+          const err = new Error(`hook deadline exceeded (${deadlineMs}ms)`);
+          controller.abort(err);
+          throw err;
+        }
         const task = Promise.resolve(contributor.run(ctx));
         res =
-          timeoutMs > 0
+          effectiveTimeoutMs !== undefined
             ? await Promise.race([
                 task,
                 new Promise<never>((_, reject) => {
-                  timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs);
+                  timer = setTimeout(() => {
+                    const err = new Error(`timed out after ${effectiveTimeoutMs}ms`);
+                    controller.abort(err);
+                    reject(err);
+                  }, effectiveTimeoutMs);
                 }),
               ])
             : await task;
       } catch (error) {
         if (isParsersNotStarted(error)) throw error;
-        // Isolate a failing or timing-out contributor so other contributors still run; at SubagentStop, fail closed so a refusal it carried cannot be dropped.
+        // Isolate a failing or timing-out contributor so other contributors still run.
+        // Only enforcing contributors fail closed at SubagentStop; advisory contributors (gaps, economy, latency, advice, etc.) stay advisory and never refuse a stop.
         const message = `Hook contributor "${contributor.id}" failed: ${error instanceof Error ? error.message : String(error)}`;
         parts.push(message);
-        if (event === "SubagentStop") hasRefuse = true;
+        if (event === "SubagentStop" && contributor.enforces === true) hasRefuse = true;
         continue;
       } finally {
         if (timer !== undefined) clearTimeout(timer);
@@ -2509,72 +2576,69 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     if (session !== undefined && START_EVENTS.has(event) && !within(root, host)) {
       alwaysCommits.push(() => markOriented(root, session));
     }
-    const runAll = (fns: readonly (() => void)[]): (() => void) | undefined =>
-      fns.length > 0
-        ? (): void => {
-            for (const fn of fns) fn();
-          }
-        : undefined;
-    const allCommits = runAll([...alwaysCommits, ...commits]);
-    const activeCommits = runAll(voice.override === undefined ? [...alwaysCommits, ...commits] : alwaysCommits);
-    const alwaysOnly = runAll(alwaysCommits);
 
-    if (hasRefuse && event === "SubagentStop" && input.stop_hook_active !== true) {
-      // The refusal is enforcement: no override reaches its reason, and an append only follows it.
-      const { override: _unheard, ...heard } = voice;
-      const reason = await voiced(root, input, `Regulate found what this session owes; settle it before stopping.\n${parts.join("\n")}`, heard);
-      return { stdout: "", stderr: reason, exit: REFUSE_EXIT, ...(allCommits !== undefined ? { commit: allCommits } : {}) };
-    }
+    const compose = (...fns: readonly ((() => void) | undefined)[]): (() => void) | undefined => {
+      const active = fns.filter((fn): fn is () => void => fn !== undefined);
+      return active.length > 0 ? (): void => { for (const fn of active) fn(); } : undefined;
+    };
+    const allCommits = compose(...alwaysCommits, ...commits);
+    const activeCommits = voice.override === undefined ? allCommits : compose(...alwaysCommits);
+    const alwaysOnly = compose(...alwaysCommits);
+    const stopMessageResult = async (body: string, commitFn?: () => void): Promise<HookResult> => {
+      const message = await voiced(root, input, body === "" ? "" : `Regulate (${event}):\n${body}`, voice);
+      if (message === "") return { stdout: "", stderr: "", exit: 0, ...(commitFn !== undefined ? { commit: commitFn } : {}) };
+      return { stdout: JSON.stringify({ systemMessage: message }) + "\n", stderr: "", exit: 0, ...(commitFn !== undefined ? { commit: commitFn } : {}) };
+    };
+
     if (event === "SubagentStop") {
+      if (hasRefuse && input.stop_hook_active !== true) {
+        // The refusal is enforcement: no override reaches its reason, and an append only follows it.
+        const { override: _unheard, ...heard } = voice;
+        const reason = await voiced(root, input, `Regulate found what this session owes; settle it before stopping.\n${parts.join("\n")}`, heard);
+        return { stdout: "", stderr: reason, exit: REFUSE_EXIT, ...(allCommits !== undefined ? { commit: allCommits } : {}) };
+      }
       // The stop goes through: what this subagent recorded waits for its coordinator's next boundary.
       const parent = typeof input.session_id === "string" && input.session_id !== "" ? input.session_id : undefined;
       if (session !== undefined && parent !== undefined && !isMainThread(input)) leaveReturn(root, parent, session, agentOf(input));
-      const text = parts.join("\n");
-      const message = await voiced(root, input, parts.length === 0 ? "" : `Regulate (${event}):\n${text}`, voice);
-      if (message === "") return { stdout: "", stderr: "", exit: 0, ...(activeCommits !== undefined ? { commit: activeCommits } : {}) };
-      return { stdout: JSON.stringify({ systemMessage: message }) + "\n", stderr: "", exit: 0, ...(activeCommits !== undefined ? { commit: activeCommits } : {}) };
+      return stopMessageResult(parts.join("\n"), activeCommits);
     }
+
     if (event === "Stop") {
-      if (session !== undefined) {
-        // The host shows a stop's systemMessage to the user alone: each line is said once, what the session owes blocks once so
-        // the agent reads it, and the rest is carried into the next prompt, which the agent does read.
-        const fresh = unsaid(root, session, parts);
-        if (fresh.parts.length === 0) return { stdout: "", stderr: "", exit: 0, ...(activeCommits !== undefined ? { commit: activeCommits } : {}) };
-        const freshText = fresh.parts.join("\n");
-        const owes = blockStop || fresh.lines.some((line) => /^Practice \S.* has no enactment since/.test(line));
-        if (owes && input.stop_hook_active !== true) {
-          const reason = await voiced(root, input, `Regulate (Stop): before stopping, record what this session owes.\n${freshText}`, voice);
-          if (reason !== "") {
-            return {
-              stdout: JSON.stringify({ decision: "block", reason }) + "\n",
-              stderr: "",
-              exit: 0,
-              commit: () => {
-                rememberSaid(root, session, fresh.lines, undefined);
-                activeCommits?.();
-              },
-            };
-          }
+      if (session === undefined) return stopMessageResult(parts.join("\n"), activeCommits);
+      // The host shows a stop's systemMessage to the user alone: each line is said once, what the session owes blocks once so
+      // the agent reads it, and the rest is carried into the next prompt, which the agent does read.
+      const fresh = unsaid(root, session, parts);
+      if (fresh.parts.length === 0) return { stdout: "", stderr: "", exit: 0, ...(activeCommits !== undefined ? { commit: activeCommits } : {}) };
+      const freshText = fresh.parts.join("\n");
+      const owes = blockStop || fresh.lines.some((line) => /^Practice \S.* has no enactment since/.test(line));
+      if (owes && input.stop_hook_active !== true) {
+        const reason = await voiced(root, input, `Regulate (Stop): before stopping, record what this session owes.\n${freshText}`, voice);
+        if (reason !== "") {
+          return {
+            stdout: JSON.stringify({ decision: "block", reason }) + "\n",
+            stderr: "",
+            exit: 0,
+            commit: () => {
+              rememberSaid(root, session, fresh.lines, undefined);
+              activeCommits?.();
+            },
+          };
         }
-        const message = await voiced(root, input, `Regulate (Stop):\n${freshText}`, voice);
-        if (message === "") return { stdout: "", stderr: "", exit: 0 };
-        return {
-          stdout: JSON.stringify({ systemMessage: message }) + "\n",
-          stderr: "",
-          exit: 0,
-          commit: () => {
-            rememberSaid(root, session, fresh.lines, message);
-            activeCommits?.();
-          },
-        };
       }
-      const text = parts.join("\n");
-      const message = await voiced(root, input, parts.length === 0 ? "" : `Regulate (Stop):\n${text}`, voice);
-      if (message === "") return { stdout: "", stderr: "", exit: 0, ...(activeCommits !== undefined ? { commit: activeCommits } : {}) };
-      return { stdout: JSON.stringify({ systemMessage: message }) + "\n", stderr: "", exit: 0, ...(activeCommits !== undefined ? { commit: activeCommits } : {}) };
+      const message = await voiced(root, input, `Regulate (Stop):\n${freshText}`, voice);
+      if (message === "") return { stdout: "", stderr: "", exit: 0 };
+      return {
+        stdout: JSON.stringify({ systemMessage: message }) + "\n",
+        stderr: "",
+        exit: 0,
+        commit: () => {
+          rememberSaid(root, session, fresh.lines, message);
+          activeCommits?.();
+        },
+      };
     }
-    const body = parts.join("\n");
-    const context = await voiced(root, input, body, voice);
+
+    const context = await voiced(root, input, parts.join("\n"), voice);
     if (context === "") return { stdout: "", stderr: "", exit: 0, ...(alwaysOnly !== undefined ? { commit: alwaysOnly } : {}) };
     return {
       stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n",

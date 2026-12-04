@@ -48,7 +48,7 @@ if (result.stdout) process.stdout.write(result.stdout);
 result.commit?.();
 ```
 
-`createHookRunner` delegates through `runHook`, so project root confinement (exit 78), work metering, hook voice files, commit-after-write callbacks, and `SubagentStop` refusals (exit 2 when `stop_hook_active` is not set) stay enforced in one chokepoint.
+`createHookRunner` delegates through `runHook`, so project root confinement (exit 78), work metering, hook voice files, commit-after-write callbacks, `Stop` deduplication/carry-over, nested-project lazy orient (when `orient` is in the contributor list), whole-hook deadlines with `ctx.signal` cancellation (`deadlineMs`, default 50 s), and `SubagentStop` refusals (exit 2 when `stop_hook_active` is not set) stay enforced in one chokepoint. Enforcing contributors (`enforces: true`) fail closed on throw or timeout at `SubagentStop`; advisory contributors stay advisory.
 
 Built-in contributors:
 - `boundariesContributor`: layer, cycle, and exposed-surface checks across `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`, and `SubagentStop`.

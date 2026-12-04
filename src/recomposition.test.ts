@@ -232,20 +232,21 @@ test("every package subpath export ships matching built .js and .d.ts with valid
 
 test("createHookRunner runs only its registered contributors, isolates a throwing contributor from a refusal, and reports git failures instead of a clean tree", async () => {
   const root = scratch("hooks");
-  write(root, "coherence.config.json", JSON.stringify({ language: "typescript" }));
+  write(root, "coherence.config.json", JSON.stringify({ language: "typescript", lexicon: "docs/lexicon.json" }));
   write(
     root,
     "docs/lexicon.json",
     JSON.stringify({
+      project: "recomp",
       version: 1,
       concepts: [
         {
           name: "widget",
           definition: "A unit of work.",
           aliases: [],
-          rejected: [{ name: "gadget", because: "use widget instead" }],
         },
       ],
+      rejected: [{ concept: "gadget", because: "use widget instead" }],
     }),
   );
   write(
@@ -332,7 +333,8 @@ test("createHookRunner runs only its registered contributors, isolates a throwin
   assert.match(startCtx, /Boundaries:/, "boundariesContributor emits layer/surface summary");
   assert.doesNotMatch(startCtx, /Use these names/, "unregistered full orient must not run");
 
-  // PreToolUse with an edit introducing BOTH an internal boundary import AND a restated constant.
+  // PreToolUse with an edit introducing BOTH an internal boundary import AND a restated constant:
+  // pin the exact section order against #207 ([advice, boundary] + appended custom last).
   const badEdit = 'import { secret } from "../low/internal.ts";\nexport const h = "X-Coherence-Test-Token";\nexport const v = secret;\n';
   const preRes = await run(
     "PreToolUse",
@@ -344,50 +346,96 @@ test("createHookRunner runs only its registered contributors, isolates a throwin
   assert.match(preCtx, /Boundary/, "boundariesContributor flags internal import on PreToolUse");
   assert.match(preCtx, /API_TOKEN_HEADER/, "mirrorsAdviceContributor flags restated constant on PreToolUse");
   assert.match(preCtx, /Custom contributor active\./, "custom contributor context merged in order");
+  assert.ok(
+    preCtx.indexOf("API_TOKEN_HEADER") < preCtx.indexOf("Boundary") && preCtx.indexOf("Boundary") < preCtx.indexOf("Custom contributor active."),
+    `PreToolUse section order must match [advice, boundary, custom], got:\n${preCtx}`,
+  );
   assert.equal(customCommitted, false, "commit callback must NOT run before stdout write");
   preRes.commit?.();
   assert.equal(customCommitted, true, "commit callback runs once explicitly committed");
 
-  // Write the boundary violation to disk and check SubagentStop refusal (exit 2) vs stop_hook_active (exit 0).
+  // Production runHook on PreToolUse emits the exact same [advice, boundary] order.
+  const prodPre = await runHook(
+    "PreToolUse",
+    { cwd: root, session_id: "sess-prod-order", tool_name: "Write", tool_input: { file_path: join(root, "src/high/app.ts"), content: badEdit } },
+    root,
+  );
+  assert.equal(prodPre.exit, 0);
+  const prodPreCtx = (JSON.parse(prodPre.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+  assert.ok(
+    prodPreCtx.indexOf("API_TOKEN_HEADER") < prodPreCtx.indexOf("Boundary"),
+    `production PreToolUse must emit Mirrors advice before Boundary, got:\n${prodPreCtx}`,
+  );
+
+  // Write BOTH a boundary violation AND a rejected lexicon term ("gadget") in prose/comment to disk,
+  // and pin Stop/SubagentStop order: Lexicon check must precede Boundaries (matching #207).
+  write(root, "src/high/app.ts", `// gadget note\n${badEdit}`);
+  const prodStopOrder = await runHook("SubagentStop", { cwd: root, session_id: "sess-stop-order" }, root);
+  assert.equal(prodStopOrder.exit, 2);
+  assert.ok(
+    prodStopOrder.stderr.indexOf("Lexicon check:") >= 0 &&
+      prodStopOrder.stderr.indexOf("Boundaries:") > prodStopOrder.stderr.indexOf("Lexicon check:"),
+    `SubagentStop must emit Lexicon check before Boundaries, got:\n${prodStopOrder.stderr}`,
+  );
+
+  // Restore badEdit (boundary violation only) for focused contributor tests.
   write(root, "src/high/app.ts", badEdit);
   const stopRefuse = await run("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
   assert.equal(stopRefuse.exit, 2, "unbaselined boundary violation refuses SubagentStop with exit 2");
   assert.match(stopRefuse.stderr, /Boundaries:/);
 
-  // A throwing contributor beside boundariesContributor must NOT drop the refusal, and a lone throwing
-  // or timing-out contributor at SubagentStop fails closed (exit 2) while staying advisory on PreToolUse.
-  const brokenContributor: HookContributor = {
-    id: "boom",
+  // Enforcing vs advisory throw semantics at SubagentStop:
+  // - An advisory contributor (enforces omitted/false) throwing stays advisory (exit 0) and never refuses a stop.
+  // - An enforcing contributor (enforces: true) throwing or timing out fails closed (exit 2) while keeping other contributors running.
+  const advisoryCrash: HookContributor = {
+    id: "advisory-boom",
     events: ["PreToolUse", "SubagentStop"],
     run() {
-      throw new Error("simulated third-party crash");
+      throw new Error("simulated advisory crash");
     },
   };
-  const resilientRun = createHookRunner([boundariesContributor, brokenContributor]);
+  const enforcingCrash: HookContributor = {
+    id: "enforcing-boom",
+    events: ["PreToolUse", "SubagentStop"],
+    enforces: true,
+    run() {
+      throw new Error("simulated enforcing crash");
+    },
+  };
+  const resilientRun = createHookRunner([boundariesContributor, advisoryCrash]);
   const isolatedRes = await resilientRun("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
   assert.equal(isolatedRes.exit, 2, "a throwing contributor must never sink another contributor's SubagentStop refusal");
   assert.match(isolatedRes.stderr, /Boundaries:/);
-  assert.match(isolatedRes.stderr, /Hook contributor "boom" failed: simulated third-party crash/);
+  assert.match(isolatedRes.stderr, /Hook contributor "advisory-boom" failed: simulated advisory crash/);
 
-  const loneCrashPre = await createHookRunner([brokenContributor])("PreToolUse", { cwd: root, session_id: "sess-1" }, root);
-  assert.equal(loneCrashPre.exit, 0, "a throwing contributor on PreToolUse stays advisory");
-  const loneCrashPreCtx = (JSON.parse(loneCrashPre.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
-  assert.match(loneCrashPreCtx, /Hook contributor "boom" failed: simulated third-party crash/);
+  const loneAdvisoryStop = await createHookRunner([advisoryCrash])("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
+  assert.equal(loneAdvisoryStop.exit, 0, "a throwing advisory contributor must NOT refuse SubagentStop");
+  assert.match(loneAdvisoryStop.stdout, /Hook contributor \\"advisory-boom\\" failed: simulated advisory crash/);
 
-  const loneCrashStop = await createHookRunner([brokenContributor])("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
-  assert.equal(loneCrashStop.exit, 2, "a lone throwing contributor at SubagentStop fails closed so its refusal cannot be lost");
-  assert.match(loneCrashStop.stderr, /Hook contributor "boom" failed: simulated third-party crash/);
+  const loneEnforcingPre = await createHookRunner([enforcingCrash])("PreToolUse", { cwd: root, session_id: "sess-1" }, root);
+  assert.equal(loneEnforcingPre.exit, 0, "a throwing contributor on PreToolUse stays advisory");
+  const loneEnforcingPreCtx = (JSON.parse(loneEnforcingPre.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+  assert.match(loneEnforcingPreCtx, /Hook contributor "enforcing-boom" failed: simulated enforcing crash/);
 
+  const loneEnforcingStop = await createHookRunner([enforcingCrash])("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
+  assert.equal(loneEnforcingStop.exit, 2, "a lone throwing enforcing contributor at SubagentStop fails closed so its refusal cannot be lost");
+  assert.match(loneEnforcingStop.stderr, /Hook contributor "enforcing-boom" failed: simulated enforcing crash/);
+
+  // Timeout & whole-hook deadline pass an AbortSignal that aborts when elapsed, preventing leaked background work.
+  let observedSignal: AbortSignal | undefined;
   const hangingContributor: HookContributor = {
     id: "hang",
     events: ["SubagentStop"],
-    run() {
+    enforces: true,
+    run(ctx) {
+      observedSignal = ctx.signal;
       return new Promise(() => {});
     },
   };
   const trailingRefusal: HookContributor = {
     id: "trailing-refuse",
     events: ["SubagentStop"],
+    enforces: true,
     run() {
       return { refuse: "Trailing refusal preserved." };
     },
@@ -398,9 +446,52 @@ test("createHookRunner runs only its registered contributors, isolates a throwin
     root,
     { contributorTimeoutMs: 40 },
   );
-  assert.equal(timedOutRes.exit, 2, "a hanging contributor times out, fails closed, and still runs later contributors");
-  assert.match(timedOutRes.stderr, /Hook contributor "hang" failed: timed out after 40ms/);
+  assert.equal(timedOutRes.exit, 2, "a hanging enforcing contributor times out, fails closed, and still runs later contributors");
+  assert.equal(observedSignal?.aborted, true, "ctx.signal must be aborted on timeout so contributors can cancel work");
+  assert.match(timedOutRes.stderr, /Hook contributor "hang" failed: timed out after/);
   assert.match(timedOutRes.stderr, /Trailing refusal preserved\./);
+
+  // Whole-hook deadline applies across all contributors rather than giving each a fresh budget.
+  let afterDeadlineRan = false;
+  const afterDeadline: HookContributor = {
+    id: "after-deadline",
+    events: ["SubagentStop"],
+    run() {
+      afterDeadlineRan = true;
+    },
+  };
+  const deadlineRes = await createHookRunner([hangingContributor, afterDeadline])(
+    "SubagentStop",
+    { cwd: root, session_id: "sess-1" },
+    root,
+    { deadlineMs: 40 },
+  );
+  assert.equal(deadlineRes.exit, 2);
+  assert.equal(afterDeadlineRan, false, "contributors after an exhausted whole-hook deadline must not start");
+  assert.match(deadlineRes.stderr, /hook deadline exceeded \(40ms\)/);
+
+  // Nested project lazy orient: createHookRunner([...DEFAULT_CONTRIBUTORS, custom]) preserves lazy orient on first tool use,
+  // while a minimal runner without orient does not inject full orient.
+  const nestedHost = scratch("nested-host");
+  write(nestedHost, ".claude/settings.json", "{}\n");
+  const nestedProj = join(nestedHost, "packages", "sub");
+  write(nestedProj, "coherence.config.json", JSON.stringify({ language: "typescript" }));
+  write(nestedProj, "Sub.spec.md", "# Sub\n\nNested project.\n");
+  write(nestedProj, "src/index.ts", "export const x = 1;\n");
+  const nestedWithOrient = await createHookRunner([...DEFAULT_CONTRIBUTORS, custom])(
+    "PreToolUse",
+    { cwd: nestedProj, session_id: "sess-nested-orient", tool_name: "Read", tool_input: { file_path: join(nestedProj, "src/index.ts") } },
+    nestedHost,
+  );
+  assert.equal(nestedWithOrient.exit, 0);
+  assert.match(nestedWithOrient.stdout, /Sub\.spec\.md|session sess-nested-orient|Use these names/, "runner with orient lazily orients nested project");
+  const nestedWithoutOrient = await createHookRunner([boundariesContributor])(
+    "PreToolUse",
+    { cwd: nestedProj, session_id: "sess-nested-min", tool_name: "Read", tool_input: { file_path: join(nestedProj, "src/index.ts") } },
+    nestedHost,
+  );
+  assert.equal(nestedWithoutOrient.exit, 0);
+  assert.equal(nestedWithoutOrient.stdout, "", "minimal runner without orient must not inject full orient on nested project");
 
   const stopActive = await run("SubagentStop", { cwd: root, session_id: "sess-1", stop_hook_active: true }, root);
   assert.equal(stopActive.exit, 0, "stop_hook_active prevents refusal loop");
