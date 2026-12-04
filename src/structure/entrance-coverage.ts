@@ -21,10 +21,10 @@
  * the query and orient read the same derivation.
  */
 
-import type { EntranceCandidate } from "../../adapters/entrance-candidates.ts";
-import { derived, type CandidateRule } from "./language-data.ts";
-import type { SpecComponent } from "./model.ts";
-import { NAMED_SYMBOL } from "../../spec/named.ts";
+import type { EntranceCandidate } from "../adapters/entrance-candidates.ts";
+import { derived, type CandidateRule } from "../plugins/language-data.ts";
+import type { EntranceComponentSpec } from "./types.ts";
+import { NAMED_SYMBOL } from "../spec/named.ts";
 
 /**
  * The rules, per language, each with its plural and what it detects: the
@@ -84,7 +84,7 @@ function coverageSameFile(a: string | undefined, b: string): boolean {
 }
 
 /** The coverage of `candidates` by every entrance the spec declares. Undefined when nothing was detected by an older reading (no candidates recorded). */
-export function coverageOf(components: readonly Pick<SpecComponent, "folder" | "entrances">[], candidates: readonly EntranceCandidate[] | undefined): EntranceCoverage | undefined {
+export function coverageOf(components: readonly EntranceComponentSpec[], candidates: readonly EntranceCandidate[] | undefined): EntranceCoverage | undefined {
   if (candidates === undefined) return undefined;
   const symbols = new Set(candidates.map((c) => c.symbol).filter((s) => s !== ""));
   const coveredBy = new Map<EntranceCandidate, number[]>();

@@ -39,7 +39,7 @@ import type { Definition, LanguageAdapter } from "../adapters/adapter.ts";
 import { projectListing, projectSites } from "../adapters/project-files.ts";
 import type { Language } from "../adapters/index.ts";
 import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
-import { DECLARED_NOT_READ } from "../readings/scope/languages-read.ts";
+import { DECLARED_NOT_READ } from "../plugins/languages-read.ts";
 import { loadSpecModel, type ModelInvariant, type SpecModel } from "../spec/model.ts";
 import { describeChanged, type WorkingChange } from "./change.ts";
 import { componentOf, declarationsOf, importsOf, isTest, sourceFiles, toRelative } from "./source.ts";

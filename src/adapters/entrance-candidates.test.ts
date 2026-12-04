@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
-import { CANDIDATE_RULES } from "../readings/scope/entrance-coverage.ts";
+import { CANDIDATE_RULES } from "../structure/pure.ts";
 import { detectEntranceCandidates, type EntranceCandidate } from "./entrance-candidates.ts";
 import { entranceName } from "../scaffold/entrances.ts";
 import { readEnforcementConfig } from "../enforcement/config.ts";

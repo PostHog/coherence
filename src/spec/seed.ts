@@ -8,13 +8,11 @@
  */
 
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const here = dirname(fileURLToPath(import.meta.url));
+import { resolve } from "node:path";
+import { PACKAGE_ROOT } from "../core/index.ts";
 
 /** The seed that travels with this package. */
-export const CHECKLIST_SEED = resolve(here, "..", "..", "docs", "checklist-seed.json");
+export const CHECKLIST_SEED = resolve(PACKAGE_ROOT, "docs", "checklist-seed.json");
 
 export interface Shape {
   shape: string;

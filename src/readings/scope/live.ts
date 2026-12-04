@@ -67,7 +67,7 @@ import { STORE_NAMES, storeOfPath, type RecordStore } from "../../journal/stores
 import { FROM_SOURCES, SOURCE_FOLDER, buildShell, forgetPageBundle, isPageSource, loadMirrorsData, loadMirrorsTuning, rootOptions, windowState, type BuildOptions, type Shell } from "./build.ts";
 import { MIRRORS_DIR } from "../mirrors/recorded.ts";
 import { coverageOffLoop, type CoverageAsk } from "./coverage-reading.ts";
-import { interfaceAdapter, interfaceBounds, readingAdapters } from "./component-interfaces.ts";
+import { interfaceAdapter, interfaceBounds, readingAdapters } from "../../structure/index.ts";
 import { readInterfacesApart, scopeStateApart } from "./apart.ts";
 import type { LanguageAdapter } from "../../adapters/adapter.ts";
 import { isLanguage, type Language } from "../../adapters/index.ts";

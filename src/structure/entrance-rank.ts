@@ -36,14 +36,14 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { EntranceCandidate } from "../../adapters/entrance-candidates.ts";
-import type { Language } from "../../adapters/index.ts";
-import { languageOfFile } from "../../adapters/language-files.ts";
-import { declarationsOf, importsOf } from "../../economy/source.ts";
-import { componentHolding, type SpecModel } from "../../spec/model.ts";
+import type { EntranceCandidate } from "../adapters/entrance-candidates.ts";
+import type { Language } from "../adapters/index.ts";
+import { languageOfFile } from "../adapters/language-files.ts";
+import { declarationsOf, importsOf } from "../economy/source.ts";
+import { componentHolding, type SpecModel } from "../spec/model.ts";
 import { chokepointTargets } from "./component-interfaces.ts";
 import { ruleIsRemote } from "./entrance-coverage.ts";
-import { NAMED_SYMBOL } from "../../spec/named.ts";
+import { NAMED_SYMBOL } from "../spec/named.ts";
 
 /** How many of the ranked undeclared entrances scaffold entrances proposes bullets for, unless --all or --first says otherwise. */
 export const FIRST_RANKED = 15;

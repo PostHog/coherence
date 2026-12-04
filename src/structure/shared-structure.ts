@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import { gitEnvironment, gitPlaceOf } from "../../adapters/project-config.ts";
-import { spawnSync } from "../../core/index.ts";
+import { gitEnvironment, gitPlaceOf } from "../adapters/project-config.ts";
+import { spawnSync } from "../core/index.ts";
 
 /** The folder every git worktree of a repository shares for Structure state, and the project's folder within the repository that names what it keeps there. */
 export interface SharedStructure {

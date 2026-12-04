@@ -19,7 +19,7 @@ import { detectEntranceCandidates } from "../adapters/entrance-candidates.ts";
 import { countingFs } from "../lifecycle/fs-count-fixture.ts";
 import { loadProjectLexicons } from "../lexicon/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
-import { checkPlugin } from "./check.ts";
+import { checkPlugin } from "./check/check.ts";
 import { entranceRules, forProject, pluginWellKnown } from "./languages.ts";
 import { BUNDLED_DIR } from "./registry.ts";
 import { generatedApiReferences } from "../../plugins/convex/convex-reach.ts";

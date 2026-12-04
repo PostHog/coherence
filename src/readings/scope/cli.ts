@@ -19,9 +19,9 @@ import { withWarmAdapter } from "../../enforcement/run.ts";
 import type { Io } from "../../core/index.ts";
 import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 import { DEFAULTS, projectNameOf, writeScopePage, type BuildOptions } from "./build.ts";
-import { BUDGET_FLAG_NAMES, BUDGET_FLAGS, budgetFlags, readComponentInterfaces } from "./component-interfaces.ts";
+import { BUDGET_FLAG_NAMES, BUDGET_FLAGS, budgetFlags, readComponentInterfaces } from "../../structure/index.ts";
 import { readAndRecord } from "./gaps.ts";
-import { keptLine } from "./kept-answers.ts";
+import { keptLine } from "../../structure/index.ts";
 import { readRelief, withSnapshotFiles } from "../relief/relief.ts";
 import { LayoutKeeper } from "./relief/layout-store.ts";
 

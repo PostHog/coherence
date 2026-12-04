@@ -28,12 +28,13 @@ import { proposeClosures } from "../../scaffold/control.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 import { queryCommand } from "../query/cli.ts";
 import { answerStructure } from "../query/query.ts";
-import { readComponentInterfaces } from "./component-interfaces.ts";
-import { lastReading, refreshInBackground, STRUCTURE_DIR, structureFingerprint, structureRefreshSlot, structureState } from "./gaps.ts";
+import { readComponentInterfaces } from "../../structure/index.ts";
+import { lastReading, structureFingerprint, structureState } from "./gaps.ts";
+import { STRUCTURE_DIR, refreshInBackground, structureRefreshSlot } from "../../structure/refresh.ts";
 import { bothVerified, mixedProject } from "./mixed-fixture.ts";
 import type { InterfaceReading } from "./model.ts";
 import { flowOf } from "./structure-flow.ts";
-import { undeclaredOf } from "./undeclared.ts";
+import { undeclaredOf } from "../../structure/index.ts";
 
 const ONE_LANGUAGE = { "coherence.config.json": JSON.stringify({ name: "mixed", language: "python" }) };
 

@@ -35,9 +35,9 @@ import {
 } from "../scope/derive.ts";
 import { CORE_RULE, DEFAULT_RULE, NO_CONTROL_NEEDED, NO_TRACED_CONTROL, ROUTE_RULE, CONTROL_WORDS, controlInWords, flowBoundsText, unreadLanguagesText, flowDefaultSelection, flowLabelLines, flowOf, flowPartialText, routeName, trustInWords } from "../scope/structure-flow.ts";
 import type { FlowModel } from "../scope/structure-flow.ts";
-import { candidateRulesOf, coverageLine, groupLine, notDetectedOf } from "../scope/entrance-coverage.ts";
+import { candidateRulesOf, coverageLine, groupLine, notDetectedOf } from "../../structure/pure.ts";
 import { renderOrder } from "../../journal/workVerbs.ts";
-import { BUDGET_FLAGS } from "../scope/component-interfaces.ts";
+import { BUDGET_FLAGS } from "../../structure/index.ts";
 import { coverageUnread, lexiconReviewCommand } from "../scope/model.ts";
 import { MIRRORS_USAGE } from "../mirrors/policy.ts";
 import type { CoverageUnread, LexiconCoverage, RunRecord, ShellState, SpecComponent, SpecInvariant } from "../scope/model.ts";

@@ -13,10 +13,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import type { Io } from "../../core/index.ts";
-import { scaffoldCommand } from "../../scaffold/cli.ts";
-import { loadSpecModel } from "../../spec/model.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import type { Io } from "../core/index.ts";
+import { scaffoldCommand } from "../scaffold/cli.ts";
+import { loadSpecModel } from "../spec/model.ts";
+import { readEnforcementConfig } from "../enforcement/config.ts";
 import { rankEntrances, writesOf } from "./entrance-rank.ts";
 import { orientUndeclaredText, undeclaredOf } from "./undeclared.ts";
 
@@ -61,7 +61,7 @@ function shop(options: { family?: boolean } = {}): { root: string; remove: () =>
   const git = (...args: string[]): void => void execFileSync("git", args, { cwd: root, stdio: "ignore" });
   git("init", "-q");
   git("add", ".");
-  git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "seed");
+  git("-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed");
   return { root, remove: () => rmSync(root, { recursive: true, force: true }) };
 }
 

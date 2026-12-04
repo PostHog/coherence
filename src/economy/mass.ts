@@ -24,7 +24,7 @@ import { readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { parseName } from "../adapters/adapter.ts";
 import { configIgnore, exclusionSummary, walkBounds, walkedProjectFiles } from "../adapters/project-files.ts";
-import { languagesReadLine, scannedLanguagesRead, type LanguagesRead } from "../readings/scope/languages-read.ts";
+import { languagesReadLine, scannedLanguagesRead, type LanguagesRead } from "../plugins/languages-read.ts";
 import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
 import { loadSpecModel, type ModelInvariant, type SpecModel } from "../spec/model.ts";
 import { componentOf, declarationsOf, isSourceFile, isTest, sourceFiles } from "./source.ts";

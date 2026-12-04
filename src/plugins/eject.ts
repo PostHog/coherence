@@ -12,18 +12,16 @@
 
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { CONFIG_FILE } from "../enforcement/config.ts";
 import { CONFIG_NAME } from "../core/index.ts";
 import { MANIFEST } from "./plugin.ts";
+import { PACKAGE_ROOT } from "../core/index.ts";
 import { PACKAGE_SPECIFIER } from "./registry.ts";
 import { moduleSpecifiers } from "./specifiers.ts";
 import { landsWithin } from "./within.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
-
 /** The bundled plugins' sources: plugins/ beside src in a checkout, and beside dist in the published package, which ships them for this. */
-export const PLUGIN_SOURCES = resolve(here, "..", "..", "plugins");
+export const PLUGIN_SOURCES = resolve(PACKAGE_ROOT, "plugins");
 
 /** How a bundled plugin's module names the core, and how an ejected one names it. */
 export const CORE_SPECIFIER = "../../src/plugins/api.ts";

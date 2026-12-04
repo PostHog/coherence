@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { identifierTokens } from "./kept-answers.ts";
 
-const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 test("a text's identifier tokens have one tokenizer: the kept answers' changed files, the word index and the scaffold's declarations read the same tokens", () => {
   const text = "export const $a = b1.c(_d, 2e);";
@@ -14,7 +14,7 @@ test("a text's identifier tokens have one tokenizer: the kept answers' changed f
   assert.deepEqual(identifierTokens("1 2 ."), []);
   const spelled = readdirSync(SRC, { recursive: true })
     .map(String)
-    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("fixtures") && file !== join("readings", "scope", "kept-answers.ts"))
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("fixtures") && file !== join("structure", "kept-answers.ts"))
     .filter((file) => /\/\[A-Za-z_\$\]\[(?:A-Za-z0-9_\$|\\w\$)\]\*\/g/.test(readFileSync(join(SRC, file), "utf8")));
-  assert.deepEqual(spelled, [], "tokenize a text with identifierTokens from src/readings/scope/kept-answers.ts");
+  assert.deepEqual(spelled, [], "tokenize a text with identifierTokens from src/structure/kept-answers.ts");
 });

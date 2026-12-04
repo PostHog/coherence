@@ -3,12 +3,15 @@
  * escape hatch) and the bench job (Coherence's own tree, whose reading grows
  * with every merge and so stays out of the unit suite): one project read
  * exhaustively and through the prefilter, and the two maps compared.
+ *
+ * Kept out of `src/structure/index.ts` so `node:assert/strict` never loads
+ * into production hooks, queries, or worker threads.
  */
 
 import assert from "node:assert/strict";
-import type { LanguageAdapter } from "../../adapters/adapter.ts";
-import { readComponentInterfaces } from "./component-interfaces.ts";
-import type { InterfaceReading } from "./model.ts";
+import type { LanguageAdapter } from "../../src/adapters/adapter.ts";
+import { readComponentInterfaces } from "../../src/structure/index.ts";
+import type { InterfaceReading } from "../../src/structure/pure.ts";
 
 /** Read a project exhaustively and through the prefilter on one server; both readings, and the server closed. */
 export async function bothWays(adapter: LanguageAdapter, root: string): Promise<{ exhaustive: InterfaceReading; filtered: InterfaceReading }> {

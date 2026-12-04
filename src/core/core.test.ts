@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { writeAtomically } from "./index.ts";
+import { PACKAGE_ROOT, writeAtomically } from "./index.ts";
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = resolve(CORE_DIR, "..");
@@ -57,6 +57,9 @@ test("src/core/pure.ts carries no node:* imports, every core module stays inside
   // 3. index.ts loads ./work-meter.ts as its very first static import so child_process metering installs first.
   const indexSpecs = specifiersOf(readFileSync(join(CORE_DIR, "index.ts"), "utf8"));
   assert.equal(indexSpecs[0], "./work-meter.ts", "src/core/index.ts must import ./work-meter.ts first");
+
+  // 4. PACKAGE_ROOT resolves to the package root holding package.json.
+  assert.ok(existsSync(join(PACKAGE_ROOT, "package.json")), `PACKAGE_ROOT must hold package.json: ${PACKAGE_ROOT}`);
 });
 
 test("every atomic writeFileSync + renameSync over a .tmp file in src/ passes through writeAtomically", () => {

@@ -24,7 +24,7 @@ import { sourceFiles } from "../economy/source.ts";
 import { collectFiles } from "../lexicon/check.ts";
 import { COHERENCE_LEXICON, loadLexicon } from "../lexicon/index.ts";
 import { findSpecs } from "../spec/model.ts";
-import { detectedEntrances } from "../readings/scope/component-interfaces.ts";
+import { detectedEntrances } from "../structure/index.ts";
 
 const IGNORE = ["vendor"];
 

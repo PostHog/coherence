@@ -50,16 +50,16 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { LanguageAdapter } from "../adapters/adapter.ts";
-import { computeMass } from "../economy/mass.ts";
-import { declarationsOf, importsOf, isSourceFile } from "../economy/source.ts";
-import { DEFAULT_TEST_FOLDERS } from "../enforcement/config.ts";
-import { performRun } from "../enforcement/run.ts";
-import { detectedEntrances, readComponentInterfaces } from "../readings/scope/component-interfaces.ts";
-import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "./languages.ts";
-import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "./plugin.ts";
-import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "./registry.ts";
-import { proveVia, viaForm } from "./verify.ts";
+import type { LanguageAdapter } from "../../adapters/adapter.ts";
+import { computeMass } from "../../economy/mass.ts";
+import { declarationsOf, importsOf, isSourceFile } from "../../economy/source.ts";
+import { DEFAULT_TEST_FOLDERS } from "../../enforcement/config.ts";
+import { performRun } from "../../enforcement/run.ts";
+import { detectedEntrances, readComponentInterfaces } from "../../structure/index.ts";
+import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "../languages.ts";
+import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "../plugin.ts";
+import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "../registry.ts";
+import { proveVia, viaForm } from "../verify.ts";
 
 /** What a plugin's check.json holds: the project, and what the plugin must answer over it. */
 export interface CheckProject {
@@ -563,7 +563,7 @@ async function mirrorsSlotDutiesOf(plugin: LoadedPlugin, language: string): Prom
           const advice = syntaxOf(language, "mirrorsAdvice");
           if (extractor === undefined || typeof extractor.extract !== "function") problems.push(`syntax.mirrors (${mirrorsAt}) exports no extract() function`);
           else {
-            const { fileMirrorFactsProblems } = await import("../readings/mirrors/mirrors.ts");
+            const { fileMirrorFactsProblems } = await import("../../readings/mirrors/mirrors.ts");
             let exercised = 0;
             let sets = 0;
             let imports = 0;
@@ -612,7 +612,7 @@ async function mirrorsDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
       const mod = await moduleOf(plugin);
       if (typeof mod.mirrors !== "function") return { name: "mirrors", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no mirrors factory` };
       const { execFileSync } = await import("node:child_process");
-      const { defaultMirrorsProvider } = await import("../readings/mirrors/mirrors.ts");
+      const { defaultMirrorsProvider } = await import("../../readings/mirrors/mirrors.ts");
       const scratch = realpathSync(mkdtempSync(join(tmpdir(), "coherence-plugin-mirrors-")));
       try {
         mkdirSync(join(scratch, "src"), { recursive: true });

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { budget } from "../enforcement/test-budgets.ts";
-import { checkPlugin } from "./check.ts";
+import { checkPlugin } from "./check/check.ts";
 import { PLUGIN_SOURCES } from "./eject.ts";
 import { PARSER_RESOLVE, writeParserPlugin } from "./fixtures/parser-plugin.ts";
 

@@ -108,7 +108,6 @@ import { keepStateFiles } from "./state-files.ts";
 import { cacheDir } from "../enforcement/kept-parse.ts";
 import { mirrorBlock, refreshMirrorsInBackground } from "../readings/mirrors/recorded.ts";
 import type { GapState } from "../readings/scope/gaps.ts";
-import { refreshInBackground, refreshUnderWay, structureRefreshSlot } from "../readings/scope/background-refresh.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
 import { namesWrittenFiles, writerNaming, writtenNames, writtenTexts } from "./host-tools.ts";
 import { earlierHookLines, OWN_CLI, versionBlock } from "./version.ts";
@@ -1150,7 +1149,7 @@ export function mayHaveGaps(root: string, given?: SpecModel): boolean {
 export async function gapReading(root: string, options: { waitMs?: number } = {}): Promise<GapReading> {
   if (!mayHaveGaps(root)) return { fingerprint: undefined, now: undefined };
   try {
-    const { awaitRefresh, currentGaps, lastGaps, structureFingerprint } = await import("../readings/scope/gaps.ts");
+    const [{ awaitRefresh, currentGaps, lastGaps, structureFingerprint }, { refreshUnderWay }] = await Promise.all([import("../readings/scope/gaps.ts"), import("../structure/refresh.ts")]);
     const model = loadedSpecModel(root);
     const fingerprint = structureFingerprint(root, model);
     const now = currentGaps(root, fingerprint, model) ?? (options.waitMs ? await awaitRefresh(root, fingerprint, options.waitMs) : undefined);
@@ -1170,7 +1169,7 @@ export async function gapBlock(root: string, reading?: GapReading): Promise<stri
   const gaps = reading ?? (await gapReading(root));
   const cli = await cliName(root);
   const { orientGapText, readGapBaseline, unreadGapText } = await import("../readings/scope/gaps.ts");
-  const { orientUndeclaredText, undeclaredNow } = await import("../readings/scope/undeclared.ts");
+  const { orientUndeclaredText, undeclaredNow } = await import("../structure/index.ts");
   let text = "";
   if (gaps.fingerprint === undefined) text = "";
   else if (gaps.now !== undefined) text = orientGapText(gaps.now, readGapBaseline(root), cli);
@@ -1507,8 +1506,9 @@ export const WARM_UP = (root: string, language?: string): boolean => {
 /** The refresh the command line starts: this checkout's query structure, warm-only so a refresh never starts a language server, which records the reading it takes. */
 // Settles once the refresh's mark is written, so the start that awaits it can say one is under way.
 export const STRUCTURE_REFRESH = (root: string, fingerprint: string): Promise<unknown> =>
-  import("../enforcement/server.ts").then(
-    ({ recordedServers }) => refreshInBackground(root, [process.execPath, OWN_CLI, "query", "structure", "--warm-only"], fingerprint, Date.now, structureRefreshSlot(root, () => recordedServers(root))),
+  Promise.all([import("../enforcement/server.ts"), import("../structure/refresh.ts")]).then(
+    ([{ recordedServers }, { refreshInBackground, structureRefreshSlot }]) =>
+      refreshInBackground(root, [process.execPath, OWN_CLI, "query", "structure", "--warm-only"], fingerprint, Date.now, structureRefreshSlot(root, () => recordedServers(root))),
     () => false,
   );
 
@@ -1549,7 +1549,7 @@ export async function gapStopText(root: string, input: HookInput, changed: reado
 /** Regulate's coverage line: the first-ranked undeclared entrance in the files this session changed, advisory, or nothing. */
 export async function undeclaredStopText(root: string, changed: readonly string[]): Promise<string> {
   if (changed.length === 0) return "";
-  const { rankNow, regulateUndeclaredText, undeclaredNow } = await import("../readings/scope/undeclared.ts");
+  const { rankNow, regulateUndeclaredText, undeclaredNow } = await import("../structure/index.ts");
   return regulateUndeclaredText(changed, undeclaredNow(root), await cliName(root), (candidates, detected) => rankNow(root, candidates, detected));
 }
 
@@ -1815,6 +1815,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         // Only a session start: a subagent inherits the session's reading, and one refresh per tree is enough.
         if (event === "SessionStart" && gaps.now === undefined && gaps.fingerprint !== undefined) {
           await options.refresh?.(root, gaps.fingerprint);
+          const { refreshUnderWay } = await import("../structure/refresh.ts");
           gaps = { ...gaps, refreshing: refreshUnderWay(root) !== undefined };
         }
         const start = await startReading(root, input, reading, gaps);

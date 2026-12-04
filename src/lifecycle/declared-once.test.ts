@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { BUDGET_FLAG_NAMES, BUDGET_FLAGS } from "../readings/scope/component-interfaces.ts";
+import { BUDGET_FLAG_NAMES, BUDGET_FLAGS } from "../structure/index.ts";
 import { flowPartialText } from "../readings/scope/structure-flow.ts";
 import { HOOK_EVENTS, TOOL_HOOKS } from "./hook-events.ts";
 import { HOSTS } from "./hosts.ts";
@@ -92,7 +92,7 @@ test("every list the hooks, telemetry, ci, the update line and the lexicon verbs
     [HOSTS, "src/lifecycle/hosts.ts"],
     [CHANGE_ACTIONS, "src/lexicon/lexicon-maintain.ts"],
     [DISPOSITIONS, "src/lexicon/lexicon-coverage.ts"],
-    [BUDGET_FLAG_NAMES, "src/readings/scope/component-interfaces.ts"],
+    [BUDGET_FLAG_NAMES, "src/structure/component-interfaces.ts"],
   ];
   // The mod is its own package and imports nothing of src, so its copy of the hook events is held equal here.
   const MOD_EVENTS = "mods/coherence/hooks/answer.ts";

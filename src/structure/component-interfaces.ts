@@ -74,55 +74,27 @@
  * This is Node-only; the browser bundle never imports it.
  */
 
-import { execFile } from "../../core/index.ts";
+import { execFile } from "../core/index.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";
-import { statementStartLine, type Definition, type LanguageAdapter, type ReferenceSite, type ResolveHint, type Resolved } from "../../adapters/adapter.ts";
-import { detectEntranceCandidates, escape, type EntranceCandidate } from "../../adapters/entrance-candidates.ts";
-import { configIgnore, exclusionOf, projectFiles, projectListing, projectSites, walkBounds, type Bounds } from "../../adapters/project-files.ts";
-import { configRecord } from "../../adapters/project-config.ts";
-import { instrumentFor, type Language } from "../../adapters/index.ts";
-import { componentOf, declarationsOf, isSourceFile, isTest } from "../../economy/source.ts";
-import { languageOfFile, readEnforcementConfig } from "../../enforcement/config.ts";
+import { statementStartLine, type Definition, type LanguageAdapter, type ReferenceSite, type ResolveHint, type Resolved } from "../adapters/adapter.ts";
+import { detectEntranceCandidates, escape, type EntranceCandidate } from "../adapters/entrance-candidates.ts";
+import { configIgnore, exclusionOf, projectFiles, projectListing, projectSites, walkBounds, type Bounds } from "../adapters/project-files.ts";
+import { configRecord } from "../adapters/project-config.ts";
+import { instrumentFor, type Language } from "../adapters/index.ts";
+import { componentOf, declarationsOf, isSourceFile, isTest } from "../economy/source.ts";
+import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
 import { identifierTokens, KeptAnswers, lastingRefusal } from "./kept-answers.ts";
-import { DECLARED_NOT_READ, languagesRead, notScannedYet, unscannedOf } from "./languages-read.ts";
-import { parsedOf, serverExtensions, syntaxOf } from "../../plugins/languages.ts";
-import { isModuleHandler } from "../../spec/grammar.ts";
-import { declaresAtTop, loadSpecModel, type SpecModel } from "../../spec/model.ts";
-import type { EntranceGuard, EntranceResolution, InterfaceReading, InterfaceSymbol, InterfaceUnanswered, KeptReport, ReachReference, ScopedReading } from "./model.ts";
-import { NAMED_SYMBOL } from "../../spec/named.ts";
+import { DECLARED_NOT_READ, languagesRead, notScannedYet, unscannedOf } from "../plugins/languages-read.ts";
+import { parsedOf, serverExtensions, syntaxOf, type InterfaceReadings } from "../plugins/languages.ts";
+import { isModuleHandler } from "../spec/grammar.ts";
+import { declaresAtTop, loadSpecModel, type SpecModel } from "../spec/model.ts";
+import type { EntranceGuard, EntranceResolution, InterfaceReading, InterfaceSymbol, InterfaceUnanswered, KeptReport, ReachReference, ScopedReading } from "./types.ts";
+import { NAMED_SYMBOL } from "../spec/named.ts";
 
-/**
- * What the reading reads of one language's text without its server, each
- * derived from one parse through the parser its plugin names (languages.ts
- * parsedOf), never a plugin's own reader of the text: a language whose plugin
- * names no parser is named not read (notScannedYet) before the reading
- * reaches it, never read as another language.
- */
-export interface InterfaceReadings {
-  /** Whether a declaration line declares a type only (an interface or a type alias). */
-  isTypeDeclaration(line: string): boolean;
-  /** Whether a declaration line is its module's default export. */
-  isDefaultExport(line: string): boolean;
-  /** The import and export lists a file's text holds, each the text its `original as alias` renames are read from. */
-  importLists(text: string): string[];
-  /** The names a file's text exports as a default by name. */
-  defaultNames(text: string): string[];
-  /** The module files a file star-imports or wildcard re-exports, in every spelling the word index keys them by. */
-  wildcardModules(file: string, text: string): string[];
-}
-
-/**
- * What a plugin's interfaces table states of its language (the `interfaces`
- * slot of its manifest's syntax): a fact no parse answers, and no reading of
- * the language's text, which the table cannot hold (plugin.ts
- * INTERFACE_FACTS, refused by name in languages.ts).
- */
-export interface InterfaceFacts {
-  /** Whether the language's server narrows to bounds, so a reader that keeps one warm starts a bounded one of its own. */
-  serverBounds: boolean;
-}
+import type { InterfaceFacts } from "../plugins/plugin.ts";
+export type { InterfaceFacts, InterfaceReadings };
 
 /** A language's readings for the reading, from its parse; ones that read nothing for a language whose plugin names no parser. */
 function interfaceReadings(language: Language): InterfaceReadings {

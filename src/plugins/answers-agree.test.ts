@@ -14,7 +14,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { checkPlugin } from "./check.ts";
+import { checkPlugin } from "./check/check.ts";
 import { writeParserPlugin } from "./fixtures/parser-plugin.ts";
 import { BUNDLED_DIR } from "./registry.ts";
 

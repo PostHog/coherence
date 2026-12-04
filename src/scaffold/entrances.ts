@@ -27,11 +27,11 @@
 
 import { posix } from "node:path";
 import { NEXT_ROUTE_METHODS, REMIX_ROUTE_EXPORTS, type EntranceCandidate } from "../adapters/entrance-candidates.ts";
-import { languagesReadLine, type LanguagesRead } from "../readings/scope/languages-read.ts";
+import { languagesReadLine, type LanguagesRead } from "../structure/pure.ts";
 import { isModuleHandler } from "../spec/grammar.ts";
 import { componentHolding } from "../spec/model.ts";
-import { rulesText } from "../readings/scope/undeclared.ts";
-import { rankWords, type RankedEntrance } from "../readings/scope/entrance-rank.ts";
+import { rulesText } from "../structure/index.ts";
+import { rankWords, type RankedEntrance } from "../structure/index.ts";
 import { symbolWords } from "./control.ts";
 
 /** The exports a framework names for the route, not for what it does: the route's path names the entrance instead. */

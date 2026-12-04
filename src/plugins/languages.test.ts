@@ -306,7 +306,7 @@ test("a session start names each plugin written for an older pluginApi with what
 });
 
 test("a module written for pluginApi 1 that exports its syntax is refused by name at load, never silently ignored", async () => {
-  const { pluginAt } = await import("./check.ts");
+  const { pluginAt } = await import("./check/check.ts");
   const { moduleOf, moduleSyncOf, PluginRefused } = await import("./registry.ts");
   const root = project(swapPlugin("pyx", "python", {}));
   writeFileSync(join(root, "plugins/pyx/index.ts"), "export default { adapter: () => undefined, syntax: { source: {} } };\n");

@@ -7,7 +7,7 @@
 import { spawnSync } from "../core/index.ts";
 import { realpathSync } from "node:fs";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
-import { DECLARED_NOT_READ, primaryOnly } from "../readings/scope/languages-read.ts";
+import { DECLARED_NOT_READ, primaryOnly } from "../plugins/languages-read.ts";
 import type { EnforcementConfig } from "../enforcement/config.ts";
 import { workBinding } from "../journal/work.ts";
 import type { SpecModel } from "../spec/model.ts";

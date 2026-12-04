@@ -24,7 +24,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { join, resolve } from "node:path";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
 import type { withWarmAdapter } from "../enforcement/run.ts";
-import { refreshFoundNoServer, refreshInBackground } from "../readings/scope/background-refresh.ts";
+import { markRefreshDeferred, refreshInBackgroundSlot } from "../core/index.ts";
 import { escapeRegExp } from "../enforcement/totality.ts";
 import { configIgnore, fileIdentity, keepProjectFiles, projectListing, underIgnored } from "../adapters/project-files.ts";
 import type { HookInput } from "../lifecycle/hook.ts";
@@ -322,7 +322,7 @@ export async function snapshotSession(root: string, session: string, door?: type
       return SNAPSHOT_WITHOUT_SERVER;
     },
   });
-  if (foundNoServer) refreshFoundNoServer(process.pid, snapshotSlot(root, session));
+  if (foundNoServer) markRefreshDeferred(process.pid, snapshotSlot(root, session));
   return snapshot;
 }
 
@@ -341,7 +341,7 @@ export function snapshotSlot(root: string, session: string): string {
 export async function snapshotInBackground(root: string, session: string, fingerprint: string, command: readonly string[]): Promise<boolean> {
   const { serverRecorded } = await import("../enforcement/server.ts");
   const ownCommand = new RegExp(`(?:^|\\s)economy\\s+--snapshot\\s+${escapeRegExp(session)}\\s*$`);
-  return refreshInBackground(root, command, fingerprint, Date.now, { path: snapshotSlot(root, session), command: ownCommand, retry: () => serverRecorded(root) });
+  return refreshInBackgroundSlot(root, command, fingerprint, { path: snapshotSlot(root, session), command: ownCommand, retry: () => serverRecorded(root) });
 }
 
 const SNAPSHOT_WITHOUT_SERVER = "no language server was loaded for this project, and a snapshot starts none";

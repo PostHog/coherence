@@ -55,7 +55,6 @@ export type { Literal } from "../lifecycle/mirrors.ts";
 export { spawn, spawnSync } from "../core/index.ts";
 export { typescriptCompiler } from "./specifiers.ts";
 export type { InterfaceSymbol } from "../observation/interfaces.ts";
-export type { InterfaceFacts } from "../readings/scope/component-interfaces.ts";
 export { readOwners, type BoundaryModule, type BoundarySource, type Exposure } from "../scaffold/boundaries.ts";
 export { ScaffoldError } from "../scaffold/scaffold.ts";
 export { DERIVED, DERIVED_EXCLUSION_KEYS, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type EffectSite, type EffectWrapper, type Exclusion, type ExclusionKey, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type Restatement, type RestatementConfig, type RestatementKind, type RestatementSite, type SetRef, type Verdict } from "../readings/mirrors/model.ts";

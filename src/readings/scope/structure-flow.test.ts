@@ -25,7 +25,7 @@ import { loadSpecModel } from "../../spec/model.ts";
 import { answer, answerStructure } from "../query/query.ts";
 import { buildScopePage } from "./build.ts";
 import { makeFixture, type Fixture } from "./check-fixture.ts";
-import { readComponentInterfaces } from "./component-interfaces.ts";
+import { readComponentInterfaces } from "../../structure/index.ts";
 import { gapsOf, orientGapText, structureState } from "./gaps.ts";
 import { ADOPTER_ENTRANCES, APPLE, adopterFiles } from "../../spec/covers-fixture.ts";
 import { allInvariants, flowChokepointId, invariantVerdict, relianceId, resolveHash, structureId } from "./derive.ts";

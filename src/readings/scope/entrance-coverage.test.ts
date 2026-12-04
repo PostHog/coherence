@@ -8,8 +8,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { EntranceCandidate } from "../../adapters/entrance-candidates.ts";
-import { orientUndeclaredText } from "./undeclared.ts";
-import { coverageLine, coverageOf, groupLine } from "./entrance-coverage.ts";
+import { orientUndeclaredText } from "../../structure/index.ts";
+import { coverageLine, coverageOf, groupLine } from "../../structure/pure.ts";
 import type { InterfaceReading, ShellState, SpecComponent, SpecEntrance } from "./model.ts";
 import { answerStructure } from "../query/query.ts";
 import { flowOf } from "./structure-flow.ts";

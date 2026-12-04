@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { budget } from "../enforcement/test-budgets.ts";
 import { cli } from "../lifecycle/cli-fixture.ts";
-import { checkPlugin } from "./check.ts";
+import { checkPlugin } from "./check/check.ts";
 import { ejectedSource, ejectPlugin, EjectError, PACKAGE_SPECIFIER, PLUGIN_SOURCES } from "./eject.ts";
 import { readPlugins } from "./registry.ts";
 

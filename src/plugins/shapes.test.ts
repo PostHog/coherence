@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { BUNDLED_DIR } from "./registry.ts";
-import { shapeCensus, shapesText } from "./shapes.ts";
+import { shapeCensus, shapesText } from "./check/shapes.ts";
 
 const fixtures: string[] = [];
 after(() => {

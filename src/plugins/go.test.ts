@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { locateGopls } from "../../plugins/go/go.ts";
-import { checkPlugin } from "./check.ts";
+import { checkPlugin } from "./check/check.ts";
 import { parsedOf } from "./languages.ts";
 
 test("Go's top level is read by its slot: a func, a type, a var or const alone or grouped is declared; a method, a local and another package's name are not", () => {

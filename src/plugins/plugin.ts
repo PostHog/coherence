@@ -41,7 +41,6 @@ import type { DeclaredLanguage } from "../adapters/declared-config.ts";
 import type { EntranceSyntax } from "../adapters/entrance-candidates.ts";
 import type { ImportTarget } from "../economy/source.ts";
 import type { Literal } from "../lifecycle/mirrors.ts";
-import type { InterfaceFacts } from "../readings/scope/component-interfaces.ts";
 import type { BoundarySource } from "../scaffold/boundaries.ts";
 import type { Verdict } from "../enforcement/record.ts";
 import type { AdviceListMatch, AdviceOverlayHomes, FileMirrorFacts, MirrorAdviceInput, MirrorAdviceSyntax, MirrorExtractor, MirrorFileInput, MirrorModuleImport, MirrorOptions, MirrorSetCandidate, MirrorsContext, MirrorsProvider } from "../readings/mirrors/plugin-types.ts";
@@ -245,6 +244,17 @@ export const ADAPTER_METHODS_COMPLETE: [AdapterMethodMissing] extends [never] ? 
  * loads holds one; and no slot type below can name one.
  */
 export const DERIVED_SLOTS = ["source", "declares", "topLevel", "kept"] as const;
+
+/**
+ * What a plugin's interfaces table states of its language (the `interfaces`
+ * slot of its manifest's syntax): a fact no parse answers, and no reading of
+ * the language's text, which the table cannot hold (plugin.ts
+ * INTERFACE_FACTS, refused by name in languages.ts).
+ */
+export interface InterfaceFacts {
+  /** Whether the language's server narrows to bounds, so a reader that keeps one warm starts a bounded one of its own. */
+  serverBounds: boolean;
+}
 
 /**
  * What a plugin's interfaces table may state: its language's facts, none a

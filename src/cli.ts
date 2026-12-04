@@ -359,7 +359,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
   const [verb, given, ...more] = positionals;
   if (verb === "compare") {
     if (given !== undefined || flags.size > 0) failWithUsage(`plugin compare: no arguments; it reads every language plugin's check project`);
-    const [{ compareReference, compareText }, { readEnforcementConfig }] = await Promise.all([import("./plugins/check.ts"), import("./enforcement/config.ts")]);
+    const [{ compareReference, compareText }, { readEnforcementConfig }] = await Promise.all([import("./plugins/check/check.ts"), import("./enforcement/config.ts")]);
     const readings = await compareReference(readEnforcementConfig(root).plugins);
     call.stdout.write(`${compareText(readings)}\n`);
     return readings.some((r) => !("held" in r) || r.missed.length > 0) ? 1 : 0;
@@ -374,7 +374,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
   }
   if (verb === "shapes") {
     if (given !== undefined || flags.size > 0) failWithUsage(`plugin shapes: no arguments; it reads the project it runs in`);
-    const { shapeCensus, shapesText } = await import("./plugins/shapes.ts");
+    const { shapeCensus, shapesText } = await import("./plugins/check/shapes.ts");
     call.stdout.write(`${shapesText(await shapeCensus(root))}\n`);
     return 0;
   }
@@ -389,7 +389,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
       call.stdout.write(`${ejectText(ejectPlugin(root, given, to), given, await cliName(root))}\n`);
       return 0;
     }
-    const { checkPlugin, checkText } = await import("./plugins/check.ts");
+    const { checkPlugin, checkText } = await import("./plugins/check/check.ts");
     const checked = await checkPlugin(root, given);
     call.stdout.write(`${checkText(checked)}\n`);
     return checked.duties.every((o) => o.verdict === "pass") ? 0 : 1;

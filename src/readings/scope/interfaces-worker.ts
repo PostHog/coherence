@@ -9,7 +9,7 @@ import type { Definition, LanguageAdapter, ReferenceSite, Resolved, ResolveHint 
 import type { Language } from "../../adapters/index.ts";
 import { RpcError } from "../../adapters/jsonrpc.ts";
 import { startParsers } from "../../plugins/syntax-trees.ts";
-import { readComponentInterfaces } from "./component-interfaces.ts";
+import { readComponentInterfaces } from "../../structure/index.ts";
 import { readAndRecord } from "./gaps.ts";
 import type { FromReading, Question, ToReading } from "./apart.ts";
 import type { InterfaceReading } from "./model.ts";

@@ -20,10 +20,10 @@
  */
 
 import { posix } from "node:path";
-import type { EntranceCandidate } from "../../adapters/entrance-candidates.ts";
-import { scannedLanguagesRead, type LanguagesRead } from "./languages-read.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
-import { loadSpecModel, type SpecModel } from "../../spec/model.ts";
+import type { EntranceCandidate } from "../adapters/entrance-candidates.ts";
+import { scannedLanguagesRead, type LanguagesRead } from "../plugins/languages-read.ts";
+import { readEnforcementConfig } from "../enforcement/config.ts";
+import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { detectedEntrances } from "./component-interfaces.ts";
 import { coverageOf, ruleCount } from "./entrance-coverage.ts";
 import { FIRST_RANKED, familiesOf, rankEntrances, rankWords, skippedBy, type RankedEntrance, type SkippedGroup } from "./entrance-rank.ts";

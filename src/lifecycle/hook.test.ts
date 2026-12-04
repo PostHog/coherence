@@ -22,7 +22,7 @@ import { COHERENCE_LEXICON, loadLexicon, rejectedNames, tokenEstimate } from "..
 import { cli } from "./cli-fixture.ts";
 import { gapProject } from "../readings/scope/gaps-fixture.ts";
 import { undeclaredProject } from "../readings/scope/undeclared-fixture.ts";
-import { orientUndeclaredText } from "../readings/scope/undeclared.ts";
+import { orientUndeclaredText } from "../structure/index.ts";
 import { currentGaps, readAndRecord, recordGapBaseline, structureFingerprint } from "../readings/scope/gaps.ts";
 
 /** Coherence's own rejected names, drawn from its lexicon so this file never spells one. */

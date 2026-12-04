@@ -11,11 +11,10 @@
  */
 
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { TOOL_HOOKS } from "./hook-events.ts";
-import { fileStemOf } from "../core/index.ts";
+import { fileStemOf, PACKAGE_ROOT } from "../core/index.ts";
 import { LINE_EXTENSION } from "../journal/stores.ts";
 
 /** Not .coherence/hooks, which holds the project's own hook voice and is committed; these are regenerated. */
@@ -34,14 +33,13 @@ export interface HookTime {
   version?: string;
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
 let ownVersion: string | null | undefined;
 
 /** This installation's Coherence version, read once from its package.json; null when it cannot be read. */
 export function coherenceVersion(): string | null {
   if (ownVersion !== undefined) return ownVersion;
   try {
-    const pkg = JSON.parse(readFileSync(resolve(here, "..", "..", "package.json"), "utf8")) as { version?: unknown };
+    const pkg = JSON.parse(readFileSync(resolve(PACKAGE_ROOT, "package.json"), "utf8")) as { version?: unknown };
     ownVersion = typeof pkg.version === "string" ? pkg.version : null;
   } catch {
     ownVersion = null;

@@ -1,7 +1,7 @@
 /**
  * The component interfaces an observation maps onto, with the positions the
  * mapping needs. The definition is Structure's (lexicon: component
- * interface; src/readings/scope/component-interfaces.ts on the Structure
+ * interface; src/structure/component-interfaces.ts on the Structure
  * line): every top-level declaration a non-test source file exports is
  * resolved as `name in file` and asked for its references; each reference
  * site in non-test code of another component adds the symbol to the interface

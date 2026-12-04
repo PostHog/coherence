@@ -29,10 +29,28 @@ import type { BoundarySource } from "../scaffold/boundaries.ts";
 import { INTERFACE_FACTS, type CiStep, type EntranceRule, type LoadedPlugin, type MarkedFolder, type ModuleResolution, type PluginManifest, type PluginModule, type SyntaxSlot, type SyntaxTables } from "./plugin.ts";
 import type { InterfaceSymbol } from "../observation/interfaces.ts";
 import type { SourceSyntax } from "../economy/source.ts";
-import type { InterfaceReadings } from "../readings/scope/component-interfaces.ts";
 import { treeReaderOf, type TreeDeclaration, type TreeReader } from "./syntax-trees.ts";
 import { BUNDLED_DIR, moduleSyncOf, readManifest, throughThisCore } from "./registry.ts";
-import { setLanguageData } from "../readings/scope/language-data.ts";
+import { setLanguageData } from "./language-data.ts";
+
+/**
+ * What the component interface reading reads of one language's text without its
+ * server, each derived from one parse through the parser its plugin names
+ * (`parsedOf`), never a plugin's own reader of the text. Kept here rather than
+ * in `plugin.ts` so `@posthog/coherence/plugin` (`api.ts`) does not publish it.
+ */
+export interface InterfaceReadings {
+  /** Whether a declaration line declares a type only (an interface or a type alias). */
+  isTypeDeclaration(line: string): boolean;
+  /** Whether a declaration line is its module's default export. */
+  isDefaultExport(line: string): boolean;
+  /** The import and export lists a file's text holds, each the text its `original as alias` renames are read from. */
+  importLists(text: string): string[];
+  /** The names a file's text exports as a default by name. */
+  defaultNames(text: string): string[];
+  /** The module files a file star-imports or wildcard re-exports, in every spelling the word index keys them by. */
+  wildcardModules(file: string, text: string): string[];
+}
 
 /** The defaults file beside the bundled plugins. */
 const DEFAULTS_FILE = "defaults.json";

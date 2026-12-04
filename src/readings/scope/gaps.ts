@@ -60,11 +60,10 @@ import { decide } from "../../journal/verbs.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { loadSpecModel, type SpecModel } from "../../spec/model.ts";
 import { loadSpec } from "./build.ts";
-import { boundsOf, withinBounds } from "./component-interfaces.ts";
+import { boundsOf, withinBounds } from "../../structure/index.ts";
 import type { InterfaceReading, ShellState } from "./model.ts";
 import { writeAtomically } from "../../core/index.ts";
-import { STRUCTURE_DIR, refreshUnderWay } from "./background-refresh.ts";
-export { STRUCTURE_DIR, refreshInBackground, refreshUnderWay, structureRefreshFoundNoServer, structureRefreshSlot } from "./background-refresh.ts";
+import { STRUCTURE_DIR, refreshUnderWay } from "../../structure/refresh.ts";
 import { flowOf, flowUntrusted, type FlowModel } from "./structure-flow.ts";
 
 /** Where the recorded reading, the refresh marker and the per-session snapshots live: transient, never committed. */

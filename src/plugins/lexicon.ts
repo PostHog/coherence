@@ -25,14 +25,13 @@
  */
 
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import type { LoadedPlugin } from "./plugin.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
+import { PACKAGE_ROOT } from "../core/index.ts";
 
 /** Coherence's own lexicon, relative to this source tree. */
-export const COHERENCE_LEXICON = resolve(here, "..", "..", "docs", "lexicon.json");
+export const COHERENCE_LEXICON = resolve(PACKAGE_ROOT, "docs", "lexicon.json");
 
 export interface RejectedAlternative {
   alternative: string;

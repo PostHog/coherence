@@ -23,9 +23,8 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { JournalError } from "../core/index.ts";
+import { isAbsolute, join, resolve } from "node:path";
+import { JournalError, PACKAGE_ROOT } from "../core/index.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readPlugins } from "../plugins/registry.ts";
 import { effectiveConfig } from "../adapters/project-config.ts";
@@ -35,8 +34,7 @@ import { CLASS_NAME, type DefectState, type OriginGiven } from "./defect-states.
 
 export { defectStates, type DefectState } from "./defect-states.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const COHERENCE_LEXICON = resolve(here, "..", "..", "docs", "lexicon.json");
+const COHERENCE_LEXICON = resolve(PACKAGE_ROOT, "docs", "lexicon.json");
 
 /** The property key that declares a class, or a family (a class too broad for one guard), on the defect concept. */
 const CLASS_KEY = new RegExp(`^(class|family) (${CLASS_NAME.source.slice(1, -1)})$`);

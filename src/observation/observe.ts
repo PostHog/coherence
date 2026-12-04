@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { componentOf, declarationsOf, isTest } from "../economy/source.ts";
 import { languageOfFile, type EnforcementConfig } from "../enforcement/config.ts";
-import { primaryOnly, type LanguagesRead } from "../readings/scope/languages-read.ts";
+import { primaryOnly, type LanguagesRead } from "../plugins/languages-read.ts";
 import type { SpecModel } from "../spec/model.ts";
 import { belongsTo } from "../enforcement/totality.ts";
 import type { Capture, CapturedTest } from "./capture.ts";

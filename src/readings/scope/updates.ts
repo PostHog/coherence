@@ -20,7 +20,7 @@
  */
 
 import type { CoverageUnread, Damaged, InterfaceReading, JournalRecord, LexiconCoverage, MirrorsData, PageEntry, RecordedSite, RunRecord, ShellState, WorkOrder } from "./model.ts";
-import { setLanguageData } from "./language-data.ts";
+import { setLanguageData } from "../../structure/pure.ts";
 
 /** One event off the stream: its name and its data, still JSON text. */
 export interface StreamEvent {

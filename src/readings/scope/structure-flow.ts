@@ -70,10 +70,9 @@
  */
 
 import { allInvariants, componentOfFile, flowChokepointId, flowLevelId, invariantVerdict, latestOf, openEscalations, plural, subjectOf, type InvariantVerdict, type RelianceSite } from "./derive.ts";
-import { coverageOf, type EntranceCoverage } from "./entrance-coverage.ts";
+import { coverageOf, languagesReadLine, type EntranceCoverage, type LanguagesRead } from "../../structure/pure.ts";
 import { creditedByCrossingAlone, crossingChecksTrust, namesEntrance } from "../../spec/covers.ts";
 import { slug } from "./html.ts";
-import { languagesReadLine, type LanguagesRead } from "./languages-read.ts";
 import type { EntranceGuard, InterfacePartial, InterfaceReading, InterfaceUnanswered, InterfaceSymbol, ReachReference, RecordedSite, ShellState, SpecComponent, SpecInvariant } from "./model.ts";
 import { NAMED_SYMBOL } from "../../spec/named.ts";
 

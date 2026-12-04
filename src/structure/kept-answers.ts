@@ -53,18 +53,19 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import type { Definition, ReferenceSite, ResolveHint, Resolved } from "../../adapters/adapter.ts";
-import type { Language } from "../../adapters/index.ts";
-import { RpcError } from "../../adapters/jsonrpc.ts";
-import { closureOf } from "../../enforcement/code-fingerprint.ts";
-import { isBasisFile, languageCode, parsedOf, serverExtensions } from "../../plugins/languages.ts";
-import type { KeptReport } from "./model.ts";
+import { pathToFileURL } from "node:url";
+import type { Definition, ReferenceSite, ResolveHint, Resolved } from "../adapters/adapter.ts";
+import type { Language } from "../adapters/index.ts";
+import { RpcError } from "../adapters/jsonrpc.ts";
+import { closureOf } from "../enforcement/code-fingerprint.ts";
+import { isBasisFile, languageCode, parsedOf, serverExtensions } from "../plugins/languages.ts";
+import type { KeptReport } from "./types.ts";
 import { sharedStructureDir } from "./shared-structure.ts";
-import { writeAtomically } from "../../core/index.ts";
+import { PACKAGE_ROOT, writeAtomically } from "../core/index.ts";
+import { STRUCTURE_DIR } from "./refresh.ts";
 
 /** Where each language's kept answers live: transient, beside the recorded reading. */
-const KEPT_DIR = join(".coherence", "structure");
+const KEPT_DIR = STRUCTURE_DIR;
 
 const KEPT_VERSION = 2;
 
@@ -83,8 +84,7 @@ export function adapterCode(): string[] {
   return closureOf([ADAPTER_ENTRY, ...languageCode()]);
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
-const COHERENCE_ROOT = resolve(here, "..", "..", "..");
+const COHERENCE_ROOT = PACKAGE_ROOT;
 
 const TOKEN = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 /**
@@ -223,10 +223,18 @@ function basisOf(root: string, language: Language, files: readonly string[], ign
     // An unreadable package.json is one more basis value, never a reason to reuse answers it might have changed.
   }
   basis["Coherence's version"] = version;
-  const code = adapterCode();
-  // No module found is never an empty basis that holds: the key says so, and differs from any reading that found its code.
+  let code: string[] = [];
+  let codeError: string | undefined;
+  try {
+    code = adapterCode();
+  } catch (error) {
+    codeError = error instanceof Error ? error.message : String(error);
+  }
+  // No module found (or an unreadable/missing plugin module) is never an empty basis that holds: the key says so, and differs from any reading that found its code.
   basis["the language adapter's code"] =
-    code.length === 0
+    codeError !== undefined
+      ? `unread: ${codeError}`
+      : code.length === 0
       ? `unread: no module found from ${ADAPTER_ENTRY}`
       : digest(
           code
