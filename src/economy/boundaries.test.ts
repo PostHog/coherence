@@ -872,7 +872,7 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
     }
   });
 
-  test("SubagentStop refuses when a spec-only edit (tightening exposes:) makes an existing import illegal", async () => {
+  test("SubagentStop refuses when a spec-only edit (tightening exposes:) makes an existing import illegal, without refusing prose-only edits over pre-existing cycles", async () => {
     const dir = makeTree(
       {
         "coherence.config.json": JSON.stringify({ language: "typescript" }),
@@ -882,13 +882,20 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
         "src/core/helper.ts": "export const HELPER = 2;\n",
         "src/app/App.spec.md": "# App\n\nApp.\nlayer: app\n\n## invariants\n",
         "src/app/consumer.ts": 'import { HELPER } from "../core/helper.ts";\nexport const C = HELPER;\n',
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const A = B;\n',
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
       },
       true,
     );
     try {
-      assert.equal(analyzeBoundaries(dir, { raw: true }).unbaselined, 0);
+      // Editing prose only in a component with pre-existing legacy cycles (no baseline) must NOT refuse.
+      writeFileSync(join(dir, "src/a/A.spec.md"), "# A\n\nA prose edit.\n\n## invariants\n");
+      const proseStop = await runHook("SubagentStop", { cwd: dir, session_id: "s-prose-only", agent_type: "subagent" }, dir);
+      assert.equal(proseStop.exit, 0, `prose-only spec edit must not refuse over pre-existing cycles: ${proseStop.stderr}`);
 
-      // Tighten exposes: in Core.spec.md without touching consumer.ts.
+      // Tighten exposes: in Core.spec.md without touching consumer.ts -> must refuse with the surface violation.
       writeFileSync(join(dir, "src/core/Core.spec.md"), "# Core\n\nCore.\nlayer: core\nexposes: api.ts\n\n## invariants\n");
       const stop = await runHook("SubagentStop", { cwd: dir, session_id: "s-spec-only", agent_type: "subagent" }, dir);
       assert.equal(stop.exit, 2, `spec-only exposes: regression must refuse SubagentStop: ${stop.stderr}`);

@@ -696,20 +696,54 @@ export async function boundaryStopText(root: string, changed: readonly string[],
     if (report.components.length < 2) return { text: "", owed: 0 };
     const changedSet = new Set(changed);
     const changedSpecs = changed.filter((f) => f.endsWith(".spec.md"));
-    const changedSpecComponents = new Set<string>();
-    let entrySpecChanged = false;
+    const newSpecComponents = new Set<string>();
+    const exposesChangedComponents = new Set<string>();
+    const layerChangedComponents = new Set<string>();
+    let layersTableChanged = false;
     if (changedSpecs.length > 0 && effectiveModel !== undefined) {
-      const bySpec = new Map(effectiveModel.components.map((c) => [c.specPath, c.folder]));
+      const { parseSpec } = await import("../spec/grammar.ts");
+      const bySpec = new Map(effectiveModel.components.map((c) => [c.specPath, c]));
       for (const specFile of changedSpecs) {
-        const folder = bySpec.get(specFile);
-        if (folder !== undefined) {
-          changedSpecComponents.add(folder);
-          if (effectiveModel.entry !== undefined && folder === effectiveModel.entry) entrySpecChanged = true;
+        const comp = bySpec.get(specFile);
+        if (comp === undefined) continue;
+        let headText: string | undefined;
+        try {
+          const res = await run("git", ["show", `HEAD:./${specFile}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
+          headText = res.stdout;
+        } catch {
+          headText = undefined;
+        }
+        if (headText === undefined) {
+          // Brand-new component spec (not at HEAD): can introduce new cycles, layer, or surface rules.
+          newSpecComponents.add(comp.folder);
+          if (effectiveModel.entry !== undefined && comp.folder === effectiveModel.entry && (effectiveModel.layers?.length ?? 0) > 0) {
+            layersTableChanged = true;
+          }
+          continue;
+        }
+        const nowParsed = parseSpec(readProjectText(join(root, specFile), "spec"), specFile);
+        const headParsed = parseSpec(headText, specFile);
+        if (JSON.stringify(nowParsed.exposes ?? null) !== JSON.stringify(headParsed.exposes ?? null)) {
+          exposesChangedComponents.add(comp.folder);
+        }
+        if (nowParsed.layer !== headParsed.layer) {
+          layerChangedComponents.add(comp.folder);
+        }
+        if (
+          effectiveModel.entry !== undefined &&
+          comp.folder === effectiveModel.entry &&
+          JSON.stringify(nowParsed.layers ?? null) !== JSON.stringify(headParsed.layers ?? null)
+        ) {
+          layersTableChanged = true;
         }
       }
     }
-    const specTriggers = (f: { fromComponent: string; toComponent: string }): boolean =>
-      entrySpecChanged || changedSpecComponents.has(f.fromComponent) || changedSpecComponents.has(f.toComponent);
+    const specTriggers = (f: { kind: string; fromComponent: string; toComponent: string }): boolean => {
+      if (newSpecComponents.has(f.fromComponent) || newSpecComponents.has(f.toComponent)) return true;
+      if (f.kind === "surface") return exposesChangedComponents.has(f.toComponent);
+      if (f.kind === "layer") return layersTableChanged || layerChangedComponents.has(f.fromComponent) || layerChangedComponents.has(f.toComponent);
+      return false;
+    };
     const active = report.findings.filter((f) => !f.baselined && (changedSet.has(f.fromFile) || specTriggers(f)));
     if (active.length === 0) return { text: "", owed: 0 };
 
@@ -725,7 +759,7 @@ export async function boundaryStopText(root: string, changed: readonly string[],
         return undefined;
       }
       try {
-        const res = await run("git", ["show", `HEAD:${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
+        const res = await run("git", ["show", `HEAD:./${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
         const targets = new Set(importsOf(root, file, res.stdout, lang).map((i) => i.module));
         headImportsByFile.set(file, targets);
         return targets;
