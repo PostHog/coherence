@@ -36,7 +36,7 @@ place:
 
 Each lives in its own folder, `plugins/<name>/plugin.json` beside its modules
 and its `check.json`, the project `coherence plugin check` holds it to. The
-modules import Coherence only through `src/plugins/api.ts`, which the package
+modules import Coherence only through `src/plugins/sdk/api.ts`, which the package
 exports as `@posthog/coherence/plugin`, so `coherence plugin eject <name>`
 can copy one into a project unchanged but for that import. A plugin written
 outside this folder, read from these as an example, imports

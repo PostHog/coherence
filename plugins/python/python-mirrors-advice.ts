@@ -7,7 +7,7 @@
  * held-out measurement.
  */
 
-import type { MirrorAdviceSyntax } from "../../src/plugins/api.ts";
+import type { MirrorAdviceSyntax } from "../../src/plugins/sdk/api.ts";
 
 const PY_INIT_EXT = /\/__init__\.py$/;
 const PY_EXT = /\.py$/;

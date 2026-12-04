@@ -455,7 +455,7 @@ function resolveLocalFile(fromFile: string, spec: string): string | undefined {
  * Check the static runtime import closure of a hook-fast plugin module:
  * refuses heavy parsers/compilers (`typescript`, `web-tree-sitter`, `tree-sitter*`, etc.)
  * and, when `forbidMirrorsCore` is true, refuses importing Coherence's off-loop reading
- * (`mirrors.ts` or runtime `@posthog/coherence/plugin` / `src/plugins/api.ts`).
+ * (`mirrors.ts` or runtime `@posthog/coherence/plugin` / `src/plugins/sdk/api.ts`).
  */
 export function heavyStaticImportsOf(entryFile: string, options: { forbidMirrorsCore?: boolean } = {}): string[] {
   const forbidCore = options.forbidMirrorsCore !== false;
@@ -477,7 +477,7 @@ export function heavyStaticImportsOf(entryFile: string, options: { forbidMirrors
         continue;
       }
       const stem = spec.replace(/\.[^/.]+$/, "");
-      if (forbidCore && (spec === "@posthog/coherence/plugin" || stem === "src/plugins/api" || stem.endsWith("/src/plugins/api") || stem === "readings/mirrors/mirrors" || stem.endsWith("/readings/mirrors/mirrors"))) {
+      if (forbidCore && (spec === "@posthog/coherence/plugin" || stem === "src/plugins/sdk/api" || stem.endsWith("/src/plugins/sdk/api") || stem === "src/plugins/api" || stem.endsWith("/src/plugins/api") || stem === "readings/mirrors/mirrors" || stem.endsWith("/readings/mirrors/mirrors"))) {
         violations.push(`${abs} statically imports off-loop module "${spec}" (use import type or lazy import() inside read())`);
         continue;
       }
@@ -485,7 +485,7 @@ export function heavyStaticImportsOf(entryFile: string, options: { forbidMirrors
         const next = resolveLocalFile(abs, spec);
         if (next !== undefined) {
           const nextStem = next.replace(/\.[^/.]+$/, "");
-          if (forbidCore && (nextStem.endsWith(join("src", "plugins", "api")) || nextStem.endsWith(join("readings", "mirrors", "mirrors")))) {
+          if (forbidCore && (nextStem.endsWith(join("src", "plugins", "sdk", "api")) || nextStem.endsWith(join("src", "plugins", "api")) || nextStem.endsWith(join("readings", "mirrors", "mirrors")))) {
             violations.push(`${abs} statically imports off-loop module "${spec}"`);
             continue;
           }

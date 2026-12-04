@@ -89,7 +89,7 @@ test("every list the hooks, telemetry, ci, the update line and the lexicon verbs
   // No other module writes one of these lists, or a plural rule, out again.
   const declaredIn: [readonly string[], string][] = [
     [HOOK_EVENTS, "src/lifecycle/hook-events.ts"],
-    [HOSTS, "src/lifecycle/hosts.ts"],
+    [HOSTS, "src/core/hosts.ts"],
     [CHANGE_ACTIONS, "src/lexicon/lexicon-maintain.ts"],
     [DISPOSITIONS, "src/lexicon/lexicon-coverage.ts"],
     [BUDGET_FLAG_NAMES, "src/structure/component-interfaces.ts"],

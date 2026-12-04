@@ -397,7 +397,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
     const limit = files === undefined ? 200 : Number(files);
     if (given !== undefined || files === true || !Number.isInteger(limit) || limit < 1 || [...flags.keys()].some((f) => f !== "files")) failWithUsage(`plugin calibrate: [--files <n>]; it reads the project it runs in`);
     await ensureParsers();
-    const { calibrate, calibrationText } = await import("./plugins/calibrate.ts");
+    const { calibrate, calibrationText } = await import("./plugins/check/calibrate.ts");
     call.stdout.write(`${calibrationText(await calibrate(root, limit))}\n`);
     return 0;
   }
@@ -415,7 +415,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
   try {
     const { cliName } = await import("./lifecycle/hook.ts");
     if (verb === "eject") {
-      const { ejectPlugin, ejectText } = await import("./plugins/eject.ts");
+      const { ejectPlugin, ejectText } = await import("./plugins/sdk/eject.ts");
       call.stdout.write(`${ejectText(ejectPlugin(root, given, to), given, await cliName(root))}\n`);
       return 0;
     }
@@ -772,7 +772,12 @@ async function journalCommand(verb: string | undefined, rest: string[], io: Io, 
   if (command === undefined) failWithUsage(`unknown verb "${verb}"`);
   // Inverted default: only audited parse-free journal verbs skip parser startup; decide, enact, defect, resolved --guard, and any future journal verb start parsers.
   const parseFree = PARSE_FREE_JOURNAL_VERBS.has(verb) || (verb === "resolved" && !rest.some((arg) => arg === "--guard" || arg.startsWith("--guard=")));
-  const [vet] = await Promise.all([journalVet(root), ...(parseFree ? [] : [ensureParsers()])]);
+  const [vet] = await Promise.all([
+    journalVet(root),
+    ...(parseFree ? [] : [ensureParsers()]),
+    // Load telemetry observer before `defect` writes so opt-in defect telemetry queues synchronously without journal importing lifecycle.
+    ...(verb === "defect" ? [import("./lifecycle/telemetry.ts")] : []),
+  ]);
   return command(rest, { ...io, vet });
 }
 

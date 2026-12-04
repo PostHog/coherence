@@ -14,24 +14,15 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "
 import { join, resolve } from "node:path";
 import { readEnforcementConfig } from "../enforcement/config.ts";
 import { TOOL_HOOKS } from "./hook-events.ts";
-import { fileStemOf, PACKAGE_ROOT } from "../core/index.ts";
+import { fileStemOf, HOOK_TIMES_DIR, PACKAGE_ROOT, parseHookTimes, type HookTime } from "../core/index.ts";
 import { LINE_EXTENSION } from "../journal/stores.ts";
 
-/** Not .coherence/hooks, which holds the project's own hook voice and is committed; these are regenerated. */
-export const HOOK_TIMES_DIR = join(".coherence", "hook-times");
+export { HOOK_TIMES_DIR, parseHookTimes, type HookTime };
 /** The latency budget when the config declares none: the most seconds a tool hook or a stop may take. */
 export const DEFAULT_LATENCY_BUDGET = 3;
 
 /** How far back orient reads. */
 const ORIENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-
-export interface HookTime {
-  at: string;
-  event: string;
-  ms: number;
-  /** The Coherence version that answered; absent on records kept before it was written, read as unknown. */
-  version?: string;
-}
 
 let ownVersion: string | null | undefined;
 
@@ -69,17 +60,6 @@ export function recordHookTime(root: string, session: string, time: HookTime): v
   } catch {
     // Timing is a reading of the hook, not part of its answer.
   }
-}
-
-export function parseHookTimes(text: string): HookTime[] {
-  return text.split("\n").flatMap((line) => {
-    try {
-      const value = JSON.parse(line) as Partial<HookTime>;
-      return typeof value.at === "string" && typeof value.event === "string" && typeof value.ms === "number" ? [value as HookTime] : [];
-    } catch {
-      return [];
-    }
-  });
 }
 
 export function hookTimes(root: string, session: string): HookTime[] {

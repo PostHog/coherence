@@ -18,7 +18,7 @@
 
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { JournalError, onePositional, parseFlags, required, type FlagShape, type Parsed } from "../core/index.ts";
+import { JournalError, notifyDefectRecorded, onePositional, parseFlags, required, type FlagShape, type Parsed } from "../core/index.ts";
 import {
   INSTRUMENT_IS_WRONG,
   deriveOutcome,
@@ -58,7 +58,6 @@ import { amendCommand, floorGaps, type ModelPractice } from "../spec/practices.t
 import { appendRecordTo, gitState, loadJournal, loadJournalAcrossWorktrees, type Loaded } from "./store.ts";
 import { describeBinding, loadWork } from "./work.ts";
 import { recordsOnOtherBranches } from "./branches.ts";
-import { recordDefectTelemetry } from "../lifecycle/telemetry.ts";
 
 export interface Context {
   cwd: string;
@@ -489,7 +488,7 @@ export function defect(argv: string[], ctx: Context): Written {
     ...citations(parsed, ctx.cwd),
   };
   const written = write(ctx, record, placed.note === undefined ? [] : [placed.note]);
-  recordDefectTelemetry(ctx.cwd, record);
+  notifyDefectRecorded(ctx.cwd, record);
   return written;
 }
 

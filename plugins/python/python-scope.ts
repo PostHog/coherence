@@ -6,7 +6,7 @@
  * an interfaces table states none of them.
  */
 
-import type { InterfaceFacts } from "../../src/plugins/api.ts";
+import type { InterfaceFacts } from "../../src/plugins/sdk/api.ts";
 
 export const PYTHON_INTERFACES: InterfaceFacts = {
   serverBounds: true,

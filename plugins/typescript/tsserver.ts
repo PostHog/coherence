@@ -9,7 +9,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { COHERENCE_FROM, exclusionOf, installedPackage, keepProjectFiles, packageFile, projectFrom, typescriptCompiler, walkBounds } from "../../src/plugins/api.ts";
+import { COHERENCE_FROM, exclusionOf, installedPackage, keepProjectFiles, packageFile, projectFrom, typescriptCompiler, walkBounds } from "../../src/plugins/sdk/api.ts";
 
 /** The first number of a version. */
 function major(version: string): number {

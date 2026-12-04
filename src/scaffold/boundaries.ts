@@ -33,63 +33,17 @@
 
 import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { readOwners, type BoundaryModule, type BoundarySource, type Exposure } from "../core/pure.ts";
+export { readOwners, type BoundaryModule, type BoundarySource, type Exposure };
 import { INVARIANTS_SECTION } from "../spec/grammar.ts";
 import { loadSeed } from "../spec/seed.ts";
 import { componentDir, renderInvariant, ScaffoldError, specFileName, specsIn } from "./scaffold.ts";
-
-/** One boundary a source declares, in the source's terms resolved against the tree. */
-export interface BoundaryModule {
-  /** The module as the source names it (tach: the dotted path). */
-  id: string;
-  /** Where it was declared, for the intent and the notes. */
-  declaredAt: string;
-  /** The component folder, relative to the project root, "/" separated; undefined when it lies outside the project. */
-  folder: string | undefined;
-  /** Whether that folder exists on disk. */
-  exists: boolean;
-  /** The modules it may import; undefined when the source leaves it unconstrained. */
-  dependsOn: string[] | undefined;
-  /** What outside code may import, each as written and as a chokepoint where one can be named. */
-  exposes: Exposure[] | undefined;
-  owners: { name: string | undefined; owners: string[]; file: string } | undefined;
-  /** What the source declares that the spec grammar has no slot for. */
-  notes: string[];
-}
-
-export interface Exposure {
-  /** The pattern as the source writes it. */
-  pattern: string;
-  /** The pattern read as a dotted path below the module, or undefined when it is a pattern no path names. */
-  path: string | undefined;
-  /** The chokepoint value: a package folder, a module file, or a symbol in its file; undefined when not on disk. */
-  chokepoint: string | undefined;
-}
 
 export interface Draft {
   module: BoundaryModule;
   /** The spec file's path relative to the project root, when the module has a folder in it. */
   specPath: string | undefined;
   text: string;
-}
-
-/**
- * A tool whose declaration file a draft reads, as the language plugin that
- * knows the tool supplies it (its boundaries slot): tach's is the Python
- * plugin's.
- */
-export interface BoundarySource {
-  /** The source's name, as scaffold import takes it. */
-  name: string;
-  /** The declaration file, found at or above the project root. */
-  file: string;
-  /** The command that checks what the file declares, as a drafted bullet's over: line names it ("tach check"). */
-  checker: string;
-  /** The file read into one record per module; a malformed file is refused with its line. */
-  read(projectRoot: string, file: string): BoundaryModule[];
-  /** The test a drafted bullet's via: line names for one module's check. */
-  testName(check: "dependencies" | "interface", id: string): string;
-  /** The test file the drafts' via: tests name, for a human to place. */
-  tests(modules: readonly BoundaryModule[]): string;
 }
 
 const posix = (path: string): string => path.split(sep).join("/");
@@ -104,35 +58,6 @@ export function findUpward(root: string, name: string): string | undefined {
     if (up === dir) return undefined;
     dir = up;
   }
-}
-
-/** The name and owners a product.yaml declares: `name: X` and `owners:` as a block or inline list. */
-export function readOwners(text: string): { name: string | undefined; owners: string[] } {
-  const unquote = (s: string): string => s.trim().replace(/^(["'])(.*)\1$/, "$2");
-  let name: string | undefined;
-  const owners: string[] = [];
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const raw = lines[i]!.replace(/\s+#.*$/, "");
-    const top = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(raw);
-    if (top === null) continue;
-    if (top[1] === "name" && top[2] !== "") name = unquote(top[2]!);
-    if (top[1] !== "owners") continue;
-    const inline = top[2]!.trim();
-    if (inline.startsWith("[")) {
-      for (const item of inline.replace(/^\[|\]$/g, "").split(",")) if (unquote(item) !== "") owners.push(unquote(item));
-      continue;
-    }
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const item = /^\s+-\s+(.+?)\s*$/.exec(lines[j]!.replace(/\s+#.*$/, ""));
-      if (item === null) {
-        if (/^\S/.test(lines[j]!)) break;
-        continue;
-      }
-      owners.push(unquote(item[1]!));
-    }
-  }
-  return { name, owners };
 }
 
 /** Fill named slots of a scaffolded bullet, leaving every other placeholder as scaffold invariant prints it. */

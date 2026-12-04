@@ -18,7 +18,8 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { fileStemOf, writeAtomically } from "../../core/index.ts";
+import { fileStemOf, writeAtomically, type Advice, type AdviceBoundaries, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Home } from "../../core/index.ts";
+export type { Advice, AdviceBoundaries, AdviceClass, AdviceIndex, AdviceRule, AdviceTuning, AdviceUniverse, AdviceUniverseKind, Home };
 import { globPattern } from "../../enforcement/config.ts";
 import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
 import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
@@ -31,78 +32,6 @@ export const ADVICE_DIR = join(".coherence", "mirrors");
 const INDEX_FILE = "advice.json";
 const SESSIONS_DIR = "advised";
 export const ADVICE_VERSION = 2;
-
-/** One named home the index keeps. */
-export interface Home {
-  name: string;
-  file: string;
-  line: number;
-  exported: boolean;
-}
-
-export type AdviceRule = Home &
-  ({ kind: "regex"; pattern: string; flags: string } | { kind: "set"; members: string[] }) & {
-    copies: string[];
-  };
-
-export type AdviceUniverseKind = "union" | "enum" | "keys";
-
-/** A declared derivation source (exported string union, string enum, or registry object's keys) that a runtime hand list would duplicate. */
-export interface AdviceUniverse {
-  kind: AdviceUniverseKind;
-  name: string;
-  file: string;
-  line: number;
-  members: string[];
-  /** Direct type-only project imports of `file` (for `keys` universes), so an upstream source file is never flagged against a downstream `Record<SourceType, ...>`. */
-  typeDeps?: string[];
-}
-
-/** Compact component boundary snapshot carried in `advice.json` so write-time Mirrors advice never suggests importing upward, across an exposed surface, or into a component cycle. */
-export interface AdviceBoundaries {
-  layers?: Record<string, string[]>;
-  components: { folder: string; layer?: string; exposes?: string[] }[];
-  componentImports?: Record<string, string[]>;
-}
-
-export interface AdviceIndex {
-  version: number;
-  commit: string;
-  at: string;
-  /** Whether the project writes an import's extension (`./a.ts`) or leaves it off (`./a`). */
-  importExtension: boolean;
-  /** Folders whose files are tests by the project's rule: files the advice never speaks in. */
-  testFolders: string[];
-  /** The example apps' folders as regular expressions: files the advice never speaks in. The config's own entries are the tuning's, read at the hook. */
-  quiet: string[];
-  constants: (Home & { value: string; copies: string[] })[];
-  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. `unnamed`: an inline array/Set already repeated verbatim in 2+ production files of the same package with no named site yet; `copyLines` maps each file in `copies` to its line number. */
-  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean; unnamed?: true; copyLines?: Record<string, number> })[];
-  rules: AdviceRule[];
-  parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
-  /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
-  migrations?: MigrationArrow[];
-  /** Declared derivation sources (exported string unions, string enums, and registry object keys) so first-time hand lists are steered to derive instead of enumerating. */
-  universes?: AdviceUniverse[];
-  /** A test that already holds a copy equal across a boundary: the precedent a file that cannot import is pointed to. */
-  precedent?: string;
-  /** For each home's file, the project files it imports, directly or not: a file among them importing the home back would make a cycle. */
-  reaches?: Record<string, string[]>;
-  /** Each project file's own imports of project files, types left out: what importing a home brings into the file that imports it. */
-  importsOf?: Record<string, string[]>;
-  /** The files a package's bin or scripts run directly: a script that runs when imported, so never a home to import from. */
-  runs?: string[];
-  /** The project's programs, each by the files it starts from: a package's mains, bins, exports and scripts; a build config's entries; a worker's main. */
-  programs?: string[][];
-  /** The modules that are mostly facts by their text (constants and types, no class, a function at most): where a fact copied from a module of code belongs. */
-  factLike?: string[];
-  /** The modules that hold facts and nothing else (imports, types, constants bound to literals): where a moved fact belongs. */
-  factModules?: string[];
-  /** The folders holding a package.json of their own below the root: a home in another package is not one this file can import by a relative path. */
-  packageDirs?: string[];
-  /** Compact component boundary snapshot (layers, exposed surfaces, component reliance) for layer-aware reuse advice. */
-  boundaries?: AdviceBoundaries;
-}
 
 function indexPath(root: string): string {
   return join(root, ADVICE_DIR, INDEX_FILE);
@@ -191,15 +120,6 @@ function loadedOf(index: AdviceIndex, root?: string): Loaded {
 }
 
 /* ------------------------------------------------------------- the tuning */
-
-export interface AdviceTuning {
-  files: readonly { key: string; entry: string; test: (file: string) => boolean }[];
-  /** A list is named when every member is (both `restatements.values` and `restatements.advice.values`). */
-  values: readonly { key: string; entry: string; test: (value: string) => boolean }[];
-  /** Patterns from `restatements.advice.values` alone: silences migration arrows without letting count-level `restatements.values` mute them. */
-  adviceValues: readonly { key: string; entry: string; test: (value: string) => boolean }[];
-  off: readonly AdviceClass[];
-}
 
 export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration", "universe"];
 export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
@@ -482,20 +402,6 @@ export function withOverlay(root: string, session: string | undefined, loaded: L
 }
 
 /* ------------------------------------------------------------- the lookup */
-
-export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration" | "universe";
-
-export interface Advice {
-  /** The family: one class and one home, the unit a session is told once. */
-  family: string;
-  cls: AdviceClass;
-  home: Home;
-  /** The value the copy restates: a constant's, a list's members; none for a rule or a parser. */
-  values: string[];
-  text: string;
-  /** The write binds the home's own name: a move as often as a copy, which the write alone cannot tell, so it is said at the stop, and only if the home still defines the name. */
-  second?: true;
-}
 
 /** Whether a text binds a name at its top level: delegates to the file's language plugin when `file` is given. */
 export function definesName(text: string, name: string, file?: string): boolean {

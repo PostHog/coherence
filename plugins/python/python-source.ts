@@ -7,7 +7,7 @@
 
 import { existsSync } from "node:fs";
 import { posix, resolve } from "node:path";
-import type { ModuleResolution } from "../../src/plugins/api.ts";
+import type { ModuleResolution } from "../../src/plugins/sdk/api.ts";
 import { resolveDotted } from "./python.ts";
 
 /** A module is a .py file or a package's __init__.py; a leading dot resolves against the importing file's package, each further dot one package up. */

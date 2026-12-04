@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Declares } from "../core/pure.ts";
 import type { LanguageAdapter, Range, SiteForm } from "../adapters/adapter.ts";
 import { configIgnore, projectSites } from "../adapters/project-files.ts";
 import { componentOf, declarationsOf, isTest, sourceFiles } from "../economy/source.ts";
@@ -44,7 +45,7 @@ export interface InterfaceSymbol {
    * function, a class, an arrow a constant holds, a Python def), or `unknown`
    * (a constant whose value may hold a function; treated as able to execute).
    */
-  declares: "type" | "value" | "body" | "unknown";
+  declares: Declares;
   sites: InterfaceSite[];
 }
 

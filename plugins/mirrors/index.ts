@@ -13,7 +13,7 @@
  * active.
  */
 
-import type { MirrorsContext, MirrorsProvider, PluginModule } from "../../src/plugins/api.ts";
+import type { MirrorsContext, MirrorsProvider, PluginModule } from "../../src/plugins/sdk/api.ts";
 
 export function createMirrorsProvider(context: MirrorsContext): MirrorsProvider {
   return {

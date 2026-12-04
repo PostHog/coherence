@@ -19,9 +19,9 @@
  *       load error so a session cannot finish on a tree that fails to load
  *       (while `PreToolUse` is degraded so the agent can still edit and fix it);
  *       on retry (`stop_hook_active` / `executionNum > 0`) it degrades to 0.
- *     - On every other hook event (`PreToolUse`, `PostToolUse`, `SessionStart`,
- *       etc.) it prints a concise advisory on stderr and exits 0 so the agent
- *       is never deadlocked.
+ *     - On every other hook event (tool hooks, session starts, etc.) it prints
+ *       a concise advisory on stderr and exits 0 so the agent is never
+ *       deadlocked.
  *
  * Real hook outcomes — exit 0, exit 2 (refusal), exit 64 (usage), exit 70
  * (runtime error inside main), exit 74 (output lost), exit 78 (outside root) —

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { PACKAGE_ROOT, writeAtomically } from "./index.ts";
+import { notifyDefectRecorded, PACKAGE_ROOT, registerDefectObserver, writeAtomically } from "./index.ts";
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = resolve(CORE_DIR, "..");
@@ -102,5 +102,25 @@ test("every atomic writeFileSync + renameSync over a .tmp file in src/ passes th
     assert.ok(existsSync(join(blocker, "inside")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("registerDefectObserver notifies subscribers in registration order, isolates errors, and supports unregistering", () => {
+  const seen: string[] = [];
+  const offThrow = registerDefectObserver(() => {
+    throw new Error("observer failure must not break defect write");
+  });
+  const offA = registerDefectObserver((root, record) => {
+    seen.push(`${root}:${(record as { id?: string }).id ?? ""}`);
+  });
+  try {
+    notifyDefectRecorded("/proj", { id: "df-1" });
+    assert.deepEqual(seen, ["/proj:df-1"]);
+    offA();
+    notifyDefectRecorded("/proj", { id: "df-2" });
+    assert.deepEqual(seen, ["/proj:df-1"]);
+  } finally {
+    offThrow();
+    offA();
   }
 });

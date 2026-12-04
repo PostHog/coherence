@@ -25,7 +25,7 @@
 
 import { posix } from "node:path";
 import type * as TS from "typescript";
-import { typescriptCompiler } from "../../src/plugins/api.ts";
+import { typescriptCompiler } from "../../src/plugins/sdk/api.ts";
 import { enclosingName, moduleExtensions, namesGenerated, parse } from "./convex-api.ts";
 
 function ts(): typeof TS {

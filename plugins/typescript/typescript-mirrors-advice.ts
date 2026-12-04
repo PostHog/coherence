@@ -5,7 +5,7 @@
  */
 
 import { posix } from "node:path";
-import type { AdviceListMatch, AdviceOverlayHomes, AdviceUniverse, Home, MirrorAdviceSyntax } from "../../src/plugins/api.ts";
+import type { AdviceListMatch, AdviceOverlayHomes, AdviceUniverse, Home, MirrorAdviceSyntax } from "../../src/plugins/sdk/api.ts";
 
 const TS_EXT = /\.[cm]?[jt]sx?$/;
 const TS_INDEX_EXT = /\/index\.[cm]?[jt]sx?$/;

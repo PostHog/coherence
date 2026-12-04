@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { keepProjectFiles, nestedCheckouts, projectFiles, projectFilesEnding } from "./project-files.ts";
-import { ejectPlugin } from "../plugins/eject.ts";
+import { ejectPlugin } from "../plugins/sdk/eject.ts";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import { checkChokepoint } from "../enforcement/check.ts";
 import { readEnforcementConfig } from "../enforcement/config.ts";

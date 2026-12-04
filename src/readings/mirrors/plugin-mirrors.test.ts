@@ -25,7 +25,7 @@ import { after, describe, test } from "node:test";
 import { readEnforcementConfig } from "../../enforcement/config.ts";
 import { runHook } from "../../lifecycle/hook.ts";
 import { checkPlugin } from "../../plugins/check/check.ts";
-import { ejectPlugin, PACKAGE_SPECIFIER } from "../../plugins/eject.ts";
+import { ejectPlugin, PACKAGE_SPECIFIER } from "../../plugins/sdk/eject.ts";
 import { bundledPlugins, syntaxOf } from "../../plugins/languages.ts";
 import { ADVICE_CLASSES } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";

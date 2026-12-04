@@ -4,6 +4,6 @@
     "declaration": true,
     "emitDeclarationOnly": true
   },
-  "include": ["src/plugins/api.ts"],
+  "include": ["src/plugins/sdk/api.ts"],
   "exclude": []
 }

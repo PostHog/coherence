@@ -20,12 +20,11 @@
  * pre-existing, and a hook time with no version is version unknown.
  */
 
-import { spawnSync } from "../core/index.ts";
+import { HOOK_TIMES_DIR, parseHookTimes, spawnSync } from "../core/index.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSpec } from "../spec/grammar.ts";
 import { guardStanding, loadSpecModel } from "../spec/model.ts";
-import { HOOK_TIMES_DIR, parseHookTimes } from "../lifecycle/hook-latency.ts";
 import { defectStates, type DefectFloor, type DefectState } from "./defects.ts";
 import { DEAD_END, deadEndLine, readDeadEnds, readingScope, windowOf, type DeadEndReading } from "./dead-ends.ts";
 import { loadJournal } from "./store.ts";

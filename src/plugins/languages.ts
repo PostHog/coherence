@@ -25,10 +25,8 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import type { AdapterBounds, LanguageAdapter, Ladder } from "../adapters/adapter.ts";
 import type { DeclaredLanguage } from "../adapters/declared-config.ts";
-import type { BoundarySource } from "../scaffold/boundaries.ts";
+import type { BoundarySource, Declares, SourceSyntax } from "../core/pure.ts";
 import { INTERFACE_FACTS, type CiStep, type EntranceRule, type LoadedPlugin, type MarkedFolder, type ModuleResolution, type PluginManifest, type PluginModule, type SyntaxSlot, type SyntaxTables } from "./plugin.ts";
-import type { InterfaceSymbol } from "../observation/interfaces.ts";
-import type { SourceSyntax } from "../economy/source.ts";
 import { treeReaderOf, type TreeDeclaration, type TreeReader } from "./syntax-trees.ts";
 import { BUNDLED_DIR, moduleSyncOf, readManifest, throughThisCore } from "./registry.ts";
 import { setLanguageData } from "./language-data.ts";
@@ -568,7 +566,7 @@ export interface ParsedReadings {
   /** The economy's and mass's scan: the names a line declares, the imports a text holds, and where an import leads (the plugin's treeSitter.resolve). */
   source: SourceSyntax;
   /** What a declaration line's keyword says can execute, for the observation's interface reading. */
-  declares: (line: string) => InterfaceSymbol["declares"];
+  declares: (line: string) => Declares;
   /** Whether a file's text declares a name at its top level, for the spec model's check that a handler, guard or mirror exists. */
   topLevel: (text: string, name: string) => boolean;
   /** The component interface reading's and the kept answers' reading of a file: its type declarations, default exports, import lists and wildcard imports. */

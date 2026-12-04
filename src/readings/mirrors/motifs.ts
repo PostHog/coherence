@@ -12,6 +12,8 @@
  */
 
 import type * as TS from "typescript";
+import type { FunctionEffects } from "../../core/pure.ts";
+export type { FunctionEffects };
 import type { EffectMotif, EffectSite, EffectWrapper } from "./model.ts";
 
 type Ts = typeof TS;
@@ -64,15 +66,6 @@ const MAX_FN_PRIMS = 12;
 const MAX_MOTIF_PRIMS = 6;
 const MERGE_MIN_JACCARD = 0.6;
 const MERGE_MIN_SEED_OVERLAP = 0.6;
-
-export interface FunctionEffects {
-  file: string;
-  fn: string;
-  line: number;
-  exported: boolean;
-  /** Distinct bounded side-effect primitives called directly in this function body. */
-  primitives: string[];
-}
 
 function normalizeNodeMod(spec: string): string | undefined {
   const bare = spec.startsWith("node:") ? spec.slice(5) : spec;

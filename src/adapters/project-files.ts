@@ -19,12 +19,10 @@
  * this project, so it is never a bypass, never vocabulary, never mass.
  */
 
-import { spawnSync } from "../core/index.ts";
-import { perProcess } from "../core/index.ts";
+import { HOST_FOLDER, perProcess, spawnSync } from "../core/index.ts";
 import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { CONFIG_FILE, configRecord, readConfigFile, repositoryTop } from "./project-config.ts";
-import { HOST_FOLDER } from "../lifecycle/hosts.ts";
 import { environmentFolders, markedFolders } from "../plugins/languages.ts";
 export { repositoryTop };
 

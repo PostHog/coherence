@@ -1,6 +1,6 @@
 # Core
 
-Shared zero-domain runtime utilities beneath every other layer: spawn metering, flag parsing, command IO, session tokens, config and package names, path identity, process caches, user directories, self-CLI and package-root paths, lockfiles, atomic file writes, and detached background slots.
+Shared zero-domain runtime utilities and pure cross-layer data types beneath every other layer: spawn metering, flag parsing, command IO, session tokens, config and package names, agent-host metadata and tool declarations, hook-time record parsing, defect observer registration, pure plugin/Mirrors/boundary/enforcement types, path identity, process caches, user directories, self-CLI and package-root paths, lockfiles, atomic file writes, and detached background slots.
 layer: core
 exposes: index.ts, pure.ts
 

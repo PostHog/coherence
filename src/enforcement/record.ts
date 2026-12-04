@@ -35,12 +35,12 @@ import { isStoreFile, storeDir } from "../journal/stores.ts";
 import type { PeerReading } from "./peers.ts";
 import { heldSites, isDeferredEntry, noteRunAppend, noteSitesAppend, runFileIdentity, type HeldSites } from "./run-index.ts";
 export { isDeferredEntry };
-import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
+import { SESSION_TOKEN, sessionRefusal, type Verdict } from "../core/index.ts";
+export type { Verdict };
 
 export const RUNS_DIR = storeDir("runs");
 
 export type Form = "chokepoint" | "totality oracle";
-export type Verdict = "pass" | "fail" | "not run";
 /**
  * The chokepoint grade. The choked rungs are adapter-defined and strongest
  * first: closure-choked (the interpreter: the thing is never a module

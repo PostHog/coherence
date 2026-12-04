@@ -342,14 +342,14 @@ export function verifierForms(plugins: readonly LoadedPlugin[]): string[] {
   return plugins.flatMap((p) => (p.manifest.verifiers ?? []).map((v) => `[${v.form}] (${p.name})`));
 }
 
-/** How a plugin names the core: the package's plugin export (src/plugins/api.ts, built to dist/plugins/api.js). */
+/** How a plugin names the core: the package's plugin export (src/plugins/sdk/api.ts, built to dist/plugins/sdk/api.js). */
 export const PACKAGE_SPECIFIER = "@posthog/coherence/plugin";
 
-/** Every name a plugin may write for the plugin interface: the export, and the built file the package's dist/* export reaches it by. */
-const INTERFACE_SPECIFIERS: ReadonlySet<string> = new Set([PACKAGE_SPECIFIER, "@posthog/coherence/dist/plugins/api.js"]);
+/** Every name a plugin may write for the plugin interface: the export, the built SDK file, and the legacy pre-SDK dist path. */
+const INTERFACE_SPECIFIERS: ReadonlySet<string> = new Set([PACKAGE_SPECIFIER, "@posthog/coherence/dist/plugins/sdk/api.js", "@posthog/coherence/dist/plugins/api.js"]);
 
-/** The plugin interface of the Coherence running this process: api.ts beside this module in a checkout, api.js beside it installed. */
-const THIS_INTERFACE = new URL(`./api${extname(fileURLToPath(import.meta.url))}`, import.meta.url).href;
+/** The plugin interface of the Coherence running this process: sdk/api.ts in a checkout, sdk/api.js installed. */
+const THIS_INTERFACE = new URL(`./sdk/api${extname(fileURLToPath(import.meta.url))}`, import.meta.url).href;
 
 /** The folders of the project plugins loaded in this process, as file URL prefixes, each as written and as its real path. */
 const pluginFolders = new Set<string>();

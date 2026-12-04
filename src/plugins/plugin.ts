@@ -39,11 +39,24 @@
 import type { AdapterBounds, LanguageAdapter, Ladder } from "../adapters/adapter.ts";
 import type { DeclaredLanguage } from "../adapters/declared-config.ts";
 import type { EntranceSyntax } from "../adapters/entrance-candidates.ts";
-import type { ImportTarget } from "../economy/source.ts";
-import type { Literal } from "../lifecycle/mirrors.ts";
-import type { BoundarySource } from "../scaffold/boundaries.ts";
-import type { Verdict } from "../enforcement/record.ts";
-import type { AdviceListMatch, AdviceOverlayHomes, FileMirrorFacts, MirrorAdviceInput, MirrorAdviceSyntax, MirrorExtractor, MirrorFileInput, MirrorModuleImport, MirrorOptions, MirrorSetCandidate, MirrorsContext, MirrorsProvider } from "../readings/mirrors/plugin-types.ts";
+import type {
+  AdviceListMatch,
+  AdviceOverlayHomes,
+  BoundarySource,
+  FileMirrorFacts,
+  ImportTarget,
+  Literal,
+  MirrorAdviceInput,
+  MirrorAdviceSyntax,
+  MirrorExtractor,
+  MirrorFileInput,
+  MirrorModuleImport,
+  MirrorOptions,
+  MirrorSetCandidate,
+  MirrorsContext,
+  MirrorsProvider,
+  Verdict,
+} from "../core/pure.ts";
 
 export type { AdviceListMatch, AdviceOverlayHomes, FileMirrorFacts, MirrorAdviceInput, MirrorAdviceSyntax, MirrorExtractor, MirrorFileInput, MirrorModuleImport, MirrorOptions, MirrorSetCandidate, MirrorsContext, MirrorsProvider };
 

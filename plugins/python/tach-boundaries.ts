@@ -7,9 +7,9 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { tomlLineOf as lineOf, parseToml, TomlError, type TomlTable, type TomlValue } from "../../src/plugins/api.ts";
-import { readOwners, type BoundaryModule, type BoundarySource, type Exposure } from "../../src/plugins/api.ts";
-import { ScaffoldError } from "../../src/plugins/api.ts";
+import { tomlLineOf as lineOf, parseToml, TomlError, type TomlTable, type TomlValue } from "../../src/plugins/sdk/api.ts";
+import { readOwners, type BoundaryModule, type BoundarySource, type Exposure } from "../../src/plugins/sdk/api.ts";
+import { ScaffoldError } from "../../src/plugins/sdk/api.ts";
 
 const posix = (path: string): string => path.split(sep).join("/");
 

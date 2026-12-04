@@ -26,7 +26,8 @@
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileStemOf, readProjectText, writeAtomically } from "../core/index.ts";
+import { fileStemOf, readProjectText, writeAtomically, type Literal } from "../core/index.ts";
+export type { Literal };
 import { languageOfFile } from "../adapters/language-files.ts";
 import { syntaxOf } from "../plugins/languages.ts";
 import { escapeRegExp } from "../enforcement/totality.ts";
@@ -158,15 +159,6 @@ function stringValue(segment: string): string | undefined {
   if (quoted[1] === "`" && body.includes("${")) return undefined;
   if (new RegExp(`(?<!\\\\)${quoted[1] === "`" ? "`" : quoted[1]}`).test(body)) return undefined;
   return body.replace(/\\(.)/g, "$1");
-}
-
-/** A literal's members as the alarm reads them: an array's strings (a tuple by its first), an object's keys; what it cannot read, as written. */
-export interface Literal {
-  /** The line of the declaration, 1-based. */
-  line: number;
-  kind: "array" | "object";
-  members: string[];
-  unread: string[];
 }
 
 function arrayMember(segment: string): string | undefined {

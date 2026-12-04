@@ -2,9 +2,9 @@
  * coherence plugin eject <name> [--to <dir>]: a bundled plugin's source and
  * its tests (check.json, the project plugin check holds it to) copied into
  * the project, its import of the core rewritten to `@posthog/coherence/plugin`
- * (the bundled plugins import the core only through src/plugins/api.ts, which
- * that export is), and the project's config pointed at the copy, which then
- * takes the bundled plugin's place: the eject, enhance and swap workflow
+ * (the bundled plugins import the core only through src/plugins/sdk/api.ts,
+ * which that export is), and the project's config pointed at the copy, which
+ * then takes the bundled plugin's place: the eject, enhance and swap workflow
  * (docs/plugins.md). Refused, with nothing written, when the destination
  * exists, when it leaves the project, or when the config already runs a
  * plugin by that name.
@@ -12,19 +12,17 @@
 
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
-import { CONFIG_FILE } from "../enforcement/config.ts";
-import { CONFIG_NAME } from "../core/index.ts";
-import { MANIFEST } from "./plugin.ts";
-import { PACKAGE_ROOT } from "../core/index.ts";
-import { PACKAGE_SPECIFIER } from "./registry.ts";
-import { moduleSpecifiers } from "./specifiers.ts";
-import { landsWithin } from "./within.ts";
+import { CONFIG_FILE, CONFIG_NAME, PACKAGE_ROOT } from "../../core/index.ts";
+import { MANIFEST } from "../plugin.ts";
+import { PACKAGE_SPECIFIER } from "../registry.ts";
+import { moduleSpecifiers } from "../specifiers.ts";
+import { landsWithin } from "../within.ts";
 
 /** The bundled plugins' sources: plugins/ beside src in a checkout, and beside dist in the published package, which ships them for this. */
 export const PLUGIN_SOURCES = resolve(PACKAGE_ROOT, "plugins");
 
 /** How a bundled plugin's module names the core, and how an ejected one names it. */
-export const CORE_SPECIFIER = "../../src/plugins/api.ts";
+export const CORE_SPECIFIER = "../../src/plugins/sdk/api.ts";
 export { PACKAGE_SPECIFIER };
 
 export class EjectError extends Error {}

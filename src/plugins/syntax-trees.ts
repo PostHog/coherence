@@ -25,15 +25,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { userCacheDir } from "../core/index.ts";
+import { userCacheDir, type Declares } from "../core/index.ts";
+export type { Declares };
 import { userInfo } from "node:os";
 import { createRequire } from "node:module";
 import type { Language, Node, Parser, Query, QueryMatch, Tree } from "web-tree-sitter";
 import type { LoadedPlugin, TreeSitterManifest } from "./plugin.ts";
 
 /** What a declaration declares, as the observation's interface reading names it. */
-export type Declares = "body" | "value" | "type" | "unknown";
-
 /** One imported name, or a whole module, as the plugin's queries read it. */
 export interface TreeImport {
   /** The name brought in; undefined for a whole-module import. */

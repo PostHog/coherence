@@ -50,12 +50,12 @@ import {
   type SiteForm,
   type StagedSite,
   type Visibility,
-} from "../../src/plugins/api.ts";
-import type { ServerLocation } from "../../src/plugins/api.ts";
+} from "../../src/plugins/sdk/api.ts";
+import type { ServerLocation } from "../../src/plugins/sdk/api.ts";
 import { locateRustAnalyzer } from "./rust-analyzer.ts";
 import manifest from "./plugin.json" with { type: "json" };
-import { COHERENCE_ENFORCER, JsonRpcClient, RpcError } from "../../src/plugins/api.ts";
-import { hintedFiles, keepProjectFiles, projectListing, walkBounds, walkedProjectFiles, type ProjectListing } from "../../src/plugins/api.ts";
+import { COHERENCE_ENFORCER, JsonRpcClient, RpcError } from "../../src/plugins/sdk/api.ts";
+import { hintedFiles, keepProjectFiles, projectListing, walkBounds, walkedProjectFiles, type ProjectListing } from "../../src/plugins/sdk/api.ts";
 
 /** The small JSON-RPC surface the adapter needs, exposed so a test can control when the server is quiescent. */
 export interface RustLanguageClient {

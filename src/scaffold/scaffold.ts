@@ -16,10 +16,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { INVARIANTS_SECTION, KEYS, type Key } from "../spec/grammar.ts";
+import { ScaffoldError } from "../core/pure.ts";
+export { ScaffoldError };
 import { SPEC_SUFFIX } from "../spec/model.ts";
 import { applicableShapes, type Seed, type Shape } from "../spec/seed.ts";
-
-export class ScaffoldError extends Error {}
 
 /** The project's own name for the entry component: coherence.config.json's name, then package.json's, then the folder's. */
 function entryName(root: string): string {

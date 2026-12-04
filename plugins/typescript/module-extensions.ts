@@ -9,7 +9,7 @@
  */
 
 import manifest from "./plugin.json" with { type: "json" };
-import { escape } from "../../src/plugins/api.ts";
+import { escape } from "../../src/plugins/sdk/api.ts";
 
 /** Every extension a module file may have, TypeScript's first, in the order a resolution tries them. */
 export const MODULE_EXTENSIONS: readonly string[] = manifest.serverExtensions;

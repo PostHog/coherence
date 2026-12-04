@@ -31,7 +31,7 @@ import {
   type ParserSite,
   type Shape,
   type ValueSite,
-} from "../../src/plugins/api.ts";
+} from "../../src/plugins/sdk/api.ts";
 
 type Ts = typeof TS;
 

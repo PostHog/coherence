@@ -16,7 +16,8 @@
  * one-at-a-time path remains for runners that cannot report per test.
  */
 
-import { spawn, spawnSync } from "../core/index.ts";
+import { spawn, spawnSync, type TotalityResult, type Verdict } from "../core/index.ts";
+export type { TotalityResult };
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,23 +31,6 @@ export type RunnerSetup = Pick<TestSetup, "test" | "testJson" | "testMatch" | "t
 export function runnerCwd(root: string, setup: RunnerSetup): string {
   return setup.cwd === undefined ? root : resolve(root, setup.cwd);
 }
-import type { Verdict } from "./record.ts";
-
-export interface TotalityResult {
-  verdict: Verdict;
-  reason: string;
-  /** The command as run, for the report. */
-  command: string | undefined;
-  /** The last lines of output, for a failure. */
-  tail: string;
-  /** How many reported tests mapped to this via, when the runner reported per test: 0 says no test of that name ran. */
-  matched?: number;
-  /** Milliseconds the tests under this via ran, as the runner measured them; absent when the report carried no duration for one of them. */
-  testMs?: number;
-  /** The detector did not finish inside its time: the reason says how long it had, and nothing it did counts. */
-  unfinished?: true;
-}
-
 export const TOTALITY_TIMEOUT_MS = 10 * 60 * 1000;
 
 function commandFor(config: RunnerSetup, filter: string): { command: string; args: string[]; shell: boolean } | undefined {

@@ -47,8 +47,8 @@
   },
   "exports": {
     "./plugin": {
-      "types": "./dist/plugins/api.d.ts",
-      "default": "./dist/plugins/api.js"
+      "types": "./dist/plugins/sdk/api.d.ts",
+      "default": "./dist/plugins/sdk/api.js"
     },
     "./package.json": "./package.json",
     "./dist/*": "./dist/*"

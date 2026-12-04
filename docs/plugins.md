@@ -4,7 +4,7 @@ A plugin is what a project adds to Coherence through its config: a language
 adapter (for a language Coherence lacks, or wrapping one it has), syntax tables
 for the readings, a verifier that proves bullets, and a lexicon layer. One
 interface carries all of them: `@posthog/coherence/plugin`, whose types ship
-in the package as `dist/plugins/api.d.ts`. This page is the author's guide.
+in the package as `dist/plugins/sdk/api.d.ts`. This page is the author's guide.
 
 Plugins ship two ways:
 
@@ -98,12 +98,12 @@ runs them without a flag. The folder's `package.json` says they are ES
 modules, so Node neither guesses nor warns at every load, whatever the
 project's own `package.json` says (`plugin eject` writes it). Code imports
 Coherence only through `@posthog/coherence/plugin`, whose types ship in the
-package as `dist/plugins/api.d.ts`; a tsconfig that typechecks the folder
+package as `dist/plugins/sdk/api.d.ts`; a tsconfig that typechecks the folder
 needs `"allowImportingTsExtensions": true` with `noEmit`, and `@types/node`
 as a dev dependency, since the interface names Node's types.
 
 When Coherence loads a plugin a project names, the plugin's imports of
-`@posthog/coherence/plugin` (and of `@posthog/coherence/dist/plugins/api.js`)
+`@posthog/coherence/plugin` (and of `@posthog/coherence/dist/plugins/sdk/api.js`)
 are answered by the Coherence that is running, whichever copy the plugin's
 folder would find on its own: the project's `node_modules`, while a global
 install, `npx`, another workspace's install or a checkout runs the check.
@@ -126,7 +126,7 @@ its qualified uses), `rust` (paths spelled in pieces), `typescript`
 (default exports; the TSX grammar, with the TypeScript grammar as its
 alternate, both patched). They are
 also the examples of an adapter over a language server: `go` drives gopls,
-`rust` a server with no npm package. `declared` completes the set. Their sources import the core as `../../src/plugins/api.ts`, the
+`rust` a server with no npm package. `declared` completes the set. Their sources import the core as `../../src/plugins/sdk/api.ts`, the
 same module the package exports as `@posthog/coherence/plugin`; an ejected
 copy names it the second way, and so should a plugin you write.
 
@@ -655,7 +655,7 @@ one wanting changes a copy of it:
    `"plugins": { "typescript": "./coherence-plugins/typescript" }` to the
    project's config. The copy imports Coherence only through
    `@posthog/coherence/plugin`: the bundled plugins import the core through
-   that one module (`src/plugins/api.ts`), so the copy reads from the
+   that one module (`src/plugins/sdk/api.ts`), so the copy reads from the
    Coherence that runs it what it read bundled. The copy is TypeScript run as
    written, its imports naming `.ts` files: it needs Node 22.18 or later
    (which runs TypeScript without a flag), and a project that typechecks it

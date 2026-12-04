@@ -19,20 +19,16 @@
  * session ran on.
  */
 
-import { execFileSync } from "../core/index.ts";
+import { execFileSync, markRefreshDeferred, readerNaming, refreshInBackgroundSlot, SESSION_TOKEN, sessionRefusal, type ToolEvent } from "../core/index.ts";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
 import type { withWarmAdapter } from "../enforcement/run.ts";
-import { markRefreshDeferred, refreshInBackgroundSlot } from "../core/index.ts";
 import { escapeRegExp } from "../enforcement/totality.ts";
 import { configIgnore, fileIdentity, keepProjectFiles, projectListing, underIgnored } from "../adapters/project-files.ts";
-import type { HookInput } from "../lifecycle/hook.ts";
-import { readerNaming } from "../lifecycle/host-tools.ts";
 import type { SpecModel } from "../spec/model.ts";
 import type { Instrument } from "./closure.ts";
 import { toRelative } from "./source.ts";
-import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 
 export const TRACES_DIR = join(".coherence", "traces");
 
@@ -89,7 +85,7 @@ function append(root: string, line: TraceLine): string {
 }
 
 /** The project-relative file a reading tool event read, or undefined when the event read no file under the root. */
-export function readFileOf(root: string, input: HookInput): string | undefined {
+export function readFileOf(root: string, input: ToolEvent): string | undefined {
   // Which tools read, and the field each names its file in, is host-tools.ts's.
   const field = readerNaming(input.tool_name);
   const toolInput = input.tool_input;
@@ -114,7 +110,7 @@ export interface TraceOptions {
  * Record one read from a PostToolUse event. Returns the file recorded, or
  * undefined when the event was not a read of a file under the root.
  */
-export function recordReadTrace(root: string, session: string, input: HookInput, options: TraceOptions = {}): string | undefined {
+export function recordReadTrace(root: string, session: string, input: ToolEvent, options: TraceOptions = {}): string | undefined {
   const file = readFileOf(root, input);
   if (file === undefined) return undefined;
   const at = (options.now ?? (() => new Date()))().toISOString();

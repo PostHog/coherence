@@ -10,6 +10,8 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { ImportTarget, SourceSyntax } from "../core/pure.ts";
+export type { ImportTarget, SourceSyntax };
 import { isTestPath } from "../adapters/adapter.ts";
 import { walkBounds, walkedProjectFiles } from "../adapters/project-files.ts";
 import type { Language } from "../adapters/index.ts";
@@ -46,19 +48,6 @@ export function toRelative(root: string, path: string): string | undefined {
   return rel;
 }
 
-/**
- * What the scan reads of one language's source, derived from one parse
- * through its plugin's parser (languages.ts parsedOf): a language whose
- * plugin names no parser declares nothing, imports nothing and resolves no
- * specifier here, never reads as another language.
- */
-export interface SourceSyntax {
-  /** resolveModule for the language: the file a specifier names, or the module of several files it names (a Go package, a SwiftPM target). */
-  resolveModule(root: string, from: string, specifier: string, vanished: ReadonlySet<string>): ImportTarget | undefined;
-  /** Hands `add` each name the text imports with the specifier it comes from: undefined for a whole-module import. */
-  importsOf(text: string, add: (name: string | undefined, specifier: string) => void): void;
-}
-
 /** The language's source scan, through its plugin's parser; one that reads nothing for a language whose plugin names none. */
 function sourceSyntax(language: Language): SourceSyntax {
   return parsedOf(language, "source") ?? NO_SOURCE;
@@ -88,14 +77,6 @@ export interface Import {
   /** The module file, project-relative, when it resolves to a file under the root. */
   module: string;
 }
-
-/**
- * Where a specifier leads: one project-relative file, or a module of several
- * (a Go package, a SwiftPM target), its folder and every file of it, project-
- * relative. A plugin says which; which of a module's files an import reaches
- * is the core's to say, the same for every language (importsOf).
- */
-export type ImportTarget = string | { module: string; files: string[] };
 
 const NONE: ReadonlySet<string> = new Set();
 
