@@ -8,5 +8,14 @@
     "removeComments": false
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.e2e.ts", "src/build.ts", "src/plugins/fixtures/**"]
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.e2e.ts",
+    "src/**/*-fixture.ts",
+    "src/adapters/declared-stub-server.ts",
+    "src/enforcement/leak-guard.ts",
+    "src/enforcement/test-budgets.ts",
+    "src/build.ts",
+    "src/plugins/fixtures/**"
+  ]
 }

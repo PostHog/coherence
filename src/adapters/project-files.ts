@@ -462,11 +462,6 @@ export function horizonSites<T extends { file: string }>(root: string, sites: re
   return sites.filter((site) => kept.has(site.file));
 }
 
-/** Whether one path (absolute or project-relative) is a project file. */
-export function isProjectFile(root: string, path: string): boolean {
-  return keepProjectFiles(root, [path]).size === 1;
-}
-
 /**
  * The project folder relative to its repository's top, when the project is
  * nested below the top; undefined when the project is the whole repository

@@ -953,6 +953,11 @@ test("refute runs the bullet's totality oracle with the break staged, requires i
   const chokepointOnly = await refuteCommand(["./digest-only egress", "--broke", "x", "--session", "r1", "--agent", "enforcement"], io);
   assert.equal(chokepointOnly, 64);
   assert.match(errors.join("\n"), /carries no totality oracle form/);
+  // refute does not accept --form (it only refutes totality oracles; chokepoints are refuted automatically).
+  const formErrors: string[] = [];
+  const unknownForm = await refuteCommand(["./egress totality", "--broke", "x", "--form", "arbitrary"], { cwd: root, out: () => {}, err: (line) => formErrors.push(line) });
+  assert.equal(unknownForm, 64);
+  assert.match(formErrors.join("\n"), /unknown.*--form/);
   rmSync(join(root, ".coherence", "runs"), { recursive: true, force: true });
 });
 

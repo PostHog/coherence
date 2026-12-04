@@ -419,7 +419,7 @@ export async function serveCommand(argv: string[], io: Io, extra: Pick<ServeOpti
 export async function refuteCommand(argv: string[], io: Io): Promise<number> {
   let parsed;
   try {
-    parsed = parseFlags(argv, { broke: "one", session: "one", agent: "one", form: "one", json: "switch", timeout: "one" });
+    parsed = parseFlags(argv, { broke: "one", session: "one", agent: "one", json: "switch", timeout: "one" });
   } catch (error) {
     if (error instanceof JournalError) {
       io.err(`refute: ${error.message}\n${REFUTE_USAGE}`);

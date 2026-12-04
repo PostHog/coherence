@@ -1151,20 +1151,6 @@ export function flowPartialText(model: Pick<FlowModel, "partial" | "unanswered">
 
 /* ------------------------------------------------------------- health */
 
-/** The members of one health count: the invariants it counts; "broken" is the structural defects and the bypassed requirements together. */
-export function flowHealthMembers(model: FlowModel, kind: FlowHealthKind): FlowInvariantRef[] {
-  if (kind === "broken") {
-    const seen = new Set<string>();
-    return [...model.health.defects, ...model.health.bypassed].filter((ref) => {
-      const key = `${ref.component}\u0000${ref.name}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }
-  return kind === "verified" ? model.health.verified : kind === "requirements" ? model.health.requirements : kind === "defects" ? model.health.defects : kind === "bypassed" ? model.health.bypassed : [];
-}
-
 /** What the map opens on when the reader has selected nothing (DEFAULT_RULE): nothing, the whole system, unless something is broken. */
 export function flowDefaultSelection(model: FlowModel): string | undefined {
   const broken = model.nodes.filter((node) => node.defects.length > 0);
@@ -1236,11 +1222,6 @@ export const CONTROL_WORDS: Record<FlowControlKind, string> = {
 export function controlInWords(control: FlowControl): string {
   const how = control.kind === "wrapper" ? `${CONTROL_WORDS.wrapper}${control.declared ? " (declared by guard:)" : ""}` : CONTROL_WORDS[control.kind];
   return `${control.identifier === undefined ? "" : `${control.identifier} `}${how}: ${control.name} (${control.component === "." ? "the root" : control.component})`;
-}
-
-/** The name a component shows on the map: the root is named for what it is. */
-export function flowName(node: Pick<FlowNode, "folder" | "name">): string {
-  return node.folder === "." ? `${node.name} (root)` : node.name;
 }
 
 /* --------------------------------------------------------- comparison */

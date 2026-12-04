@@ -303,12 +303,6 @@ export function componentOfFile(file: string, components: readonly SpecComponent
   return best;
 }
 
-export function isTestFile(file: string): boolean {
-  const parts = file.split("/");
-  if (parts.some((part) => part === "__tests__" || part === "test" || part === "tests")) return true;
-  return /\.(test|spec)\.[a-z]+$/.test(parts[parts.length - 1] ?? "");
-}
-
 function relianceEvidenceOf(
   invariant: SpecInvariant,
   components: readonly SpecComponent[],

@@ -205,8 +205,3 @@ export function codeIdentity(cacheDir: string, entries: readonly string[]): stri
   }
   return fingerprint;
 }
-
-/** Forget the identity held for this process: a test that changes the salt asks again. */
-export function forgetCodeIdentity(): void {
-  held.clear();
-}

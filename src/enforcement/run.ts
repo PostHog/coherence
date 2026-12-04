@@ -877,8 +877,3 @@ function entryOf(component: string, name: string, form: Form, rest: Omit<RunEntr
   const { grade, ...others } = rest;
   return grade === undefined ? { component, name, form, ...others } : { component, name, form, grade, ...others };
 }
-
-/** The configuration the run reads, for callers that print it. */
-export function enforcementConfigFor(root: string): EnforcementConfig {
-  return readEnforcementConfig(root);
-}

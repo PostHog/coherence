@@ -178,8 +178,6 @@ export function locateShell(sub = "", local = false, host: Host = "claude"): str
   ].join("; ");
 }
 
-export const LOCATE = locateShell();
-
 /** The one line the user is shown at session start when Coherence cannot be reached. No apostrophes: it sits in single quotes. */
 export const NOT_INSTALLED = "Coherence is configured for this project but not installed, so its hooks do nothing this session; the agent has been told how to install it.";
 

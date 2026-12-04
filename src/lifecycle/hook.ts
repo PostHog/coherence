@@ -881,11 +881,6 @@ function keepProjectFilesOf(root: string, files: readonly string[]): string[] {
   return files.filter((f) => own.has(f));
 }
 
-/** Compatibility for a caller asking about one ordinary edit; patch-aware callers use every path. */
-export function writtenFile(root: string, input: HookInput): string | undefined {
-  return writtenFiles(root,input)[0];
-}
-
 /**
  * Revelation at the edit: re-check the chokepoint invariants the written file
  * may involve and describe any structural defect, or nothing.
