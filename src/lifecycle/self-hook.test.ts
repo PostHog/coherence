@@ -64,6 +64,9 @@ test("self-hook forwards exit 0/2/64/70/74/78 and runtime errors verbatim; catch
       "  for await (const c of call.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);",
       "  const stdin = Buffer.concat(chunks).toString('utf8');",
       "  if (argv[0] === 'json-syntax-error') { JSON.parse('{bad'); }",
+      "  if (argv[0] === 'regexp-syntax-error') { new RegExp('['); }",
+      "  if (argv[0] === 'function-syntax-error') { new Function('{{{'); }",
+      "  if (argv[0] === 'missing-pkg') { await import('coherence-nonexistent-runtime-pkg-xyz'); }",
       "  if (argv[0] === 'type-error') { throw new TypeError('real runtime bug'); }",
       "  const code = Number(argv[0]);",
       "  call.stdout.write(`out:${code}:${stdin}`);",
@@ -84,14 +87,22 @@ test("self-hook forwards exit 0/2/64/70/74/78 and runtime errors verbatim; catch
       assert.equal(err.text(), `err:${code}`);
     }
 
-    // Runtime JSON.parse SyntaxError is NOT classified as a module load error (exits 70, never degraded or re-run).
-    const jsonErrOut = capture();
-    const jsonErrErr = capture();
-    const jsonErr = await runSelfHook({ checkout: normalDir, args: ["json-syntax-error"], stdin: Buffer.from("{}"), stdout: jsonErrOut.stream, stderr: jsonErrErr.stream });
-    assert.equal(jsonErr.mode, "source");
-    assert.equal(jsonErr.code, 70);
-    assert.equal(jsonErrOut.text(), "");
-    assert.match(jsonErrErr.text(), /JSON|Expected property name/);
+    // Runtime JSON.parse, RegExp, and Function SyntaxErrors, plus missing npm packages inside main(),
+    // are NOT classified as local checkout load errors (all forward exit 70 unchanged).
+    for (const [arg, pattern] of [
+      ["json-syntax-error", /JSON|Expected property name/],
+      ["regexp-syntax-error", /Invalid regular expression/],
+      ["function-syntax-error", /Unexpected token/],
+      ["missing-pkg", /Cannot find package/],
+    ] as const) {
+      const errOut = capture();
+      const errErr = capture();
+      const res = await runSelfHook({ checkout: normalDir, args: [arg], stdin: Buffer.from("{}"), stdout: errOut.stream, stderr: errErr.stream });
+      assert.equal(res.mode, "source", `${arg} must stay mode=source, never degrade or fallback`);
+      assert.equal(res.code, 70, `${arg} must forward exit 70`);
+      assert.equal(errOut.text(), "");
+      assert.match(errErr.text(), pattern);
+    }
 
     // Runtime TypeError is NOT degraded (exits 70).
     const typeErrErr = capture();
@@ -270,11 +281,14 @@ test("self-hook forwards exit 0/2/64/70/74/78 and runtime errors verbatim; catch
   // 6. Direct classifier unit check.
   const notFound = Object.assign(new Error("Cannot find package 'web-tree-sitter'"), { code: "ERR_MODULE_NOT_FOUND" });
   assert.equal(isModuleLoadError(notFound), true);
+  assert.equal(isModuleLoadError(notFound, { allowMissingPackage: false }), false, "missing npm package inside main() is a runtime error");
   assert.equal(isModuleLoadError(new SyntaxError("The requested module './x.ts' does not provide an export named 'foo'")), true);
-  try {
-    JSON.parse("{");
-  } catch (e) {
-    assert.equal(isModuleLoadError(e), false, "JSON.parse SyntaxError is a runtime error, not a module load error");
+  for (const fn of [() => JSON.parse("{"), () => new RegExp("["), () => new Function("{{{")]) {
+    try {
+      fn();
+    } catch (e) {
+      assert.equal(isModuleLoadError(e), false, `runtime ${String(e)} is not a module load error`);
+    }
   }
 });
 
@@ -414,43 +428,8 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
         "assert.equal(danglingPre.status, 0, danglingPre.stderr);",
         'assert.match(danglingPre.stdout, /check-core/, "dangling .git fallback must still deliver the practice");',
         'assert.ok(loads().length > 0, "lazy fallback loaded web-tree-sitter");',
-        "// Clear the one expected on-demand retry miss from withLazyParsers, then verify ZERO misses on every verb below.",
+        "// Clear the one expected on-demand retry miss from withLazyParsers.",
         "notStartedLog.length = 0;",
-        "",
-        "// (c) Parser-using verbs & hooks run cleanly with zero not-started misses.",
-        'const specCheck = await cli(["spec", "--check"], { cwd: project });',
-        "assert.equal(specCheck.status, 0, specCheck.stderr + specCheck.stdout);",
-        'const boundariesCheck = await cli(["boundaries", "--check"], { cwd: project });',
-        "assert.equal(boundariesCheck.status, 0, boundariesCheck.stderr + boundariesCheck.stdout);",
-        'const preWrite = await cli(["hook", "PreToolUse"], {',
-        "  cwd: project,",
-        "  stdin: JSON.stringify({",
-        "    cwd: project,",
-        '    session_id: "lazy-test",',
-        '    tool_name: "Write",',
-        "    tool_input: {",
-        '      file_path: project + "/src/core/index.ts",',
-        '      content: \'import { v } from "../app/index.ts";\\nexport function init(): number { return v; }\\n\',',
-        "    },",
-        "  }),",
-        "});",
-        "assert.equal(preWrite.status, 0, preWrite.stderr);",
-        'assert.match(preWrite.stdout, /Boundary \\(layer\\):/, "code-write PreToolUse catches upward boundary violations");',
-        'const specPost = await cli(["hook", "PostToolUse"], {',
-        "  cwd: project,",
-        '  stdin: JSON.stringify({ cwd: project, session_id: "lazy-test", tool_name: "Write", tool_input: { file_path: project + "/src/core/Core.spec.md" } }),',
-        "});",
-        "assert.equal(specPost.status, 0, specPost.stderr);",
-        'assert.doesNotMatch(specPost.stdout, /could not be read/, "spec-edit PostToolUse mirrorAlarm succeeds");',
-        'const dec = await cli(["decide", "use core", "--over", "none", "--because", "fixture", "--about", "src/core", "--session", "s-lazy", "--agent", "main"], { cwd: project });',
-        "assert.equal(dec.status, 0, dec.stderr);",
-        'const def = await cli(["defect", "broken parse", "--evidence", "fixture", "--component", "src/core", "--session", "s-lazy", "--agent", "main"], { cwd: project });',
-        "assert.equal(def.status, 0, def.stderr);",
-        'const en = await cli(["enact", "src/core/check-core", "--step", "1=done", "--session", "s-lazy", "--agent", "main"], { cwd: project });',
-        "assert.equal(en.status, 0, en.stderr);",
-        'const flush = await cli(["telemetry", "flush", "--root", project, "--host", "claude", "--collect"], { cwd: project });',
-        "assert.equal(flush.status, 0, flush.stderr);",
-        'assert.deepEqual(notStartedLog, [], "zero swallowed or unstarted parser misses across verbs and hooks");',
       ].join("\n"),
     );
 
@@ -467,6 +446,118 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
       timeout: 30_000,
     });
     assert.equal(ran.status, 0, ran.stderr + ran.stdout);
+
+    // (c) Each parser-using verb and hook event (including Stop & SubagentStop) runs in its OWN
+    //     cold fresh Node subprocess so parsers are never pre-warmed by an earlier call.
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "commit.gpgsign=false", ...args], {
+        cwd: project,
+        encoding: "utf8",
+      });
+    assert.equal(git("init", "-q", "-b", "main").status, 0);
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-q", "-m", "seed").status, 0);
+    // Modify a tracked file so Stop & SubagentStop actually run changed-file spec, lexicon, and boundary checks.
+    writeFileSync(join(project, "src", "app", "index.ts"), 'import { init } from "../core/index.ts";\nexport const v = init() + 1;\n');
+
+    const coldRunner = join(scratch, "cold-case.mjs");
+    writeFileSync(
+      coldRunner,
+      [
+        'import assert from "node:assert/strict";',
+        `import { cli } from ${JSON.stringify(resolve(HERE, "cli-fixture.ts"))};`,
+        "const notStartedLog = [];",
+        'globalThis[Symbol.for("coherence.parser.notStarted")] = notStartedLog;',
+        "const spec = JSON.parse(process.env.COHERENCE_COLD_CASE);",
+        "const res = await cli(spec.args, { cwd: spec.cwd, ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }) });",
+        'assert.equal(res.status, spec.expectStatus, `${spec.label}: status ${res.status}\\n${res.stderr}${res.stdout}`);',
+        'if (spec.expectOut) assert.match(res.stdout, new RegExp(spec.expectOut), `${spec.label}: stdout=${res.stdout}`);',
+        'if (spec.rejectOut) assert.doesNotMatch(res.stdout, new RegExp(spec.rejectOut), `${spec.label}: stdout=${res.stdout}`);',
+        'assert.deepEqual(notStartedLog, [], `${spec.label}: zero not-started parser misses from a cold process`);',
+      ].join("\n"),
+    );
+
+    const coldCases: { label: string; args: string[]; cwd: string; stdin?: string; expectStatus: number; expectOut?: string; rejectOut?: string }[] = [
+      { label: "spec --check", args: ["spec", "--check"], cwd: project, expectStatus: 0 },
+      { label: "boundaries --check", args: ["boundaries", "--check"], cwd: project, expectStatus: 0 },
+      {
+        label: "PreToolUse code write",
+        args: ["hook", "PreToolUse"],
+        cwd: project,
+        stdin: JSON.stringify({
+          cwd: project,
+          session_id: "lazy-cold-pre",
+          tool_name: "Write",
+          tool_input: {
+            file_path: project + "/src/core/index.ts",
+            content: 'import { v } from "../app/index.ts";\nexport function init(): number { return v; }\n',
+          },
+        }),
+        expectStatus: 0,
+        expectOut: "Boundary \\(layer\\):",
+      },
+      {
+        label: "PostToolUse spec edit",
+        args: ["hook", "PostToolUse"],
+        cwd: project,
+        stdin: JSON.stringify({ cwd: project, session_id: "lazy-cold-post", tool_name: "Write", tool_input: { file_path: project + "/src/core/Core.spec.md" } }),
+        expectStatus: 0,
+        rejectOut: "could not be read",
+      },
+      {
+        label: "Stop on dirty checkout",
+        args: ["hook", "Stop"],
+        cwd: project,
+        stdin: JSON.stringify({ cwd: project, session_id: "lazy-cold-stop" }),
+        expectStatus: 0,
+      },
+      {
+        label: "SubagentStop on dirty checkout",
+        args: ["hook", "SubagentStop"],
+        cwd: project,
+        stdin: JSON.stringify({ cwd: project, session_id: "lazy-cold-sub", agent_type: "subagent" }),
+        expectStatus: 0,
+      },
+      {
+        label: "decide --about",
+        args: ["decide", "use core", "--over", "none", "--because", "fixture", "--about", "src/core", "--session", "s-lazy", "--agent", "main"],
+        cwd: project,
+        expectStatus: 0,
+      },
+      {
+        label: "defect --component",
+        args: ["defect", "broken parse", "--evidence", "fixture", "--component", "src/core", "--session", "s-lazy", "--agent", "main"],
+        cwd: project,
+        expectStatus: 0,
+      },
+      {
+        label: "enact",
+        args: ["enact", "src/core/check-core", "--step", "1=done", "--session", "s-lazy", "--agent", "main"],
+        cwd: project,
+        expectStatus: 0,
+      },
+      {
+        label: "telemetry flush --collect",
+        args: ["telemetry", "flush", "--root", project, "--host", "claude", "--collect"],
+        cwd: project,
+        expectStatus: 0,
+      },
+    ];
+    for (const coldCase of coldCases) {
+      const sub = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", coldRunner], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          COHERENCE_NO_WARM_UP: "1",
+          COHERENCE_TELEMETRY: "0",
+          COHERENCE_NO_UPDATE_CHECK: "1",
+          COHERENCE_COLD_CASE: JSON.stringify(coldCase),
+        },
+        timeout: 30_000,
+      });
+      assert.equal(sub.status, 0, `${coldCase.label} failed:\n${sub.stderr}${sub.stdout}`);
+    }
   } finally {
     rmSync(project, { recursive: true, force: true });
     rmSync(danglingGitProj, { recursive: true, force: true });

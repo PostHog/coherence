@@ -727,6 +727,13 @@ test("Coherence's own repository runs its own source, in its main checkout and i
       assert.equal(ran.status, 0, ran.stderr);
       assert.equal(realpathSync(ran.stdout.trim()), realpathSync(join(tree, "src", "cli.ts")), `${tree}: the tree's own cli runs`);
     }
+    // Checking out an older branch without src/lifecycle/self-hook.ts falls back to src/cli.ts without wedging hooks.
+    await rm(join(worktree, "src", "lifecycle", "self-hook.ts"));
+    const wtSettings = JSON.parse(await readFile(join(worktree, ".claude", "settings.json"), "utf8")) as { hooks: Record<string, { hooks: { command: string }[] }[]> };
+    const wtCmd = wtSettings.hooks["SessionStart"]!.at(-1)!.hooks[0]!.command;
+    const fallbackRun = spawnSync("sh", ["-c", wtCmd], { cwd: worktree, env: hostEnv("claude", worktree), input: "{}", encoding: "utf8" });
+    assert.equal(fallbackRun.status, 0, fallbackRun.stderr);
+    assert.equal(realpathSync(fallbackRun.stdout.trim()), realpathSync(join(worktree, "src", "cli.ts")), "falls back to src/cli.ts when self-hook.ts is absent");
   } finally {
     await rm(parent, { recursive: true, force: true });
   }

@@ -9,9 +9,14 @@
 import { PACKAGE_NAME } from "../core/index.ts";
 import { SIBLING } from "./project.ts";
 
-/** Whether a command is Coherence's hook for `event`: this tool's binary, its own src/cli.ts, or its own src/lifecycle/self-hook.ts, followed by hook <event> (hook-antigravity <event> for Antigravity), as install's ownership test reads it. */
+/** Whether a command is Coherence's hook for `event`: this tool's binary, its own src/cli.ts, or its own src/lifecycle/self-hook.ts (including its cli.ts fallback form), followed by hook <event> (hook-antigravity <event> for Antigravity), as install's ownership test reads it. */
 export function isOwnHook(command: unknown, event: string): boolean {
-  return typeof command === "string" && new RegExp(`(?:^|[\\s"'/$])(?:coherence|src/cli\\.ts|src/lifecycle/self-hook\\.ts)"?\\s+hook(?:-antigravity)?\\s+${event}\\s*$`).test(command);
+  if (typeof command !== "string") return false;
+  const suffix = `hook(?:-antigravity)?\\s+${event}\\s*$`;
+  return (
+    new RegExp(`(?:^|[\\s"'/$])(?:coherence|src/cli\\.ts|src/lifecycle/self-hook\\.ts)"?\\s+${suffix}`).test(command) ||
+    new RegExp(`src/lifecycle/self-hook\\.ts".*src/cli\\.ts"[^)]*\\)"\\s+${suffix}`).test(command)
+  );
 }
 
 /**

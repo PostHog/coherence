@@ -230,7 +230,10 @@ async function defaultCommand(root: string, sub = "", local = false, host: Host 
   const start = host === "antigravity" ? "$PWD" : "\${CLAUDE_PROJECT_DIR:-$PWD}";
   const stops = host === "antigravity" ? ' [ ! -f "$dir/.agents/hooks.json" ]' : ` [ ! -f "$dir/.claude/settings.json" ]${personal} && [ ! -f "$dir/.codex/hooks.json" ]`;
   const dir = `$(dir="${start}"; while [ "$dir" != "/" ] &&${stops}; do dir=$(dirname "$dir"); done; printf "%s" "$dir")`;
-  if (await isCoherenceItself(root)) return `node "${dir}/src/lifecycle/self-hook.ts"`;
+  if (await isCoherenceItself(root)) {
+    const entry = `$(dir="${start}"; while [ "$dir" != "/" ] &&${stops}; do dir=$(dirname "$dir"); done; if [ -f "$dir/src/lifecycle/self-hook.ts" ]; then printf "%s/src/lifecycle/self-hook.ts" "$dir"; else printf "%s/src/cli.ts" "$dir"; fi)`;
+    return `node "${entry}"`;
+  }
   const { locatedPrefix } = await import("./lifecycle/install.ts");
   return locatedPrefix(sub, local, host);
 }

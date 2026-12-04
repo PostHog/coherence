@@ -51,17 +51,26 @@ const MODULE_LOAD_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether an error thrown by `import()` or `main()` is a Node module/syntax
- * load failure rather than a runtime exception (such as `JSON.parse` or `CommandExit`).
+ * Whether an error thrown during module loading is a Node module/syntax load
+ * failure rather than a runtime exception (such as `JSON.parse`, invalid
+ * `RegExp`, `new Function`, or `CommandExit`).
+ *
+ * When `allowMissingPackage` is false (inside `main()`), missing npm packages
+ * (`Cannot find package '...'`) are treated as runtime errors (exit 70) rather
+ * than broken local checkout files.
  */
-export function isModuleLoadError(error: unknown): boolean {
+export function isModuleLoadError(error: unknown, options: { allowMissingPackage?: boolean } = {}): boolean {
   if (!(error instanceof Error)) return false;
   const code = (error as { code?: unknown }).code;
-  if (typeof code === "string" && MODULE_LOAD_CODES.has(code)) return true;
+  if (typeof code === "string" && MODULE_LOAD_CODES.has(code)) {
+    if (options.allowMissingPackage === false && code === "ERR_MODULE_NOT_FOUND" && error.message.startsWith("Cannot find package '")) {
+      return false;
+    }
+    return true;
+  }
   if (error instanceof SyntaxError) {
     const stack = error.stack ?? "";
-    if (stack.includes("JSON.parse") || /\bJSON\b/.test(error.message)) return false;
-    return true;
+    return stack.includes("node:internal/modules/") || error.message.includes("does not provide an export named");
   }
   return false;
 }
@@ -222,8 +231,10 @@ async function invokeEntry(
   g[ENTERED_SYMBOL] = false;
   process.argv[1] = entry;
   let mod: CliModule | undefined;
+  let importing = true;
   try {
     mod = (await import(pathToFileURL(entry).href)) as CliModule;
+    importing = false;
     if (typeof mod.main !== "function") {
       // Standalone script without `main` export (e.g. a test stub): top-level execution already ran on import.
       return { ok: true, code: 0 };
@@ -238,7 +249,7 @@ async function invokeEntry(
     });
     return { ok: true, code };
   } catch (error) {
-    if (isModuleLoadError(error)) {
+    if (isModuleLoadError(error, { allowMissingPackage: importing })) {
       return { ok: false, loadError: error, entered: g[ENTERED_SYMBOL] === true };
     }
     const ended =
