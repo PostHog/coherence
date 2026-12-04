@@ -337,7 +337,30 @@ function runWithLoadTrace(args: string[], options: { cwd?: string; stdin?: strin
   }
 }
 
-test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-sitter modules, while parser-using verbs and fallback hook paths start parsers lazily with zero not-started misses", async () => {
+function populateLazyProject(dir: string): void {
+  mkdirSync(join(dir, "src", "core"), { recursive: true });
+  mkdirSync(join(dir, "src", "app"), { recursive: true });
+  writeFileSync(join(dir, "coherence.config.json"), JSON.stringify({ name: "p", language: "typescript" }));
+  writeFileSync(join(dir, "Project.spec.md"), "# Project\n\nFixture project.\n\n## layers\n- core: base layer\n- app -> core: application layer\n");
+  writeFileSync(
+    join(dir, "src", "core", "Core.spec.md"),
+    "# Core\n\nCore layer.\nlayer: core\n\n## entrances\n- init: initializes core\n  handler: init in index.ts\n  control: none — fixture\n",
+  );
+  writeFileSync(
+    join(dir, "src", "core", "Core.practice.md"),
+    "- check-core: Check core before running.\n  when: command check-core\n  step: inspect core\n  learned: d-0000abcd\n  because: fixture\n",
+  );
+  mkdirSync(join(dir, ".coherence", "journal"), { recursive: true });
+  writeFileSync(
+    join(dir, ".coherence", "journal", "seed.jsonl"),
+    `${JSON.stringify({ id: "d-0000abcd", kind: "decision", at: "2026-12-01T00:00:00.000Z", session: "seed", agent: "main", chose: "inspect core", over: "none", because: "fixture" })}\n`,
+  );
+  writeFileSync(join(dir, "src", "core", "index.ts"), "export function init(): number { return 1; }\n");
+  writeFileSync(join(dir, "src", "app", "App.spec.md"), "# App\n\nApp layer.\nlayer: app\n");
+  writeFileSync(join(dir, "src", "app", "index.ts"), 'import { init } from "../core/index.ts";\nexport const v = init();\n');
+}
+
+test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-sitter modules, while parser-using verbs and fallback hook paths start parsers lazily with zero not-started misses", () => {
   // 1. Real CLI binary: `version` loads 0 web-tree-sitter modules.
   const ver = runWithLoadTrace(["version"]);
   assert.equal(ver.status, 0, ver.stderr);
@@ -352,36 +375,13 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
 
   // 3. Fresh subprocess (without leak-guard's startParsers):
   //    (a) Verify parse-free commands and hooks load 0 web-tree-sitter modules.
-  //    (b) Verify parser-using commands and fallback hook paths (dangling .git PreToolUse,
-  //        spec-edit PostToolUse mirrorAlarm, spec --check, boundaries --check, code-write PreToolUse,
-  //        decide, defect, enact, telemetry flush --collect, Stop) all succeed with ZERO unhandled
-  //        or silently-swallowed COHERENCE_PARSERS_NOT_STARTED errors.
+  //    (b) Verify dangling .git fallback hook path starts parsers lazily via withLazyParsers.
   const project = mkdtempSync(join(tmpdir(), "coherence-lazy-parse-proj-"));
   const danglingGitProj = mkdtempSync(join(tmpdir(), "coherence-lazy-dangling-git-"));
   const scratch = mkdtempSync(join(tmpdir(), "coherence-lazy-probe-"));
   try {
-    for (const dir of [project, danglingGitProj]) {
-      mkdirSync(join(dir, "src", "core"), { recursive: true });
-      mkdirSync(join(dir, "src", "app"), { recursive: true });
-      writeFileSync(join(dir, "coherence.config.json"), JSON.stringify({ name: "p", language: "typescript" }));
-      writeFileSync(join(dir, "Project.spec.md"), "# Project\n\nFixture project.\n\n## layers\n- core: base layer\n- app -> core: application layer\n");
-      writeFileSync(
-        join(dir, "src", "core", "Core.spec.md"),
-        "# Core\n\nCore layer.\nlayer: core\n\n## entrances\n- init: initializes core\n  handler: init in index.ts\n  control: none — fixture\n",
-      );
-      writeFileSync(
-        join(dir, "src", "core", "Core.practice.md"),
-        "- check-core: Check core before running.\n  when: command check-core\n  step: inspect core\n  learned: d-0000abcd\n  because: fixture\n",
-      );
-      mkdirSync(join(dir, ".coherence", "journal"), { recursive: true });
-      writeFileSync(
-        join(dir, ".coherence", "journal", "seed.jsonl"),
-        `${JSON.stringify({ id: "d-0000abcd", kind: "decision", at: "2026-12-01T00:00:00.000Z", session: "seed", agent: "main", chose: "inspect core", over: "none", because: "fixture" })}\n`,
-      );
-      writeFileSync(join(dir, "src", "core", "index.ts"), "export function init(): number { return 1; }\n");
-      writeFileSync(join(dir, "src", "app", "App.spec.md"), "# App\n\nApp layer.\nlayer: app\n");
-      writeFileSync(join(dir, "src", "app", "index.ts"), 'import { init } from "../core/index.ts";\nexport const v = init();\n');
-    }
+    populateLazyProject(project);
+    populateLazyProject(danglingGitProj);
     // Dangling .git file: repositoryTop() sees `.git`, but `git ls-files` fails and falls back to projectPractices -> loadSpecModel!
     writeFileSync(join(danglingGitProj, ".git"), "gitdir: /nonexistent/dangling/worktree\n");
 
@@ -449,9 +449,18 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
       timeout: 30_000,
     });
     assert.equal(ran.status, 0, ran.stderr + ran.stdout);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(danglingGitProj, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
 
-    // (c) Each parser-using verb and hook event (including Stop & SubagentStop) runs in its OWN
-    //     cold fresh Node subprocess so parsers are never pre-warmed by an earlier call.
+test("each parser-using verb and hook event (including Stop and SubagentStop) starts parsers lazily in its own cold process with zero not-started misses", async () => {
+  const project = mkdtempSync(join(tmpdir(), "coherence-lazy-cold-proj-"));
+  const scratch = mkdtempSync(join(tmpdir(), "coherence-lazy-cold-runner-"));
+  try {
+    populateLazyProject(project);
     const git = (...args: string[]) =>
       spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "commit.gpgsign=false", ...args], {
         cwd: project,
@@ -576,7 +585,6 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
     await runCold(specPostCase);
   } finally {
     rmSync(project, { recursive: true, force: true });
-    rmSync(danglingGitProj, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
   }
 });
