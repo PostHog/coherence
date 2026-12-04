@@ -63,7 +63,7 @@ Built-in contributors:
 Polyglot tools and CI jobs can invoke Coherence's engines as standalone JSON commands without parsing prose:
 
 ```sh
-# Hook-fast write-time advice (< 10 ms, never starts tree-sitter parsers)
+# Hook-fast write-time advice (< 10 ms in-process, never starts tree-sitter parsers)
 coherence mirrors advice --file src/app.ts --text "export const X = 1;" --json
 coherence mirrors advice --file src/app.ts --stdin --json
 coherence mirrors advice --file src/app.ts --json

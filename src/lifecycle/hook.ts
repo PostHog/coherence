@@ -1863,6 +1863,8 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
             return [{ file, text }];
           })
         : [];
+    let changedTask: Promise<ChangedFiles> | undefined;
+    let cachedWalls: readonly Unable[] | undefined;
     const ctx: ContributorContext = {
       event,
       root,
@@ -1871,6 +1873,8 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       input,
       writtenFiles: files,
       writtenTexts: texts,
+      changed: () => (changedTask ??= changedFiles(root)),
+      walls: () => (cachedWalls ??= unableWalls(root, input)),
     };
     const contexts: string[] = [];
     const advisories: string[] = [];
@@ -1878,12 +1882,22 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     const commits: (() => void)[] = [];
     for (const contributor of contributors) {
       if (!contributor.events.includes(event)) continue;
-      const res = await contributor.run(ctx);
+      let res;
+      try {
+        res = await contributor.run(ctx);
+      } catch (error) {
+        // Isolate a failing contributor so another contributor's context or refusal is never dropped.
+        advisories.push(`Hook contributor "${contributor.id}" failed: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
       if (res === undefined) continue;
       if (res.context !== undefined && res.context !== "") contexts.push(res.context);
       if (res.advisory !== undefined && res.advisory !== "") advisories.push(res.advisory);
       if (res.refuse !== undefined && res.refuse !== "") refuses.push(res.refuse);
       if (res.commit !== undefined) commits.push(res.commit);
+    }
+    if (session !== undefined && START_EVENTS.has(event) && !within(root, host)) {
+      commits.push(() => markOriented(root, session));
     }
     const commit = commits.length > 0 ? (): void => { for (const fn of commits) fn(); } : undefined;
     if (refuses.length > 0 && event === "SubagentStop" && input.stop_hook_active !== true) {

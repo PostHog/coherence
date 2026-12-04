@@ -7,7 +7,7 @@
  * views (`src/readings/scope/model.ts`) share one source of truth.
  */
 
-import type { EntranceCandidate } from "../adapters/entrance-candidates.ts";
+import type { EntranceCandidate } from "../core/pure.ts";
 import type { LanguagesRead } from "../plugins/languages-read.ts";
 
 /** Minimal component-and-entrances shape accepted by pure entrance coverage derivations. */

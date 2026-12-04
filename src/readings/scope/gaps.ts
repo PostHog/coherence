@@ -342,6 +342,11 @@ export interface GapBaseline {
   entrances: Set<string>;
 }
 
+/** Whether a spec gap is held by the adoption baseline, keyed through this module's single key format. */
+export function gapBaselined(baseline: GapBaseline | undefined, gap: Pick<Gap, "component" | "name">): boolean {
+  return baseline !== undefined && baseline.entrances.has(key(gap.component, gap.name));
+}
+
 function parseBaseline(id: string, json: string): Set<string> {
   let value: unknown;
   try {

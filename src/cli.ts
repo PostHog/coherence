@@ -745,7 +745,7 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
       return boundariesCommand(rest, io);
     }
     case "mirrors": {
-      // `mirrors advice` runs directly against the kept advice index in < 10 ms and never starts tree-sitter parsers.
+      // `mirrors advice` runs directly against the kept advice index (< 10 ms in-process) and never starts tree-sitter parsers.
       if (rest[0] === "advice") {
         const { mirrorsAdviceCommand } = await import("./readings/mirrors/advice-cli.ts");
         return mirrorsAdviceCommand(root, rest.slice(1), io, call.stdin);

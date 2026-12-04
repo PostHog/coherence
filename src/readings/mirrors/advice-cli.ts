@@ -92,7 +92,11 @@ export async function mirrorsAdviceCommand(
   const result = adviseFile(root, file, text, { existing });
   if (parsed.switches.has("json")) {
     io.out(JSON.stringify(result, null, 2));
-    return 0;
+    return result.error === undefined ? 0 : 1;
+  }
+  if (result.error !== undefined) {
+    io.err(`mirrors advice: ${result.error}`);
+    return 1;
   }
   if (!result.indexPresent) {
     io.err("mirrors advice: no advice index found at .coherence/mirrors/advice.json; run `coherence mirrors` to build it");

@@ -27,7 +27,7 @@ import { ladderOf } from "../../plugins/languages.ts";
 import { RemoteAdapter, recordedServers } from "../../enforcement/server.ts";
 import type { InterfaceReading } from "../scope/model.ts";
 import { withWarmAdapters } from "../../enforcement/run.ts";
-import { currentGaps, lastGaps, readAndRecord, readGapBaseline } from "../scope/gaps.ts";
+import { currentGaps, gapBaselined, lastGaps, readAndRecord, readGapBaseline } from "../scope/gaps.ts";
 import { structureRefreshFoundNoServer } from "../../structure/refresh.ts";
 import { keptLine } from "../../structure/index.ts";
 import { observedCommand } from "../../observation/observed.ts";
@@ -272,10 +272,18 @@ function gapsQueryCommand(defaultRoot: string, argv: readonly string[], io: Io):
   const stale = fresh === undefined ? lastGaps(parsed.root) : undefined;
   const reading = fresh ?? stale;
   const status: "fresh" | "stale" | "absent" = fresh !== undefined ? "fresh" : stale !== undefined ? "stale" : "absent";
-  const baseline = readGapBaseline(parsed.root);
+  let baseline;
+  try {
+    baseline = readGapBaseline(parsed.root);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (parsed.json) io.out(JSON.stringify({ error: message }, null, 2));
+    else io.err(`query gaps: ${message}`);
+    return 1;
+  }
   const gaps = (reading?.gaps ?? []).map((g) => ({
     ...g,
-    baselined: baseline?.entrances.has(`${g.component}\u0000${g.name}`) ?? false,
+    baselined: gapBaselined(baseline, g),
   }));
   const baselinedCount = gaps.filter((g) => g.baselined).length;
   const payload = {

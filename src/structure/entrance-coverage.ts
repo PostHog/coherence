@@ -21,7 +21,7 @@
  * the query and orient read the same derivation.
  */
 
-import type { EntranceCandidate } from "../adapters/entrance-candidates.ts";
+import type { EntranceCandidate } from "../core/pure.ts";
 import { derived, type CandidateRule } from "../plugins/language-data.ts";
 import type { EntranceComponentSpec } from "./types.ts";
 import { NAMED_SYMBOL } from "../spec/named.ts";

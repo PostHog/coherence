@@ -242,10 +242,10 @@ layer: composers
   crossing: project-source -> reading
   refuted: dropped the acronym-tail rule from the shared nomination, so the capitalized tail of a product name was nominated -> the via went red in check.test.ts; restored, green (2026-09-25)
   kinds: none
-- regulate refuses only what it can prove: A subagent stop is refused for a rejected name in a changed file, a spec problem, or a structural defect, and never for an open requirement.
+- regulate refuses only what it can prove: In Coherence's built-in lifecycle, a subagent stop is refused for a rejected name in a changed file, a spec problem, a structural defect, or an unbaselined component boundary violation, and never for an open requirement; composed runners created via createHookRunner delegate refusal policy to their registered contributors while still passing exit 2 through runHook.
   protects: REFUSE_EXIT
   chokepoint: runHook
-  over: every stop event a host sends
+  over: every stop event a host sends through the built-in lifecycle
   via: orient lists open requirements and regulate reports them; only spec problems refuse a subagent stop
   because: a refusal holds a subagent in its loop, so it is spent only on what the tool can prove is owed: a rejected name in a changed file, a spec that will not parse, a chokepoint that no longer chokes; an open requirement can legitimately outlive a session, and refusing on it would train agents to fabricate enforcement lines
   crossing: harness -> reading

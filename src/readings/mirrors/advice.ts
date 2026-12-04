@@ -950,13 +950,15 @@ export interface FileAdviceResult {
   file: string;
   advice: Advice[];
   indexPresent: boolean;
+  /** Present when coherence.config.json held an invalid restatements tuning block. */
+  error?: string;
 }
 
 /**
  * Evaluate write-time advice for one project-relative file against the kept
  * `.coherence/mirrors/advice.json` index (and any configured custom Mirrors
- * provider). Runs in milliseconds and never loads the full mirror reading or
- * tree-sitter parsers.
+ * provider). Runs in milliseconds in-process and never loads the full mirror
+ * reading or tree-sitter parsers.
  */
 export function adviseFile(
   root: string,
@@ -967,7 +969,7 @@ export function adviseFile(
   const kept = loadAdvice(root);
   if (kept === undefined) return { file, advice: [], indexPresent: false };
   const tuning = tuningAt(root);
-  if (typeof tuning === "string") return { file, advice: [], indexPresent: true };
+  if (typeof tuning === "string") return { file, advice: [], indexPresent: true, error: tuning };
   return forProject(root, () => {
     const loaded: Loaded = { ...kept, tuning };
     const custom = hasCustomMirrorsPlugin(root) ? customAdviceProvider(root) : undefined;

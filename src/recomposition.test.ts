@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -68,7 +69,17 @@ function captureIo(cwd: string) {
 
 function ensureBuiltDist(): void {
   const sentinel = join(REPO_DIR, "dist", "lifecycle", "contributors.d.ts");
-  if (existsSync(sentinel)) return;
+  const inputs = [
+    join(REPO_DIR, "package.json"),
+    join(REPO_DIR, "tsconfig.exports.json"),
+    join(REPO_DIR, "src", "build.ts"),
+    join(REPO_DIR, "src", "structure", "entrance-coverage.ts"),
+    join(REPO_DIR, "src", "structure", "types.ts"),
+  ];
+  const fresh =
+    existsSync(sentinel) &&
+    inputs.every((f) => !existsSync(f) || statSync(sentinel).mtimeMs >= statSync(f).mtimeMs);
+  if (fresh) return;
   const built = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(REPO_DIR, "src", "build.ts")], {
     cwd: REPO_DIR,
     encoding: "utf8",
@@ -86,12 +97,9 @@ function dtsRelativeSpecifiers(text: string): string[] {
   return out;
 }
 
-test("every package subpath export ships matching built .js and .d.ts with valid relative specifiers, and createHookRunner runs only its registered contributors", async () => {
+test("every package subpath export ships matching built .js and .d.ts with valid relative specifiers and browser-pure declarations", async () => {
   ensureBuiltDist();
 
-  // 1. Verify every object subpath in package.json "exports" ships matching built .js and .d.ts files,
-  // has its source listed in tsconfig.exports.json, has zero leftover .ts specifiers in its transitive .d.ts closure,
-  // and loads cleanly via dynamic ESM import from dist/.
   const pkg = JSON.parse(readFileSync(join(REPO_DIR, "package.json"), "utf8")) as {
     exports: Record<string, string | { types?: string; default?: string }>;
   };
@@ -156,24 +164,74 @@ test("every package subpath export ships matching built .js and .d.ts with valid
     }
   }
 
-  // Pure subpaths must carry zero node:* imports across their compiled JS closure.
-  for (const purePath of ["./dist/core/pure.js", "./dist/records/pure.js", "./dist/structure/pure.js"]) {
-    const seen = new Set<string>();
-    const checkNoNode = (file: string): void => {
-      const full = resolve(file);
-      if (seen.has(full)) return;
-      seen.add(full);
-      const code = readFileSync(full, "utf8");
-      for (const m of code.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)) {
-        const spec = m[1]!;
-        assert.ok(!spec.startsWith("node:"), `pure export ${purePath} reaches "${spec}" via ${relative(REPO_DIR, full)}`);
-        if (spec.startsWith(".")) checkNoNode(resolve(dirname(full), spec));
-      }
+  // Pure subpaths must carry zero node:* imports across BOTH compiled .js AND emitted .d.ts closures.
+  const pureSubpaths = [
+    ["./dist/core/pure.js", "./dist/core/pure.d.ts"],
+    ["./dist/records/pure.js", "./dist/records/pure.d.ts"],
+    ["./dist/structure/pure.js", "./dist/structure/pure.d.ts"],
+  ] as const;
+  for (const [pureJs, pureDts] of pureSubpaths) {
+    const checkNoNode = (entry: string, ext: ".js" | ".d.ts"): void => {
+      const seen = new Set<string>();
+      const walk = (file: string): void => {
+        const full = resolve(file);
+        if (seen.has(full)) return;
+        seen.add(full);
+        const code = readFileSync(full, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+        for (const m of code.matchAll(/(?:\bfrom\s+|\bimport\s*\(?\s*)["']([^"']+)["']/g)) {
+          const spec = m[1]!;
+          assert.ok(!spec.startsWith("node:"), `pure export ${entry} reaches "${spec}" via ${relative(REPO_DIR, full)}`);
+          if (spec.startsWith(".")) {
+            const target = resolve(dirname(full), spec);
+            walk(ext === ".d.ts" ? target.replace(/\.js$/, ".d.ts") : target);
+          }
+        }
+      };
+      walk(resolve(REPO_DIR, entry));
     };
-    checkNoNode(resolve(REPO_DIR, purePath));
+    checkNoNode(pureJs, ".js");
+    checkNoNode(pureDts, ".d.ts");
   }
 
-  // 2. Verify selective hook recomposition via createHookRunner on a fixture repository.
+  // Typecheck all three pure declaration surfaces with zero @types/node (`types: []`) to confirm browser purity.
+  const checkDir = scratch("pure-dts");
+  const relFromCheck = (distRel: string): string => relative(checkDir, join(REPO_DIR, distRel)).replace(/\\/g, "/");
+  write(
+    checkDir,
+    "consumer.ts",
+    [
+      `import type { ToolEvent } from ${JSON.stringify(relFromCheck("dist/core/pure.js"))};`,
+      `import type { RunRecord } from ${JSON.stringify(relFromCheck("dist/records/pure.js"))};`,
+      `import type { EntranceCoverage, InterfaceReading } from ${JSON.stringify(relFromCheck("dist/structure/pure.js"))};`,
+      "export type Check = [ToolEvent, RunRecord, EntranceCoverage, InterfaceReading];",
+    ].join("\n"),
+  );
+  write(
+    checkDir,
+    "tsconfig.json",
+    JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        lib: ["ES2023", "DOM"],
+        types: [],
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+      },
+      include: ["consumer.ts"],
+    }),
+  );
+  const tscBin = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+  const pureTsc = spawnSync(process.execPath, [tscBin, "-p", join(checkDir, "tsconfig.json")], {
+    cwd: checkDir,
+    encoding: "utf8",
+  });
+  assert.equal(pureTsc.status, 0, `browser-pure .d.ts typecheck failed (types: []):\n${pureTsc.stdout}\n${pureTsc.stderr}`);
+});
+
+test("createHookRunner runs only its registered contributors, isolates a throwing contributor from a refusal, and reports git failures instead of a clean tree", async () => {
   const root = scratch("hooks");
   write(root, "coherence.config.json", JSON.stringify({ language: "typescript" }));
   write(
@@ -216,7 +274,6 @@ test("every package subpath export ships matching built .js and .d.ts with valid
   git(root, "add", ".");
   git(root, "commit", "-m", "init");
 
-  // Seed a Mirrors advice index with the constant from src/low/index.ts.
   const index: AdviceIndex = {
     version: 2,
     commit: "0000000000000000000000000000000000000000",
@@ -288,6 +345,20 @@ test("every package subpath export ships matching built .js and .d.ts with valid
   assert.equal(stopRefuse.exit, 2, "unbaselined boundary violation refuses SubagentStop with exit 2");
   assert.match(stopRefuse.stderr, /Boundaries:/);
 
+  // A throwing contributor beside boundariesContributor must NOT drop the refusal!
+  const brokenContributor: HookContributor = {
+    id: "boom",
+    events: ["SubagentStop"],
+    run() {
+      throw new Error("simulated third-party crash");
+    },
+  };
+  const resilientRun = createHookRunner([boundariesContributor, brokenContributor]);
+  const isolatedRes = await resilientRun("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
+  assert.equal(isolatedRes.exit, 2, "a throwing contributor must never sink another contributor's SubagentStop refusal");
+  assert.match(isolatedRes.stderr, /Boundaries:/);
+  assert.match(isolatedRes.stderr, /Hook contributor "boom" failed: simulated third-party crash/);
+
   const stopActive = await run("SubagentStop", { cwd: root, session_id: "sess-1", stop_hook_active: true }, root);
   assert.equal(stopActive.exit, 0, "stop_hook_active prevents refusal loop");
   assert.match(stopActive.stdout, /systemMessage/);
@@ -298,6 +369,15 @@ test("every package subpath export ships matching built .js and .d.ts with valid
   const stopNoLexicon = await run("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
   assert.equal(stopNoLexicon.exit, 0, "unregistered lexiconCheckContributor must not run or refuse");
   assert.doesNotMatch(stopNoLexicon.stdout, /REJECTED NAME/);
+
+  // A broken git repository must surface an advisory from boundariesContributor instead of reading as a clean tree.
+  const brokenGit = scratch("broken-git");
+  write(brokenGit, "coherence.config.json", JSON.stringify({ language: "typescript" }));
+  write(brokenGit, ".git", "this is not a gitfile\n");
+  const boundariesOnly = createHookRunner([boundariesContributor]);
+  const gitFailRes = await boundariesOnly("Stop", { cwd: brokenGit, session_id: "sess-git" }, brokenGit);
+  assert.equal(gitFailRes.exit, 0, "git failure is advisory, never a refusal");
+  assert.match(gitFailRes.stdout, /Changed files: not known/, "boundariesContributor must report git failure instead of silent clean");
 });
 
 test("standalone --json CLI verbs return structured JSON and mirrors advice never loads web-tree-sitter", async () => {
@@ -493,5 +573,29 @@ test("standalone --json CLI verbs return structured JSON and mirrors advice neve
     assert.ok(Array.isArray(data.components));
     assert.deepEqual(data.findings, []);
     assert.deepEqual(data.cycles, []);
+  }
+
+  // 7. Invalid tuning config surfaces as structured error in mirrors advice --json (never silent empty).
+  {
+    const badCfg = scratch("bad-tuning");
+    write(badCfg, "coherence.config.json", JSON.stringify({ language: "typescript", restatements: { advice: { off: ["not-a-class"] } } }));
+    recordAdviceIndex(badCfg, {
+      version: 2,
+      commit: "0000000000000000000000000000000000000000",
+      at: "2026-12-04T00:00:00.000Z",
+      importExtension: true,
+      testFolders: ["test", "tests"],
+      constants: [],
+      lists: [],
+      rules: [],
+      parsers: [],
+      quiet: [],
+    });
+    const { io, out } = captureIo(badCfg);
+    const code = await mirrorsAdviceCommand(badCfg, ["--file", "src/a.ts", "--text", "export const x = 1;", "--json"], io);
+    assert.equal(code, 1);
+    const data = JSON.parse(out.join("\n")) as { indexPresent: boolean; error?: string };
+    assert.equal(data.indexPresent, true);
+    assert.match(data.error ?? "", /restatements\.advice\.off/);
   }
 });

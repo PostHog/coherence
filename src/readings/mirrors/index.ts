@@ -1,5 +1,5 @@
 /**
- * Standalone public surface for Layer 2 Mirrors (`@posthog/coherence/mirrors`):
+ * Standalone public surface for the `engines`-layer Mirrors component (`@posthog/coherence/mirrors`):
  * the full git-object mirror reading (`readMirrors`), threshold policy and
  * proposal helpers, and hook-fast write-time advice (`loadAdvice`, `adviceFor`,
  * `adviseFile`, `sessionAdvice`, `foldWrites`).

@@ -12,6 +12,7 @@
  * (`REFUSE_EXIT`) stay chokepointed in one place.
  */
 
+import type { Unable } from "../journal/record.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { writerNaming } from "./host-tools.ts";
 import {
@@ -22,7 +23,6 @@ import {
   boundaryBeforeWrite,
   boundaryBlock,
   boundaryStopText,
-  changedFiles,
   checkChanged,
   cliName,
   foldAfterWrite,
@@ -31,7 +31,7 @@ import {
   readStdinJson,
   runHook,
   seedBoundaryCache,
-  unableWalls,
+  type ChangedFiles,
   type HookEvent,
   type HookInput,
   type HookOptions,
@@ -43,6 +43,7 @@ export {
   isHookEvent,
   readStdinJson,
   runHook,
+  type ChangedFiles,
   type HookEvent,
   type HookInput,
   type HookOptions,
@@ -64,11 +65,15 @@ export interface ContributorContext {
   input: HookInput;
   writtenFiles: readonly string[];
   writtenTexts: readonly ContributorWrite[];
+  /** Memoized git working-tree change listing (shared across contributors in one hook invocation). */
+  changed: () => Promise<ChangedFiles>;
+  /** Memoized `unable` records for this session (shared across contributors in one hook invocation). */
+  walls: () => readonly Unable[];
 }
 
 /** What a contributor emits for a hook event. */
 export interface ContributorResult {
-  /** Injected into `hookSpecificOutput.additionalContext` (or Stop summary). */
+  /** Injected into `hookSpecificOutput.additionalContext` (or Stop `systemMessage` shown to the user). */
   context?: string | undefined;
   /** Advisory report line (never refuses a stop). */
   advisory?: string | undefined;
@@ -130,10 +135,13 @@ export const boundariesContributor: HookContributor = {
       const context = await boundaryAfterWrite(ctx.root, ctx.writtenFiles);
       return context === "" ? undefined : { context };
     }
-    await startParsers();
-    const changed = await changedFiles(ctx.root);
-    const walls = unableWalls(ctx.root, ctx.input);
-    const boundary = await boundaryStopText(ctx.root, changed.files, walls);
+    const parsers = startParsers();
+    const changed = await ctx.changed();
+    if (changed.failure !== undefined) {
+      return { advisory: `Changed files: not known (${changed.failure}); the boundary check ran over nothing` };
+    }
+    await parsers;
+    const boundary = await boundaryStopText(ctx.root, changed.files, ctx.walls());
     if (boundary.text === "") return;
     const formatted = `Boundaries:\n${boundary.text}`;
     return boundary.owed > 0 ? { refuse: formatted } : { advisory: formatted };
@@ -179,12 +187,12 @@ export const lexiconCheckContributor: HookContributor = {
   id: "lexicon-check",
   events: ["Stop", "SubagentStop"],
   async run(ctx) {
-    const changed = await changedFiles(ctx.root);
+    const changed = await ctx.changed();
     if (changed.failure !== undefined) {
       return { advisory: `Changed files: not known (${changed.failure}); the lexicon check ran over nothing` };
     }
     const report = await checkChanged(ctx.root, changed.files);
-    const lexicon = await lexiconStopText(report, unableWalls(ctx.root, ctx.input));
+    const lexicon = await lexiconStopText(report, ctx.walls());
     if (lexicon.text === "") return;
     const formatted = `Lexicon check:\n${lexicon.text}`;
     return lexicon.owed > 0 ? { refuse: formatted } : { advisory: formatted };
