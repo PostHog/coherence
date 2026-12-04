@@ -39,6 +39,8 @@ export interface Firing {
   whole: boolean;
   /** The project the firing command ran in, when a cd took it out of the session's own (another worktree, another checkout): its journal holds the enactment. */
   root?: string;
+  /** For a `when: revise` firing, the production files and HEAD sha it evaluated so Stop applies the same closure rule as PreToolUse. */
+  revise?: { prodFiles: string[]; headSha: string };
 }
 
 function firingsFile(root: string, session: string): string {
@@ -91,13 +93,26 @@ export function toolUseOf(input: Record<string, unknown>, writes: string[]): Too
  * command that landed in no Coherence project (no config, no .coherence)
  * fires nothing: no folder that is not a project is ever read for practices.
  */
+/** Find a nested git checkout (worktree or sub-repo) strictly inside `root`, without spawning git. */
+function nestedCheckoutRoot(root: string, target: string): string | undefined {
+  const rootReal = resolve(root);
+  let dir = resolve(target);
+  while (dir !== rootReal && within(rootReal, dir)) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
 function useByRoot(root: string, cwd: string, use: ToolUse): Map<string, ToolUse> {
   const home: SimpleCommand[] = [];
   const away = new Map<string, SimpleCommand[]>();
   for (const command of (use.commands ?? []) as SimpleCommand[]) {
     const gitDir = gitWorkingDir(command, cwd);
-    const target = gitDir ?? (command.dir === undefined || command.dir === "" ? undefined : resolve(cwd, command.dir));
-    const other = target === undefined || within(root, target) ? root : projectRoot(target);
+    const target = gitDir ?? (command.dir === undefined || command.dir === "" ? cwd : resolve(cwd, command.dir));
+    const other = within(root, target) ? (nestedCheckoutRoot(root, target) ?? root) : projectRoot(target);
     if (other === root) home.push(command);
     else if (holdsProject(other)) away.set(other, [...(away.get(other) ?? []), command]);
   }
@@ -206,6 +221,10 @@ function candidateEntriesForCommit(root: string, commit: ParsedGitCommit): Map<s
 
   if (!commit.indexReset) {
     record(gitNameStatus(root, ["diff", "--cached", "--name-status", "-z", "--relative"]));
+    for (const soft of commit.softResetRefs) {
+      if (!within(root, soft.dir) && !within(soft.dir, root)) continue;
+      record(gitNameStatus(root, ["diff", "--name-status", "-z", "--relative", soft.ref, "HEAD"]));
+    }
     for (const unstage of commit.unstaged) {
       if (!within(root, unstage.dir) && !within(unstage.dir, root)) continue;
       for (const rel of pathsForRoot(root, unstage.dir, unstage.paths)) {
@@ -429,7 +448,13 @@ function defectCoversPaths(defect: Defect, prodFiles: readonly string[]): boolea
   return false;
 }
 
-function sessionClosureForCommit(root: string, session: string | undefined, prodFiles: readonly string[], headSha: string): SessionClosure {
+function sessionClosureForCommit(
+  root: string,
+  session: string | undefined,
+  prodFiles: readonly string[],
+  headSha: string,
+  sinceAt?: string,
+): SessionClosure {
   if (session === undefined) return { closed: false, enacted: new Set() };
   let allRecords: JournalRecord[];
   try {
@@ -443,20 +468,21 @@ function sessionClosureForCommit(root: string, session: string | undefined, prod
   }
   const mine = allRecords.filter((r) => r.session === session);
   const atThisHead = (r: JournalRecord): boolean => r.commit !== null && headSha.startsWith(r.commit);
+  const atOrAfter = (r: JournalRecord): boolean => atThisHead(r) || (sinceAt !== undefined && r.at >= sinceAt);
 
   const closed = mine.some((r) => {
     if (r.kind === "defect") {
-      return r.files.length > 0 || r.component !== undefined ? defectCoversPaths(r, prodFiles) : atThisHead(r);
+      return r.files.length > 0 || r.component !== undefined ? defectCoversPaths(r, prodFiles) : atOrAfter(r);
     }
     if (r.kind === "resolution") {
       const target = defectsById.get(r.of);
       if (target !== undefined && (target.files.length > 0 || target.component !== undefined)) {
         return defectCoversPaths(target, prodFiles);
       }
-      return atThisHead(r);
+      return atOrAfter(r);
     }
     if (isUserDecision(r)) {
-      if (!atThisHead(r)) return false;
+      if (!atOrAfter(r)) return false;
       if (r.about !== undefined && r.about.length > 0) {
         return r.about.some((comp) => prodFiles.some((f) => withinFolder(f, comp)));
       }
@@ -466,7 +492,7 @@ function sessionClosureForCommit(root: string, session: string | undefined, prod
   });
 
   const enacted = new Set(
-    mine.filter((r): r is Enactment => r.kind === "enactment" && atThisHead(r)).map((r) => r.practice),
+    mine.filter((r): r is Enactment => r.kind === "enactment" && atOrAfter(r)).map((r) => r.practice),
   );
   return { closed, enacted };
 }
@@ -474,6 +500,8 @@ function sessionClosureForCommit(root: string, session: string | undefined, prod
 interface RevisionMatch {
   reason: string;
   enacted: ReadonlySet<string>;
+  prodFiles: string[];
+  headSha: string;
 }
 
 /** Shared entry point for both `practiceContext` and `detectRevision`. */
@@ -482,7 +510,7 @@ function revisionForCommit(root: string, session: string | undefined, commands: 
   if (candidate === undefined) return undefined;
   const closure = sessionClosureForCommit(root, session, candidate.prodFiles, candidate.headSha);
   if (closure.closed) return undefined;
-  return { reason: candidate.reason, enacted: closure.enacted };
+  return { reason: candidate.reason, enacted: closure.enacted, prodFiles: candidate.prodFiles, headSha: candidate.headSha };
 }
 
 export interface RevisionDetection {
@@ -525,7 +553,7 @@ export interface PracticeContext {
 export function practiceContext(root: string, session: string | undefined, use: ToolUse, cli: string, agent: string, now: () => Date = () => new Date(), cwd: string = root): PracticeContext {
   // A tool use that runs no command and writes nothing can fire no trigger: nothing is read for it.
   if (use.command === undefined && use.writes.length === 0) return { text: "", commit: () => {} };
-  const fired: { practice: ModelPractice; trigger: string; at: string }[] = [];
+  const fired: { practice: ModelPractice; trigger: string; at: string; revise?: { prodFiles: string[]; headSha: string } }[] = [];
   for (const [at, part] of useByRoot(root, cwd, use)) {
     let practices: ModelPractice[];
     try {
@@ -549,14 +577,20 @@ export function practiceContext(root: string, session: string | undefined, use: 
           ? { ...part, revising: true, reviseReason: matched.reason }
           : part;
       const trigger = firedBy(practice, effective);
-      if (trigger !== undefined) fired.push({ practice, trigger, at });
+      if (trigger !== undefined) {
+        const revise =
+          matched !== undefined && (trigger === "revise" || trigger.startsWith("revise ("))
+            ? { prodFiles: matched.prodFiles, headSha: matched.headSha }
+            : undefined;
+        fired.push({ practice, trigger, at, ...(revise === undefined ? {} : { revise }) });
+      }
     }
   }
   if (fired.length === 0) return { text: "", commit: () => {} };
   const before = session === undefined ? [] : firings(root, session);
   const lines: string[] = [];
   const kept: Firing[] = [];
-  for (const { practice, trigger, at } of fired) {
+  for (const { practice, trigger, at, revise } of fired) {
     const delivered = before.some((f) => f.practice === practice.id && f.version === practice.version && f.whole);
     const where = at === root ? "" : ` in ${at}`;
     if (delivered) {
@@ -565,7 +599,15 @@ export function practiceContext(root: string, session: string | undefined, use: 
       lines.push(`This ${trigger}${where} fires a practice. Follow it, and record it with enact when done${where === "" ? "" : `, run from${where}`}.`, ...renderPractice(practice.id, practice));
       if (session !== undefined) lines.push("Record it:", enactTemplate(practice, cli, session, agent, trigger));
     }
-    kept.push({ at: now().toISOString(), practice: practice.id, version: practice.version, trigger, whole: !delivered, ...(at === root ? {} : { root: at }) });
+    kept.push({
+      at: now().toISOString(),
+      practice: practice.id,
+      version: practice.version,
+      trigger,
+      whole: !delivered,
+      ...(at === root ? {} : { root: at }),
+      ...(revise === undefined ? {} : { revise }),
+    });
   }
   return { text: lines.join("\n") + "\n", commit: () => (session === undefined ? undefined : keepFirings(root, session, kept)) };
 }
@@ -619,7 +661,14 @@ export function practiceStopText(root: string, session: string | undefined, cli:
   for (const f of fired) {
     if (records.some((e) => e.practice === f.practice && e.at >= f.at)) continue;
     const isRevise = f.trigger === "revise" || f.trigger.startsWith("revise (");
-    if (isRevise && sessionRecords.some((r) => r.at >= f.at && (r.kind === "defect" || r.kind === "resolution" || isUserDecision(r)))) continue;
+    if (isRevise) {
+      if (f.revise !== undefined) {
+        // Apply the same closure predicate as PreToolUse so an unrelated decision/defect never clears Stop.
+        if (sessionClosureForCommit(f.root ?? root, session, f.revise.prodFiles, f.revise.headSha, f.at).closed) continue;
+      } else if (sessionRecords.some((r) => r.at >= f.at && (r.kind === "defect" || r.kind === "resolution" || isUserDecision(r)))) {
+        continue;
+      }
+    }
     if (!owed.has(f.practice)) owed.set(f.practice, f);
   }
   for (const [id, f] of owed) {

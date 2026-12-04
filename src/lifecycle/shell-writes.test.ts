@@ -83,4 +83,7 @@ test("git command parsing reads commit flags, -C target directories, no-op flags
   const partialReset = commits('git reset HEAD src/a.test.ts && git commit -m "x"');
   assert.equal(partialReset[0]?.indexReset, false);
   assert.deepEqual(partialReset[0]?.unstaged, [{ dir: "/repo", paths: ["src/a.test.ts"] }]);
+  const softReset = commits('git reset --soft HEAD~1 && git commit -m "squash"');
+  assert.equal(softReset[0]?.indexReset, false, "--soft keeps the index intact");
+  assert.deepEqual(softReset[0]?.softResetRefs, [{ dir: "/repo", ref: "HEAD~1" }]);
 });

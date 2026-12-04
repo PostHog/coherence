@@ -255,6 +255,7 @@ test("when: revise handles git commit -a/-am, chained git add && git commit, and
     "src/app/App.spec.md": SPEC,
     "src/app/widget.ts": "export const value = 1;\n",
     "src/app/widget.test.ts": "export const ok = true;\n",
+    "src/other/Other.spec.md": "# Other\n\nOther component.\n\n## invariants\n",
   });
 
   writeFiles(root, {
@@ -348,6 +349,7 @@ test("PreToolUse and Stop agree on revise closure: Stop reminds until the sessio
     "src/app/App.spec.md": SPEC,
     "src/app/widget.ts": "export const value = 1;\n",
     "src/app/widget.test.ts": "export const ok = true;\n",
+    "src/other/Other.spec.md": "# Other\n\nOther component.\n\n## invariants\n",
   });
   writeFiles(root, {
     "src/app/widget.ts": "export const value = 2;\n",
@@ -382,9 +384,64 @@ test("PreToolUse and Stop agree on revise closure: Stop reminds until the sessio
   );
   assert.doesNotMatch((await runHook("Stop", { cwd: root, session_id: "s-stop-enact" }, root)).stdout, /has no enactment since/);
 
-  // Session 2: fires, responds with a decision -> Stop agrees it is closed and stays silent.
+  // Session 2: fires, responds with an unrelated scoped decision -> Stop STILL reminds (agrees with PreToolUse);
+  // responding with a matching decision clears Stop.
   const fired2 = await preTool(root, "s-stop-decide", 'git commit -m "rename per review"');
   assert.match(fired2.context, /Practice coherence:src\/journal\/close a defect/);
-  assert.equal(runJournal(root, "decide", "rename widget per review", "--because", "not a defect, style request", "--session", "s-stop-decide", "--agent", "main").code, 0);
+  assert.equal(
+    runJournal(root, "decide", "unrelated styling note", "--about", "src/other", "--because", "different component", "--session", "s-stop-decide", "--agent", "main").code,
+    0,
+  );
+  assert.match(
+    (await runHook("SubagentStop", { cwd: root, session_id: "parent", agent_id: "s-stop-decide", hook_event_name: "SubagentStop" }, root)).stdout,
+    /has no enactment since/,
+    "an unrelated --about decision must not clear Stop",
+  );
+  assert.equal(
+    runJournal(root, "decide", "rename widget per review", "--about", "src/app", "--because", "not a defect, style request", "--session", "s-stop-decide", "--agent", "main").code,
+    0,
+  );
   assert.doesNotMatch((await runHook("Stop", { cwd: root, session_id: "s-stop-decide" }, root)).stdout, /has no enactment since/);
+});
+
+test("git reset --soft squash still fires revise, and nested worktrees under .claude/worktrees use their own git index", async () => {
+  const root = makeRepo({
+    "coherence.config.json": JSON.stringify({ name: "adopter", language: "typescript" }),
+    "src/app/App.spec.md": SPEC,
+    "src/app/widget.ts": "export const value = 1;\n",
+    "src/app/widget.test.ts": "export const ok = true;\n",
+    "src/other/Other.spec.md": "# Other\n\nOther component.\n\n## invariants\n",
+  });
+
+  // Squash pattern: commit a revision, then `git reset --soft HEAD~1 && git commit -m "squash"` must still fire.
+  writeFiles(root, {
+    "src/app/widget.ts": "export const value = 2;\n",
+    "src/app/widget.test.ts": "export const ok = false;\n",
+  });
+  git(root, "add", "src/app/widget.ts", "src/app/widget.test.ts");
+  git(root, "commit", "-q", "-m", "temp fix");
+  const squashClean = await preTool(root, "s-soft-clean", 'git reset --soft HEAD~1 && git commit -m "squash"');
+  assert.match(squashClean.context, /revise \(code and test changed together, no record or spec\)/);
+
+  // Staged changes in root must NOT cause false positives inside a nested `.claude/worktrees/sub` checkout.
+  writeFiles(root, {
+    "src/app/widget.ts": "export const value = 3;\n",
+    "src/app/widget.test.ts": "export const ok = true;\n",
+  });
+  git(root, "add", "src/app/widget.ts", "src/app/widget.test.ts");
+  const nestedWt = join(root, ".claude", "worktrees", "sub");
+  git(root, "worktree", "add", "-q", "-b", "nested-branch", nestedWt, "main");
+  writeFiles(nestedWt, { "src/app/brand-new.ts": "export const fresh = 1;\n" });
+  git(nestedWt, "add", "src/app/brand-new.ts");
+  const nestedNew = await preTool(root, "s-nested-clean", 'git -C .claude/worktrees/sub commit -m "add brand-new"');
+  assert.equal(nestedNew.context, "", "nested worktree adding a new file must not inherit root's staged revision");
+
+  // Revising existing code + test inside the nested worktree fires against the nested worktree itself.
+  writeFiles(nestedWt, {
+    "src/app/widget.ts": "export const value = 9;\n",
+    "src/app/widget.test.ts": "export const ok = true;\n",
+  });
+  git(nestedWt, "add", "src/app/widget.ts", "src/app/widget.test.ts");
+  const nestedRevise = await preTool(root, "s-nested-revise", 'git -C .claude/worktrees/sub commit -m "fix in nested wt"');
+  assert.match(nestedRevise.context, /revise \(code and test changed together, no record or spec\)/);
 });

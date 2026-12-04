@@ -476,6 +476,8 @@ export interface ParsedGitCommit {
   paths: string[];
   /** True when a whole-index `git reset` appeared earlier in the same shell call. */
   indexReset: boolean;
+  /** Target refs from `git reset --soft <ref>` appearing earlier in the same shell call (keeps the index and stages `<ref>..HEAD`). */
+  softResetRefs: { dir: string; ref: string }[];
   /** Specific paths unstaged by an earlier `git reset` in the same shell call. */
   unstaged: { dir: string; paths: string[] }[];
   /** `git add` commands appearing earlier in the same shell call (after any whole-index reset). */
@@ -535,6 +537,7 @@ function parseGitCommitArgs(
   dir: string,
   args: readonly string[],
   indexReset: boolean,
+  softResetRefs: readonly { dir: string; ref: string }[],
   unstaged: readonly { dir: string; paths: string[] }[],
   priorAdds: readonly ParsedGitAdd[],
 ): ParsedGitCommit | undefined {
@@ -594,7 +597,7 @@ function parseGitCommitArgs(
     }
     paths.push(word);
   }
-  return { dir, all, amend, include, paths, indexReset, unstaged: [...unstaged], priorAdds: [...priorAdds] };
+  return { dir, all, amend, include, paths, indexReset, softResetRefs: [...softResetRefs], unstaged: [...unstaged], priorAdds: [...priorAdds] };
 }
 
 function parseGitAddArgs(dir: string, args: readonly string[]): ParsedGitAdd | undefined {
@@ -639,9 +642,12 @@ function parseGitAddArgs(dir: string, args: readonly string[]): ParsedGitAdd | u
   return { dir, all, update, paths };
 }
 
-function parseGitResetArgs(args: readonly string[]): { whole: boolean; paths: string[] } {
+function parseGitResetArgs(args: readonly string[]): { whole: boolean; paths: string[]; softRef?: string } {
   const dashDash = args.indexOf("--");
+  const flagSlice = dashDash === -1 ? args : args.slice(0, dashDash);
+  const soft = flagSlice.includes("--soft");
   if (dashDash !== -1) {
+    if (soft) return { whole: false, paths: [] };
     const paths = args.slice(dashDash + 1);
     return { whole: paths.length === 0, paths };
   }
@@ -654,6 +660,11 @@ function parseGitResetArgs(args: readonly string[]): { whole: boolean; paths: st
     }
     if (word.startsWith("-")) continue;
     positionals.push(word);
+  }
+  if (soft) {
+    // `--soft` moves HEAD without resetting the index or working tree; changes from `<ref>..HEAD` become staged.
+    const ref = positionals[0];
+    return { whole: false, paths: [], ...(ref !== undefined && ref !== "HEAD" && ref !== "@" ? { softRef: ref } : {}) };
   }
   if (positionals.length === 0) return { whole: true, paths: [] };
   if (positionals.length === 1) {
@@ -668,6 +679,7 @@ function parseGitResetArgs(args: readonly string[]): { whole: boolean; paths: st
 export function extractGitCommits(commands: readonly SimpleCommand[], cwd: string): ParsedGitCommit[] {
   const commits: ParsedGitCommit[] = [];
   let indexReset = false;
+  let softResetRefs: { dir: string; ref: string }[] = [];
   let unstaged: { dir: string; paths: string[] }[] = [];
   let priorAdds: ParsedGitAdd[] = [];
   for (const cmd of commands) {
@@ -680,13 +692,16 @@ export function extractGitCommits(commands: readonly SimpleCommand[], cwd: strin
       const reset = parseGitResetArgs(parsed.args);
       if (reset.whole) {
         indexReset = true;
+        softResetRefs = [];
         priorAdds = [];
         unstaged = [];
+      } else if (reset.softRef !== undefined) {
+        softResetRefs.push({ dir: parsed.dir, ref: reset.softRef });
       } else if (reset.paths.length > 0) {
         unstaged.push({ dir: parsed.dir, paths: reset.paths });
       }
     } else if (parsed.subcommand === "commit") {
-      const commit = parseGitCommitArgs(parsed.dir, parsed.args, indexReset, unstaged, priorAdds);
+      const commit = parseGitCommitArgs(parsed.dir, parsed.args, indexReset, softResetRefs, unstaged, priorAdds);
       if (commit !== undefined) commits.push(commit);
     }
   }
