@@ -59,8 +59,13 @@ import type { SettingsRoot } from "./lifecycle/install.ts";
 import type { ModStep } from "./lifecycle/mod-install.ts";
 import { keepAttributes, keepIgnore, STATE_DIR } from "./lifecycle/state-files.ts";
 import { registryOf } from "./adapters/project-config.ts";
-import { startParsers } from "./plugins/syntax-trees.ts";
 import { reachNote, refreshLatest, startUpdateCheck, versionText } from "./lifecycle/version.ts";
+
+/** Start the tree-sitter parser runtime lazily, only for commands that parse source trees. */
+async function ensureParsers(): Promise<void> {
+  const { startParsers } = await import("./plugins/syntax-trees.ts");
+  await startParsers();
+}
 
 // Each verb loads its own modules when it runs: a hook pays for the hook alone, never for every command the binary knows.
 async function usage(): Promise<string> {
@@ -208,7 +213,7 @@ async function defaultCommand(root: string, sub = "", local = false, host: Host 
   const start = host === "antigravity" ? "$PWD" : "\${CLAUDE_PROJECT_DIR:-$PWD}";
   const stops = host === "antigravity" ? ' [ ! -f "$dir/.agents/hooks.json" ]' : ` [ ! -f "$dir/.claude/settings.json" ]${personal} && [ ! -f "$dir/.codex/hooks.json" ]`;
   const dir = `$(dir="${start}"; while [ "$dir" != "/" ] &&${stops}; do dir=$(dirname "$dir"); done; printf "%s" "$dir")`;
-  if (await isCoherenceItself(root)) return `node "${dir}/src/cli.ts"`;
+  if (await isCoherenceItself(root)) return `node "${dir}/src/lifecycle/self-hook.ts"`;
   const { locatedPrefix } = await import("./lifecycle/install.ts");
   return locatedPrefix(sub, local, host);
 }
@@ -359,6 +364,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
   const [verb, given, ...more] = positionals;
   if (verb === "compare") {
     if (given !== undefined || flags.size > 0) failWithUsage(`plugin compare: no arguments; it reads every language plugin's check project`);
+    await ensureParsers();
     const [{ compareReference, compareText }, { readEnforcementConfig }] = await Promise.all([import("./plugins/check/check.ts"), import("./enforcement/config.ts")]);
     const readings = await compareReference(readEnforcementConfig(root).plugins);
     call.stdout.write(`${compareText(readings)}\n`);
@@ -368,12 +374,14 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
     const files = flags.get("files");
     const limit = files === undefined ? 200 : Number(files);
     if (given !== undefined || files === true || !Number.isInteger(limit) || limit < 1 || [...flags.keys()].some((f) => f !== "files")) failWithUsage(`plugin calibrate: [--files <n>]; it reads the project it runs in`);
+    await ensureParsers();
     const { calibrate, calibrationText } = await import("./plugins/calibrate.ts");
     call.stdout.write(`${calibrationText(await calibrate(root, limit))}\n`);
     return 0;
   }
   if (verb === "shapes") {
     if (given !== undefined || flags.size > 0) failWithUsage(`plugin shapes: no arguments; it reads the project it runs in`);
+    await ensureParsers();
     const { shapeCensus, shapesText } = await import("./plugins/check/shapes.ts");
     call.stdout.write(`${shapesText(await shapeCensus(root))}\n`);
     return 0;
@@ -389,6 +397,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
       call.stdout.write(`${ejectText(ejectPlugin(root, given, to), given, await cliName(root))}\n`);
       return 0;
     }
+    await ensureParsers();
     const { checkPlugin, checkText } = await import("./plugins/check/check.ts");
     const checked = await checkPlugin(root, given);
     call.stdout.write(`${checkText(checked)}\n`);
@@ -435,6 +444,7 @@ async function hooksCommand(call: CommandCall, args: string[], root: string): Pr
   const personal: SettingsRoot[] = [{ dir: repositoryTop(root) ?? root, sub: nestedFolder(root) ?? "" }];
   const places = local ? personal : shared;
   if (verb === "status") {
+    await ensureParsers();
     const statuses = [
       ...(await Promise.all(shared.map((place) => Promise.all(HOSTS.map((host) => status(place.dir, host)))))).flat(),
       ...(await Promise.all(personal.map((place) => Promise.all(HOSTS.filter((host) => settingsFile(host, true) !== undefined).map((host) => status(place.dir, host, true)))))).flat(),
@@ -602,8 +612,6 @@ export async function main(argv: string[], call: CommandCall): Promise<number> {
   // A command that made Coherence's folder (a first run, a first journal record, without hooks install) writes its git files with it,
   // so git never offers the regenerated state for a commit; a folder that was already there keeps whatever its adopter left.
   const fresh = !existsSync(join(root, STATE_DIR));
-  // The parser runtime starts before any command, so a reading of a language read through a parser finds it started (syntax-trees.ts).
-  await startParsers();
   try {
     return await dispatch(argv, call, root);
   } catch (error) {
@@ -630,18 +638,23 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
   };
   switch (verb) {
     case "spec":
+      await ensureParsers();
       return (await import("./spec/cli.ts")).specCommand(rest, io);
     case "scaffold":
+      await ensureParsers();
       return (await import("./scaffold/cli.ts")).scaffoldCommand(rest, io);
     case "lexicon":
       return lexiconCommand(call, rest, root);
     case "run":
+      await ensureParsers();
       return (await import("./enforcement/cli.ts")).runCommand(rest, io);
     case "refute":
+      await ensureParsers();
       return (await import("./enforcement/cli.ts")).refuteCommand(rest, io);
     case "warm": {
       // Internal: the hook starts this detached so the instrument is loaded before the stop that needs it,
       // and so every file the project reads through a parser is parsed once and kept before a whole-project reading asks.
+      await ensureParsers();
       const [{ warmInstrument }, { warmProjectParses }] = await Promise.all([import("./enforcement/run.ts"), import("./economy/warm-parses.ts")]);
       const languageAt = rest.indexOf("--language");
       const instrument = warmInstrument(root, languageAt === -1 ? undefined : rest[languageAt + 1]);
@@ -655,22 +668,30 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
     }
     case "serve":
       // The warm server answers the live Scope reading over HTTP besides the instrument over its socket.
+      await ensureParsers();
       return (await import("./enforcement/cli.ts")).serveCommand(rest, io, { http: (await import("./readings/scope/live.ts")).scopeApp() });
     case "scope":
+      await ensureParsers();
       return (await import("./readings/scope/cli.ts")).scopeCommand(rest, io);
     case "economy":
+      await ensureParsers();
       return (await import("./economy/cli.ts")).economyCommand(rest, io);
     case "calibrate":
+      await ensureParsers();
       return (await import("./economy/cli.ts")).calibrateCommand(rest, io);
     case "adopt":
+      await ensureParsers();
       return adoptCommand(call, rest);
     case "plugin":
       return pluginCommand(call, rest, root);
     case "mass":
+      await ensureParsers();
       return (await import("./economy/cli.ts")).massCommand(rest, io);
     case "boundaries":
+      await ensureParsers();
       return (await import("./economy/boundaries.ts")).boundariesCommand(rest, io);
     case "query":
+      await ensureParsers();
       return (await import("./readings/query/cli.ts")).queryCommand(rest, io);
     case "hook":
       return hookCommand(call, rest, root);
@@ -683,8 +704,14 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
     case "telemetry":
       return (await import("./lifecycle/telemetry-cli.ts")).telemetryCommand(rest, io);
     case "ci":
-      if (rest[0] === "install") return (await import("./lifecycle/ci.ts")).ciInstallCommand(rest.slice(1), io);
-      if (rest[0] === "report") return (await import("./lifecycle/ci-report.ts")).ciReportCommand(rest.slice(1), io);
+      if (rest[0] === "install") {
+        await ensureParsers();
+        return (await import("./lifecycle/ci.ts")).ciInstallCommand(rest.slice(1), io);
+      }
+      if (rest[0] === "report") {
+        await ensureParsers();
+        return (await import("./lifecycle/ci-report.ts")).ciReportCommand(rest.slice(1), io);
+      }
       fail(`ci: install or report\n${(await import("./lifecycle/ci.ts")).CI_USAGE}`);
     case "version":
     case "--version":
@@ -705,6 +732,10 @@ async function journalCommand(verb: string | undefined, rest: string[], io: Io, 
   const { journalVerbs } = await import("./journal/cli.ts");
   const command = journalVerbs[verb];
   if (command === undefined) failWithUsage(`unknown verb "${verb}"`);
+  // `decide` reads the spec model to infer --about, `enact` reads project practices, and `resolved --guard` validates the guard against specs.
+  if (verb === "decide" || verb === "enact" || (verb === "resolved" && rest.some((arg) => arg === "--guard" || arg.startsWith("--guard=")))) {
+    await ensureParsers();
+  }
   return command(rest, { ...io, vet: await journalVet(root) });
 }
 

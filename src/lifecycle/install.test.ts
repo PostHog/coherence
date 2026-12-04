@@ -70,7 +70,7 @@ test("mergeHooks adds one Coherence entry per event, keeps everything else, and 
   const crowded = mergeHooks({ hooks: { Stop: foreign.map((command) => ({ hooks: [{ type: "command", command }] })) } }, { command: "npx coherence", host: "claude" });
   const stop = (crowded["hooks"] as Record<string, { hooks: { command: string }[] }[]>)["Stop"]!;
   assert.deepEqual(stop.map((e) => e.hooks[0]!.command), [...foreign, "npx coherence hook Stop"], "no foreign hook is deleted");
-  for (const command of ["npx coherence hook Stop", '"${CLAUDE_PROJECT_DIR:-.}/node_modules/.bin/coherence" hook Stop', "node src/cli.ts hook Stop", 'node "${CLAUDE_PROJECT_DIR:-.}/src/cli.ts" hook Stop', "coherence hook Stop", `${LOCATED_PREFIX} hook Stop`]) {
+  for (const command of ["npx coherence hook Stop", '"${CLAUDE_PROJECT_DIR:-.}/node_modules/.bin/coherence" hook Stop', "node src/cli.ts hook Stop", 'node "${CLAUDE_PROJECT_DIR:-.}/src/cli.ts" hook Stop', 'node "${CLAUDE_PROJECT_DIR:-.}/src/lifecycle/self-hook.ts" hook Stop', "coherence hook Stop", `${LOCATED_PREFIX} hook Stop`]) {
     const merged = mergeHooks({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } }, { command: "npx coherence", host: "claude" });
     assert.deepEqual((merged["hooks"] as Record<string, { hooks: { command: string }[] }[]>)["Stop"]!.map((e) => e.hooks[0]!.command), ["npx coherence hook Stop"], `${command} is ours and is replaced`);
   }
@@ -707,9 +707,10 @@ test("Coherence's own repository runs its own source, in its main checkout and i
   const parent = await mkdtemp(join(tmpdir(), "coherence-own-"));
   const main = join(parent, "coherence");
   try {
-    await mkdir(join(main, "src"), { recursive: true });
+    await mkdir(join(main, "src", "lifecycle"), { recursive: true });
     await writeFile(join(main, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "9.9.9" }));
-    // A stand-in for the repository's cli that says which file ran.
+    // Copy the zero-dep self-hook wrapper and provide a stand-in cli that prints which file ran.
+    await writeFile(join(main, "src", "lifecycle", "self-hook.ts"), await readFile(resolve(dirname(CLI), "lifecycle", "self-hook.ts"), "utf8"));
     await writeFile(join(main, "src", "cli.ts"), "console.log(process.argv[1]);\n");
     const installed = await cli(main, "hooks", "install", "--host", "claude");
     assert.equal(installed.status, 0, String(installed.stderr));

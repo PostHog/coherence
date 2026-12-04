@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { userCacheDir } from "../core/index.ts";
 import { userInfo } from "node:os";
 import { createRequire } from "node:module";
-import { Language, Parser, Query, type Node, type QueryMatch, type Tree } from "web-tree-sitter";
+import type { Language, Node, Parser, Query, QueryMatch, Tree } from "web-tree-sitter";
 import type { LoadedPlugin, TreeSitterManifest } from "./plugin.ts";
 
 /** What a declaration declares, as the observation's interface reading names it. */
@@ -119,14 +119,23 @@ const PREDICATES = ["not-parent-type?"] as const;
 /** A capture the queries keep for a predicate alone. */
 const ownCapture = (name: string): boolean => name.startsWith("_");
 
+type WebTreeSitter = typeof import("web-tree-sitter");
+let wts: WebTreeSitter | undefined;
 let started: Promise<void> | undefined;
 let ready = false;
 
 /** Start the parser runtime: once per process, before any reading of a language read through a parser. */
 export function startParsers(): Promise<void> {
-  started ??= Parser.init().then(() => {
-    ready = true;
-  });
+  started ??= import("web-tree-sitter")
+    .then(async (mod) => {
+      await mod.Parser.init();
+      wts = mod;
+      ready = true;
+    })
+    .catch((error) => {
+      started = undefined;
+      throw error;
+    });
   return started;
 }
 
@@ -328,6 +337,7 @@ export function staleParsesNotice(now: number = Date.now()): string {
 }
 
 function compile(plugin: LoadedPlugin, declared: TreeSitterManifest): Compiled {
+  const { Language, Parser, Query } = wts!;
   // Each file read once, and the fingerprint digests the very bytes compiled, so an edit between two reads files no parse under the wrong one.
   const files = new Map<string, Buffer<ArrayBuffer>>();
   const read = (path: string): Buffer<ArrayBuffer> => {

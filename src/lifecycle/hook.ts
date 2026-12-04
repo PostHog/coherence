@@ -85,15 +85,15 @@ import { HOOK_EVENTS, START_EVENTS, TOOL_HOOKS, isHookEvent, type HookEvent } fr
 import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLine, recordHookTime } from "./hook-latency.ts";
 import { keepSaid, saidIn, toolOf } from "./hook-said.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
-import { syntaxOf } from "../plugins/languages.ts";
-import { parserNotice, staleParsesNotice } from "../plugins/syntax-trees.ts";
+import { languageOfFile, syntaxOf } from "../plugins/languages.ts";
+import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";
 import { enforcedLanguageOf, readEnforcementConfig } from "../enforcement/config.ts";
 import { viaForm } from "../plugins/verify.ts";
 import { readPlugins } from "../plugins/registry.ts";
 import { changesSince, PLUGIN_API } from "../plugins/plugin.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readConfigFile } from "../adapters/project-config.ts";
-import { keepProjectFiles } from "../adapters/project-files.ts";
+import { keepProjectFiles, repositoryTop } from "../adapters/project-files.ts";
 import { returnFeed, leaveReturn, markChildStart, openFeed, peerFeed } from "../journal/feed.ts";
 import { namedLine, openEscalations } from "../journal/read.ts";
 import { deadEndBlock, readDeadEnds } from "../journal/dead-ends.ts";
@@ -615,7 +615,8 @@ async function boundaryBeforeWrite(root: string, input: HookInput, host: string)
       }
       return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
     });
-    if (writes.length === 0) return "";
+    if (writes.length === 0 || !writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined)) return "";
+    await startParsers();
     const findings = checkBoundaryWrites(root, writes, cache);
     return formatWriteBoundaryFindings(findings);
   } catch {
@@ -656,7 +657,8 @@ async function boundaryAfterWrite(root: string, written: readonly string[]): Pro
         }),
       )
     ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
-    if (writes.length === 0) return "";
+    if (writes.length === 0 || !writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined)) return "";
+    await startParsers();
     return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
   } catch {
     return "";
@@ -902,6 +904,7 @@ async function touchedInvariants(root: string, files: readonly string[]): Promis
     return { model: chokepointModel(root, entries.filter((i) => touched.includes(i.name))), touched, said: "" };
   } catch (error) {
     const without = `${error instanceof Error ? error.message : String(error)}; the whole spec model and run store were read instead`;
+    await startParsers();
     const whole = specModelOrNull(root);
     if ("error" in whole) return { said: `Coherence checked this edit without its index: ${without}, and the spec is not readable (${whole.error})\n` };
     const touched = [...new Set(whole.components.flatMap((c) => c.invariants.filter((i) => i.enforcements.some((e) => e.form === "chokepoint") && files.some((file) => mayTouch(i, file, texts.get(file)))).map((i) => i.name)))];
@@ -1073,6 +1076,7 @@ async function checkAtEdit(root: string, input: HookInput, options: HookOptions,
     return putOff.onNoServer?.(language) ?? "";
   };
   // The edit's check grades nothing: deriving a state reads the whole model and history, and the floor counts only a full run's grades.
+  await startParsers();
   const { performRun } = await import("../enforcement/run.ts");
   const outcome = await performRun(root, { session: session ?? "unknown-session", agent, form: "chokepoint", invariants: [...touched], model, adapter: options.adapter, refresh: [...files], grade: false, occasion: "edit", onNoServer, waitWarmMs: putOff.waitWarmMs, startServer: putOff.start });
   // A check made answers for every earlier edit of the same files that was put off, so a stop does not report it again.
@@ -1666,6 +1670,15 @@ function eventProject(event: HookEvent, input: HookInput, base: string, cwd: str
   return hookProject(base, subjects, cwd);
 }
 
+/** Run the edit-time mirror alarm, starting tree-sitter lazily only when the mirror index must be rebuilt from specs. */
+async function mirrorAlarmAtEdit(root: string, written: readonly string[], session: string | undefined): Promise<{ text: string; commit: () => void }> {
+  const { mirrorAlarm, readMirrorIndex } = await import("./mirrors.ts");
+  if (readMirrorIndex(root) === undefined || written.some((file) => file.endsWith(".spec.md"))) {
+    await startParsers();
+  }
+  return mirrorAlarm(root, written, session);
+}
+
 /**
  * Keep the index of watched files for the declared mirrors, from the spec
  * model this event already read: a start and a stop, so a mirror declared or
@@ -1772,6 +1785,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     const session = sessionOf(input);
     if (session === undefined || oriented(place.root, session)) return result;
     const root = place.root;
+    await startParsers();
     const vocabulary = await startVocabulary(root);
     const reading = vocabulary.reading;
     const gaps = await gapReading(root);
@@ -1807,6 +1821,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     switch (event) {
       case "SessionStart":
       case "SubagentStart": {
+        await startParsers();
         const vocabulary = await startVocabulary(root);
         const reading = vocabulary.reading;
         // Only a session start waits, and only for a refresh of this tree that is nearly done; a subagent starts at once.
@@ -1859,7 +1874,12 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const session = sessionOf(input);
         const writes = writtenFiles(root, input, host);
         const cli = await cliName(root);
-        const practice = practiceContext(root, session, toolUseOf(input, writes), cli, agentOf(input), undefined, given);
+        const toolUse = toolUseOf(input, writes);
+        // Outside a git repository, deliveryPractices falls back to loadSpecModel, which needs tree-sitter parsers.
+        if ((toolUse.command !== undefined || toolUse.writes.length > 0) && repositoryTop(root) === undefined) {
+          await startParsers();
+        }
+        const practice = practiceContext(root, session, toolUse, cli, agentOf(input), undefined, given);
         // Before an edit lands in a part, what other sessions decided about that part, once a session (carry-over.ts): read
         // from what this session's start kept, never the journal, so an edit pays nothing for the project's history.
         const near = decisionsNear(root, session, writes, cli);
@@ -1885,7 +1905,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         }
         const edit = event === "PostToolUse" ? await editContext(root, input, { ...options, host, startedAt: began }) : "";
         // A hand list declared as a mirror, read again only when this edit wrote a file it watches: one lookup otherwise.
-        const mirror = event === "PostToolUse" && written.length > 0 ? (await import("./mirrors.ts")).mirrorAlarm(root, written, session) : { text: "", commit: () => {} };
+        const mirror = event === "PostToolUse" && written.length > 0 ? await mirrorAlarmAtEdit(root, written, session) : { text: "", commit: () => {} };
         // A spec or practice file this edit wrote is parsed again, alone, and its problems said now: never the whole model at an edit.
         const specAtEdit = event === "PostToolUse" && written.length > 0 ? (await import("./spec-at-edit.ts")).specAlarm(root, written, session, await cliName(root)) : { text: "", commit: () => {} };
         // Full-file boundary check after a write lands (catches multi-line edits and shell writes, and refreshes cache on spec edits).
@@ -1970,6 +1990,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       }
       case "Stop":
       case "SubagentStop": {
+        await startParsers();
         // The tree this session leaves is the one the next starts on: read it now, in the background, never waited on (df-84db9e4f).
         if (event === "Stop") await refreshAtStop(root, options);
         const changed = await changedFiles(root);
