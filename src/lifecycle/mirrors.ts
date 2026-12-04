@@ -507,6 +507,7 @@ export function mirrorAlarm(root: string, written: readonly string[], session: s
     try {
       index = keepMirrorIndex(root);
     } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED") throw error;
       return { text: `Mirror: the declared mirrors could not be read, so this edit was not checked against them (${error instanceof Error ? error.message : String(error)}).`, commit: () => {} };
     }
   }

@@ -558,7 +558,8 @@ export function practiceContext(root: string, session: string | undefined, use: 
     let practices: ModelPractice[];
     try {
       practices = deliveryPractices(at);
-    } catch {
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED") throw error;
       continue;
     }
     let matched: RevisionMatch | undefined;
@@ -719,7 +720,8 @@ export function practiceAnswer(root: string, given: string | undefined): { text:
 function hasSpec(root: string): boolean {
   try {
     return loadSpecModel(root, { runs: false }).components.length > 0;
-  } catch {
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED") throw error;
     return false;
   }
 }

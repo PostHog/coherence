@@ -226,7 +226,8 @@ export function projectFacts(root: string): ProjectFacts {
   let components = 0;
   try {
     components = loadSpecModel(root).components.length;
-  } catch {
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED") throw error;
     components = 0;
   }
   let registry = false;

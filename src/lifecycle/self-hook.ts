@@ -1,95 +1,129 @@
 #!/usr/bin/env node
 /**
- * Self-hosting hook wrapper for Coherence's own repository: runs the checkout's
- * `src/cli.ts` with the event's buffered stdin and forwards its stdout, stderr,
- * exit code, and termination signal verbatim.
+ * Self-hosting hook wrapper for Coherence's own repository: loads the checkout's
+ * `src/cli.ts` in-process with buffered stdin, direct host stdout/stderr, and
+ * the process's own `performance.timeOrigin`, forwarding exit codes and
+ * delivery semantics (`OUTPUT_LOST_EXIT = 74`, commit-after-write, OS signals)
+ * verbatim with zero extra child-process spawn.
  *
- * When editing `src/` mid-refactor leaves a temporary broken import or syntax
- * error, Node exits 1 before `main()` runs with a module/syntax load diagnostic
- * and empty stdout. Only in that startup-failure case does this wrapper fall
- * back to `dist/cli.js` (when present) with the same buffered stdin; if neither
- * can load, it prints a one-line advisory on stderr and exits 0 so the agent is
- * never deadlocked out of fixing the tree.
+ * When editing `src/` mid-refactor leaves a broken export, missing module, or
+ * syntax error — either in `src/cli.ts`'s static imports or in a dynamically
+ * imported hook module inside `main()` — this wrapper catches the module-load
+ * error:
+ *   - If it happened before `runHook` started (zero side effects) and a fresh
+ *     `dist/cli.js` build exists for this commit, it falls back to `dist/cli.js`
+ *     with the exact same buffered stdin.
+ *   - Otherwise (mid-hook dynamic import failure, or `dist/cli.js` absent,
+ *     stale, or also broken), it never re-runs side effects:
+ *     - On `Stop` / `SubagentStop` first attempt, it refuses ONCE naming the
+ *       load error so a session cannot finish on a tree that fails to load
+ *       (while `PreToolUse` is degraded so the agent can still edit and fix it);
+ *       on retry (`stop_hook_active` / `executionNum > 0`) it degrades to 0.
+ *     - On every other hook event (`PreToolUse`, `PostToolUse`, `SessionStart`,
+ *       etc.) it prints a concise advisory on stderr and exits 0 so the agent
+ *       is never deadlocked.
  *
  * Real hook outcomes — exit 0, exit 2 (refusal), exit 64 (usage), exit 70
- * (runtime error inside main), exit 74 (output lost), exit 78 (outside root),
- * any non-load exit 1, or signal termination — are ALWAYS forwarded verbatim
- * and never degraded.
+ * (runtime error inside main), exit 74 (output lost), exit 78 (outside root) —
+ * are ALWAYS forwarded verbatim and never degraded.
  *
  * Zero imports from `src/` or `node_modules/`: this wrapper must stay runnable
  * even while `src/` does not compile or in a fresh worktree without packages.
  */
 
-import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-/** Node startup / ESM / TypeScript-stripping diagnostics emitted before `main()` runs. */
-const LOAD_ERROR_PATTERN =
-  /(?:\bSyntaxError:|ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_DIR_IMPORT|ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX|ERR_INVALID_TYPESCRIPT_SYNTAX|ERR_IMPORT_ATTRIBUTE_MISSING|ERR_INVALID_PACKAGE_CONFIG|Cannot find (?:module|package)\b)/;
+const IN_PROCESS_SYMBOL = Symbol.for("coherence.cli.in-process");
+const ENTERED_SYMBOL = Symbol.for("coherence.self-hook.entered");
 
-/** Whether a child exit was a Node startup / module-load failure before `main()` ran. */
-export function isLoadFailure(result: { code: number | null; signal: NodeJS.Signals | null; stdout: Buffer; stderr: Buffer }): boolean {
-  if (result.signal !== null || result.code !== 1 || result.stdout.length > 0) return false;
-  return LOAD_ERROR_PATTERN.test(result.stderr.toString("utf8"));
+/** Node ESM / CJS / TypeScript-stripping error codes thrown when a module fails to load. */
+const MODULE_LOAD_CODES: ReadonlySet<string> = new Set([
+  "ERR_MODULE_NOT_FOUND",
+  "ERR_UNSUPPORTED_DIR_IMPORT",
+  "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
+  "ERR_INVALID_TYPESCRIPT_SYNTAX",
+  "ERR_IMPORT_ATTRIBUTE_MISSING",
+  "ERR_INVALID_PACKAGE_CONFIG",
+  "MODULE_NOT_FOUND",
+]);
+
+/**
+ * Whether an error thrown by `import()` or `main()` is a Node module/syntax
+ * load failure rather than a runtime exception (such as `JSON.parse` or `CommandExit`).
+ */
+export function isModuleLoadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === "string" && MODULE_LOAD_CODES.has(code)) return true;
+  if (error instanceof SyntaxError) {
+    const stack = error.stack ?? "";
+    if (stack.includes("JSON.parse") || /\bJSON\b/.test(error.message)) return false;
+    return true;
+  }
+  return false;
 }
 
-/** One concise line naming the load error for the stderr advisory. */
-function firstErrorLine(stderr: Buffer): string {
-  const lines = stderr.toString("utf8").split("\n").map((line) => line.trim()).filter(Boolean);
-  const matched = lines.find((line) => LOAD_ERROR_PATTERN.test(line)) ?? lines[0] ?? "module load failure";
-  return matched.length > 200 ? `${matched.slice(0, 197)}...` : matched;
+function summarizeError(error: unknown): string {
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  const first = raw.split("\n").map((l) => l.trim()).find(Boolean) ?? "module load failure";
+  return first.length > 200 ? `${first.slice(0, 197)}...` : first;
 }
 
-interface ChildRun {
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: Buffer;
-  stderr: Buffer;
-}
-
-/** Run one Node entrypoint with buffered stdin, forwarding SIGINT/SIGTERM to the child. */
-function runEntry(entry: string, args: readonly string[], stdin: Buffer, cwd: string, env: NodeJS.ProcessEnv): Promise<ChildRun> {
-  return new Promise((done) => {
-    const child = spawn(process.execPath, [entry, ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let settled = false;
-
-    const forward = (signal: NodeJS.Signals): void => {
-      try {
-        child.kill(signal);
-      } catch {
-        // Child may already be gone.
+/** Resolve the git HEAD (and its loose branch ref, if any) mtime for a normal repo or git worktree. */
+function gitHeadMtimeMs(checkout: string): number | undefined {
+  const dotGit = join(checkout, ".git");
+  if (!existsSync(dotGit)) return undefined;
+  try {
+    let gitDir = dotGit;
+    if (!statSync(dotGit).isDirectory()) {
+      const content = readFileSync(dotGit, "utf8").trim();
+      const match = /^gitdir:\s*(.+)$/.exec(content);
+      if (match === null) return undefined;
+      gitDir = resolve(checkout, match[1]!.trim());
+    }
+    const headPath = join(gitDir, "HEAD");
+    if (!existsSync(headPath)) return undefined;
+    let latest = statSync(headPath).mtimeMs;
+    const headText = readFileSync(headPath, "utf8").trim();
+    const refMatch = /^ref:\s*(.+)$/.exec(headText);
+    if (refMatch !== null) {
+      const refName = refMatch[1]!.trim();
+      const candidates = [join(gitDir, refName)];
+      const commonDirPath = join(gitDir, "commondir");
+      if (existsSync(commonDirPath)) {
+        const commonDir = resolve(gitDir, readFileSync(commonDirPath, "utf8").trim());
+        candidates.push(join(commonDir, refName));
       }
-    };
-    const onTerm = (): void => forward("SIGTERM");
-    const onInt = (): void => forward("SIGINT");
-    process.on("SIGTERM", onTerm);
-    process.on("SIGINT", onInt);
+      for (const candidate of candidates) {
+        if (existsSync(candidate)) {
+          latest = Math.max(latest, statSync(candidate).mtimeMs);
+        }
+      }
+    }
+    return latest;
+  } catch {
+    return undefined;
+  }
+}
 
-    const finish = (result: ChildRun): void => {
-      if (settled) return;
-      settled = true;
-      process.off("SIGTERM", onTerm);
-      process.off("SIGINT", onInt);
-      done(result);
-    };
+/** Whether `dist/cli.js` exists and was built no earlier than the checkout's current git HEAD. */
+export function isFreshDist(checkout: string, distCli: string): boolean {
+  if (!existsSync(distCli)) return false;
+  const headMtime = gitHeadMtimeMs(checkout);
+  if (headMtime === undefined) return true;
+  try {
+    return statSync(distCli).mtimeMs >= headMtime;
+  } catch {
+    return false;
+  }
+}
 
-    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
-    // A child that crashes on syntax error before reading stdin triggers EPIPE on write; ignore it.
-    child.stdin.on("error", () => {});
-    child.stdin.end(stdin);
-
-    child.on("error", (error) => {
-      finish({ code: 1, signal: null, stdout: Buffer.concat(out), stderr: Buffer.from(`coherence self-hook: failed to spawn ${entry}: ${error.message}\n`) });
-    });
-    child.on("close", (code, signal) => {
-      finish({ code, signal, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
-    });
-  });
+export interface OutputStream {
+  write(text: string, done?: (error?: Error | null) => void): boolean;
+  once?(event: "error", listener: (error: Error) => void): unknown;
 }
 
 export interface SelfHookOptions {
@@ -97,62 +131,172 @@ export interface SelfHookOptions {
   checkout: string;
   args: readonly string[];
   stdin: Buffer;
+  stdout?: OutputStream;
+  stderr?: OutputStream;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  startedAt?: number;
 }
 
 export interface SelfHookOutcome {
-  stdout: Buffer;
-  stderr: Buffer;
-  code: number | null;
-  signal: NodeJS.Signals | null;
-  /** Which path answered: the checkout source, the built fallback, or degraded non-blocking exit 0. */
-  mode: "source" | "fallback" | "degraded";
+  code: number;
+  /** Which path answered: checkout source, fresh dist fallback, once-refused stop, or degraded exit 0. */
+  mode: "source" | "fallback" | "refused-stop" | "degraded";
+}
+
+interface CliModule {
+  main?: (
+    argv: string[],
+    call: {
+      stdout: OutputStream;
+      stderr: OutputStream;
+      stdin: NodeJS.ReadableStream;
+      cwd: string;
+      env: NodeJS.ProcessEnv;
+      startedAt: number;
+    },
+  ) => Promise<number>;
+  endedAt?: (error: unknown) => { code: number; text: string };
+}
+
+function parseStdinObject(stdin: Buffer): Record<string, unknown> {
+  const text = stdin.toString("utf8").trim();
+  if (text === "") return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
- * Run Coherence's checkout CLI with safe degradation on startup load failure only.
- * Never swallows exit 0, exit 2 (refusal), exit 64/70/74/78, non-load exit 1, or signals.
+ * Event-aware degradation when Coherence's source fails to load:
+ * - Stop / SubagentStop fails closed ONCE naming the load error (so a session
+ *   cannot finish on a broken tree while PreToolUse stays unblocked to fix it),
+ *   then degrades to 0 on retry (`stop_hook_active` / `executionNum > 0`).
+ * - All other events degrade to exit 0 with a concise stderr advisory.
+ */
+function degradeOutcome(args: readonly string[], stdin: Buffer, reason: string, stdout: OutputStream, stderr: OutputStream): SelfHookOutcome {
+  const [verb, event] = args;
+  const payload = parseStdinObject(stdin);
+  const stopReason = `Regulate (self-hook): Coherence's source failed to load (${reason}); fix the load error before stopping.`;
+
+  if (verb === "hook" && event === "SubagentStop" && payload["stop_hook_active"] !== true) {
+    stderr.write(`${stopReason}\n`);
+    return { code: 2, mode: "refused-stop" };
+  }
+  if (verb === "hook" && event === "Stop" && payload["stop_hook_active"] !== true) {
+    stdout.write(`${JSON.stringify({ decision: "block", reason: stopReason })}\n`);
+    return { code: 0, mode: "refused-stop" };
+  }
+  if (verb === "hook-antigravity" && event === "Stop") {
+    const term = payload["terminationReason"];
+    const stoppedOnItsOwn = term === undefined || term === "" || term === "NO_TOOL_CALL";
+    const alreadyContinued = typeof payload["executionNum"] === "number" && payload["executionNum"] > 0;
+    if (stoppedOnItsOwn && !alreadyContinued) {
+      stdout.write(`${JSON.stringify({ decision: "continue", reason: stopReason })}\n`);
+      return { code: 0, mode: "refused-stop" };
+    }
+  }
+
+  stderr.write(`coherence self-hook: ${reason}; degrading without blocking\n`);
+  return { code: 0, mode: "degraded" };
+}
+
+async function invokeEntry(
+  entry: string,
+  args: readonly string[],
+  stdin: Buffer,
+  stdout: OutputStream,
+  stderr: OutputStream,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  startedAt: number,
+): Promise<{ ok: true; code: number } | { ok: false; loadError: unknown; entered: boolean }> {
+  const g = globalThis as Record<symbol, unknown>;
+  const prevInProcess = g[IN_PROCESS_SYMBOL];
+  const prevEntered = g[ENTERED_SYMBOL];
+  const prevArgv1 = process.argv[1];
+  g[IN_PROCESS_SYMBOL] = true;
+  g[ENTERED_SYMBOL] = false;
+  process.argv[1] = entry;
+  let mod: CliModule | undefined;
+  try {
+    mod = (await import(pathToFileURL(entry).href)) as CliModule;
+    if (typeof mod.main !== "function") {
+      // Standalone script without `main` export (e.g. a test stub): top-level execution already ran on import.
+      return { ok: true, code: 0 };
+    }
+    const code = await mod.main([...args], {
+      stdout,
+      stderr,
+      stdin: Readable.from([stdin]),
+      cwd,
+      env,
+      startedAt,
+    });
+    return { ok: true, code };
+  } catch (error) {
+    if (isModuleLoadError(error)) {
+      return { ok: false, loadError: error, entered: g[ENTERED_SYMBOL] === true };
+    }
+    const ended =
+      typeof mod?.endedAt === "function"
+        ? mod.endedAt(error)
+        : {
+            code: typeof (error as { code?: unknown })?.code === "number" ? ((error as { code: number }).code) : 70,
+            text: `${error instanceof Error ? error.message : String(error)}\n`,
+          };
+    stderr.write(ended.text);
+    return { ok: true, code: ended.code };
+  } finally {
+    if (prevInProcess === undefined) delete g[IN_PROCESS_SYMBOL];
+    else g[IN_PROCESS_SYMBOL] = prevInProcess;
+    if (prevEntered === undefined) delete g[ENTERED_SYMBOL];
+    else g[ENTERED_SYMBOL] = prevEntered;
+    if (prevArgv1 !== undefined) process.argv[1] = prevArgv1;
+  }
+}
+
+/**
+ * Run Coherence's checkout CLI in-process with safe degradation on module/syntax
+ * load failures only. Real exit codes (0, 2, 64, 70, 74, 78) and non-load runtime
+ * errors are always forwarded verbatim.
  */
 export async function runSelfHook(options: SelfHookOptions): Promise<SelfHookOutcome> {
+  const stdout = options.stdout ?? process.stdout;
+  const stderr = options.stderr ?? process.stderr;
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
+  const startedAt = options.startedAt ?? Math.round(performance.timeOrigin);
   const primary = join(options.checkout, "src", "cli.ts");
   const fallback = join(options.checkout, "dist", "cli.js");
 
-  let primaryReason: string | undefined;
+  let primaryReason: string;
+  let entered = false;
   if (!existsSync(primary)) {
-    primaryReason = `${primary} not found`;
+    primaryReason = `src/cli.ts not found at ${primary}`;
   } else {
-    const first = await runEntry(primary, options.args, options.stdin, cwd, env);
-    if (!isLoadFailure(first)) {
-      return { ...first, mode: "source" };
-    }
-    primaryReason = firstErrorLine(first.stderr);
+    const first = await invokeEntry(primary, options.args, options.stdin, stdout, stderr, cwd, env, startedAt);
+    if (first.ok) return { code: first.code, mode: "source" };
+    primaryReason = `src/cli.ts failed to load (${summarizeError(first.loadError)})`;
+    entered = first.entered;
   }
 
-  if (existsSync(fallback)) {
-    const second = await runEntry(fallback, options.args, options.stdin, cwd, env);
-    if (!isLoadFailure(second)) {
-      return { ...second, mode: "fallback" };
-    }
-    const secondReason = firstErrorLine(second.stderr);
-    return {
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.from(`coherence self-hook: src/cli.ts failed to load (${primaryReason}) and dist/cli.js failed to load (${secondReason}); degrading without blocking\n`),
-      code: 0,
-      signal: null,
-      mode: "degraded",
-    };
+  // Never re-run through dist/cli.js if runHook had already started (avoid double side effects).
+  if (entered) {
+    return degradeOutcome(options.args, options.stdin, `${primaryReason} mid-hook`, stdout, stderr);
   }
 
-  return {
-    stdout: Buffer.alloc(0),
-    stderr: Buffer.from(`coherence self-hook: src/cli.ts failed to load (${primaryReason}) and dist/cli.js is absent; degrading without blocking\n`),
-    code: 0,
-    signal: null,
-    mode: "degraded",
-  };
+  if (isFreshDist(options.checkout, fallback)) {
+    const second = await invokeEntry(fallback, options.args, options.stdin, stdout, stderr, cwd, env, startedAt);
+    if (second.ok) return { code: second.code, mode: "fallback" };
+    return degradeOutcome(options.args, options.stdin, `${primaryReason} and dist/cli.js failed to load (${summarizeError(second.loadError)})`, stdout, stderr);
+  }
+
+  const distNote = existsSync(fallback) ? "dist/cli.js is older than HEAD" : "dist/cli.js is absent";
+  return degradeOutcome(options.args, options.stdin, `${primaryReason} and ${distNote}`, stdout, stderr);
 }
 
 /** Buffer stdin once so primary and optional fallback receive identical bytes. */
@@ -177,13 +321,9 @@ const isEntrypoint = process.argv[1] !== undefined && real(process.argv[1]) === 
 
 if (isEntrypoint) {
   const checkout = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const args = process.argv.slice(2);
   const stdin = await readAllStdin();
-  const outcome = await runSelfHook({ checkout, args: process.argv.slice(2), stdin, cwd: process.cwd(), env: process.env });
-  if (outcome.stderr.length > 0) process.stderr.write(outcome.stderr);
-  if (outcome.stdout.length > 0) process.stdout.write(outcome.stdout);
-  if (outcome.signal !== null) {
-    process.kill(process.pid, outcome.signal);
-  } else {
-    process.exitCode = outcome.code ?? 1;
-  }
+  const outcome = await runSelfHook({ checkout, args, stdin, cwd: process.cwd(), env: process.env, startedAt: Math.round(performance.timeOrigin) });
+  if (args[0] === "hook-serve") process.exit(outcome.code);
+  process.exitCode = outcome.code;
 }

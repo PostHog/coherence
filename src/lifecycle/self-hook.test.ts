@@ -5,12 +5,12 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { isLoadFailure, runSelfHook } from "./self-hook.ts";
+import { isFreshDist, isModuleLoadError, runSelfHook, type OutputStream } from "./self-hook.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -29,134 +29,253 @@ function makeCheckout(files: Record<string, string>): string {
   return dir;
 }
 
-test("self-hook has zero imports from src/ or node_modules/ so it stays runnable mid-refactor", () => {
+function capture(): { stream: OutputStream; text: () => string } {
+  let out = "";
+  return {
+    stream: {
+      write(chunk: string, done?: (error?: Error | null) => void): boolean {
+        out += chunk;
+        done?.(null);
+        return true;
+      },
+    },
+    text: () => out,
+  };
+}
+
+test("self-hook has zero imports from src/, node_modules/, or child_process so it stays runnable mid-refactor and lets work-meter patch child_process first", () => {
   const source = readFileSync(SELF_HOOK, "utf8");
   const specifiers = [...source.matchAll(/(?:^|\n)\s*import\s+[^;]*?\s+from\s+["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']/g)].map((m) => m[1] ?? m[2]!);
   assert.ok(specifiers.length > 0, "imports node built-ins");
   for (const spec of specifiers) {
     assert.ok(spec.startsWith("node:"), `self-hook must import only node: built-ins, found "${spec}"`);
+    assert.notEqual(spec, "node:child_process", "self-hook runs in-process and must not load child_process before work-meter");
   }
 });
 
-test("self-hook forwards exit 0, exit 2 refusals, exit 78 outside-root, non-load exit 1, and signals verbatim; falls back to dist/cli.js or degrades only on module/syntax load failure", async () => {
-  // 1. Exit 0, exit 2 (refusal), exit 64, exit 70, exit 74, exit 78 (outside-root), and non-load exit 1 are forwarded verbatim.
-  const dir = makeCheckout({
+test("self-hook forwards exit 0/2/64/70/74/78 and runtime errors verbatim; catches static and dynamic module load failures, respects dist freshness and mid-hook side effects, and refuses Stop once", async () => {
+  // 1. Real exit codes (0, 1, 2 refusal, 64 usage, 70 runtime, 74 output lost, 78 outside-root)
+  //    and non-load runtime throws (JSON.parse SyntaxError, TypeError) are forwarded verbatim.
+  const normalDir = makeCheckout({
     "src/cli.ts": [
-      'import { readFileSync } from "node:fs";',
-      "const code = Number(process.argv[2]);",
-      "const stdin = readFileSync(0, 'utf8');",
-      'process.stdout.write(`out:${code}:${stdin}`);',
-      'process.stderr.write(`err:${code}`);',
-      "process.exit(code);",
+      "export function endedAt(e) { return { code: typeof e?.code === 'number' ? e.code : 70, text: (e instanceof Error ? e.message : String(e)) + '\\n' }; }",
+      "export async function main(argv, call) {",
+      "  const chunks = [];",
+      "  for await (const c of call.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);",
+      "  const stdin = Buffer.concat(chunks).toString('utf8');",
+      "  if (argv[0] === 'json-syntax-error') { JSON.parse('{bad'); }",
+      "  if (argv[0] === 'type-error') { throw new TypeError('real runtime bug'); }",
+      "  const code = Number(argv[0]);",
+      "  call.stdout.write(`out:${code}:${stdin}`);",
+      "  call.stderr.write(`err:${code}`);",
+      "  return code;",
+      "}",
     ].join("\n"),
-    "dist/cli.js": 'process.stdout.write("SHOULD_NOT_RUN"); process.exit(0);\n',
+    "dist/cli.js": "export async function main(_a, c) { c.stdout.write('SHOULD_NOT_RUN'); return 0; }\n",
   });
   try {
     for (const code of [0, 1, 2, 64, 70, 74, 78]) {
-      const res = await runSelfHook({ checkout: dir, args: [String(code)], stdin: Buffer.from('{"ok":true}') });
+      const out = capture();
+      const err = capture();
+      const res = await runSelfHook({ checkout: normalDir, args: [String(code)], stdin: Buffer.from('{"ok":true}'), stdout: out.stream, stderr: err.stream });
       assert.equal(res.mode, "source", `exit ${code} must not trigger fallback or degradation`);
       assert.equal(res.code, code, `exit ${code} preserved verbatim`);
-      assert.equal(res.signal, null);
-      assert.equal(res.stdout.toString("utf8"), `out:${code}:{"ok":true}`);
-      assert.equal(res.stderr.toString("utf8"), `err:${code}`);
+      assert.equal(out.text(), `out:${code}:{"ok":true}`);
+      assert.equal(err.text(), `err:${code}`);
     }
 
-    // Even exit 1 with empty stdout whose stderr is NOT a module/syntax load failure is preserved verbatim.
-    writeFileSync(join(dir, "src", "cli.ts"), 'process.stderr.write("ordinary check failure\\n"); process.exit(1);\n');
-    const nonLoad = await runSelfHook({ checkout: dir, args: [], stdin: Buffer.from("{}") });
-    assert.equal(nonLoad.mode, "source");
-    assert.equal(nonLoad.code, 1);
-    assert.equal(nonLoad.stderr.toString("utf8"), "ordinary check failure\n");
+    // Runtime JSON.parse SyntaxError is NOT classified as a module load error (exits 70, never degraded or re-run).
+    const jsonErrOut = capture();
+    const jsonErrErr = capture();
+    const jsonErr = await runSelfHook({ checkout: normalDir, args: ["json-syntax-error"], stdin: Buffer.from("{}"), stdout: jsonErrOut.stream, stderr: jsonErrErr.stream });
+    assert.equal(jsonErr.mode, "source");
+    assert.equal(jsonErr.code, 70);
+    assert.equal(jsonErrOut.text(), "");
+    assert.match(jsonErrErr.text(), /JSON|Expected property name/);
 
-    // Signal termination (SIGTERM) is forwarded verbatim, never degraded to 0.
-    writeFileSync(join(dir, "src", "cli.ts"), 'process.kill(process.pid, "SIGTERM");\n');
-    const signaled = await runSelfHook({ checkout: dir, args: [], stdin: Buffer.from("{}") });
-    assert.equal(signaled.mode, "source");
-    assert.equal(signaled.signal, "SIGTERM");
-    assert.equal(signaled.code, null);
+    // Runtime TypeError is NOT degraded (exits 70).
+    const typeErrErr = capture();
+    const typeErr = await runSelfHook({ checkout: normalDir, args: ["type-error"], stdin: Buffer.from("{}"), stdout: capture().stream, stderr: typeErrErr.stream });
+    assert.equal(typeErr.mode, "source");
+    assert.equal(typeErr.code, 70);
+    assert.match(typeErrErr.text(), /real runtime bug/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(normalDir, { recursive: true, force: true });
   }
 
-  // 2. Startup SyntaxError and ERR_MODULE_NOT_FOUND fall back to dist/cli.js with identical buffered stdin,
-  //    preserving BOTH exit 0 AND exit 2 refusals from dist/cli.js!
-  const cases: { label: string; src: string }[] = [
-    { label: "SyntaxError", src: "export const broken = (\n" },
-    { label: "ERR_MODULE_NOT_FOUND", src: 'import "./does-not-exist-during-refactor.ts";\n' },
-    { label: "missing export SyntaxError", src: 'import { noSuchExport } from "./helper.ts"; console.log(noSuchExport);\n' },
+  // 2. Static load failures (SyntaxError, ERR_MODULE_NOT_FOUND, missing export) AND dynamic import()
+  //    failures inside main() before runHook enters (broken hook.ts) fall back to fresh dist/cli.js
+  //    with identical buffered stdin, preserving BOTH exit 0 AND exit 2 refusals!
+  const loadCases: { label: string; files: Record<string, string> }[] = [
+    { label: "static SyntaxError", files: { "src/cli.ts": "export const broken = (\n" } },
+    { label: "static ERR_MODULE_NOT_FOUND", files: { "src/cli.ts": 'import "./does-not-exist-during-refactor.ts";\n' } },
+    {
+      label: "static missing export SyntaxError",
+      files: { "src/helper.ts": "export const other = 1;\n", "src/cli.ts": 'import { noSuchExport } from "./helper.ts"; console.log(noSuchExport);\n' },
+    },
+    {
+      label: "dynamic import() failure in hook.ts before runHook enters",
+      files: {
+        "src/lifecycle/hook.ts": 'import "../structure/renamed-mid-refactor.ts";\nexport function runHook() {}\n',
+        "src/cli.ts": 'export async function main() { await import("./lifecycle/hook.ts"); return 0; }\n',
+      },
+    },
   ];
-  for (const { label, src } of cases) {
-    const fallbackDir = makeCheckout({
-      "src/helper.ts": "export const somethingElse = 1;\n",
-      "src/cli.ts": src,
+  for (const { label, files } of loadCases) {
+    const dir = makeCheckout({
+      ...files,
       "dist/cli.js": [
-        'import { readFileSync } from "node:fs";',
-        "const stdin = readFileSync(0, 'utf8');",
-        'if (process.argv[2] === "refuse") { process.stderr.write(`refused:${stdin}`); process.exit(2); }',
-        'process.stdout.write(`fallback:${process.argv.slice(2).join(",")}:${stdin}`);',
+        "export async function main(argv, call) {",
+        "  const chunks = [];",
+        "  for await (const c of call.stdin) chunks.push(typeof c === 'string' ? Buffer.from(c) : c);",
+        "  const stdin = Buffer.concat(chunks).toString('utf8');",
+        "  if (argv[0] === 'refuse') { call.stderr.write(`refused:${stdin}`); return 2; }",
+        "  call.stdout.write(`fallback:${argv.join(',')}:${stdin}`);",
+        "  return 0;",
+        "}",
       ].join("\n"),
     });
     try {
-      const ok = await runSelfHook({ checkout: fallbackDir, args: ["hook", "PreToolUse"], stdin: Buffer.from('{"tool":"Edit"}') });
-      assert.equal(ok.mode, "fallback", `${label}: falls back to dist/cli.js`);
+      const okOut = capture();
+      const ok = await runSelfHook({ checkout: dir, args: ["hook", "PreToolUse"], stdin: Buffer.from('{"tool":"Edit"}'), stdout: okOut.stream, stderr: capture().stream });
+      assert.equal(ok.mode, "fallback", `${label}: falls back to fresh dist/cli.js`);
       assert.equal(ok.code, 0);
-      assert.equal(ok.stdout.toString("utf8"), 'fallback:hook,PreToolUse:{"tool":"Edit"}', `${label}: buffered stdin delivered whole to fallback`);
+      assert.equal(okOut.text(), 'fallback:hook,PreToolUse:{"tool":"Edit"}', `${label}: buffered stdin delivered whole`);
 
-      const refused = await runSelfHook({ checkout: fallbackDir, args: ["refuse"], stdin: Buffer.from('{"subagent":true}') });
-      assert.equal(refused.mode, "fallback", `${label}: refusal via fallback`);
+      const refErr = capture();
+      const refused = await runSelfHook({ checkout: dir, args: ["refuse"], stdin: Buffer.from('{"subagent":true}'), stdout: capture().stream, stderr: refErr.stream });
+      assert.equal(refused.mode, "fallback");
       assert.equal(refused.code, 2, `${label}: fallback exit 2 refusal preserved verbatim`);
-      assert.equal(refused.stderr.toString("utf8"), 'refused:{"subagent":true}');
-
-      // Also exercise the real CLI entrypoint via subprocess.
-      const sub = spawnSync(process.execPath, [join(fallbackDir, "src", "lifecycle", "self-hook.ts"), "hook", "Stop"], {
-        cwd: fallbackDir,
-        input: '{"event":"Stop"}',
-        encoding: "utf8",
-      });
-      assert.equal(sub.status, 0, sub.stderr);
-      assert.equal(sub.stdout, 'fallback:hook,Stop:{"event":"Stop"}');
+      assert.equal(refErr.text(), 'refused:{"subagent":true}');
     } finally {
-      rmSync(fallbackDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  // 3. When dist/cli.js is absent OR also fails to load, degrades cleanly to exit 0 with concise stderr advisory.
-  const absentFallback = makeCheckout({
+  // 3. Stale dist/cli.js (older than .git/HEAD) is skipped rather than running an older build.
+  const staleDir = makeCheckout({
+    "src/cli.ts": 'import "./missing.ts";\n',
+    "dist/cli.js": "export async function main(_a, c) { c.stdout.write('STALE_DIST_RAN'); return 2; }\n",
+    ".git/HEAD": "ref: refs/heads/main\n",
+    ".git/refs/heads/main": "0000000000000000000000000000000000000000\n",
+  });
+  try {
+    const oldTime = new Date(Date.now() - 60_000);
+    utimesSync(join(staleDir, "dist", "cli.js"), oldTime, oldTime);
+    assert.equal(isFreshDist(staleDir, join(staleDir, "dist", "cli.js")), false);
+    const out = capture();
+    const err = capture();
+    const res = await runSelfHook({ checkout: staleDir, args: ["hook", "PreToolUse"], stdin: Buffer.from("{}"), stdout: out.stream, stderr: err.stream });
+    assert.equal(res.mode, "degraded");
+    assert.equal(res.code, 0);
+    assert.equal(out.text(), "", "stale dist/cli.js must not run");
+    assert.match(err.text(), /dist\/cli\.js is older than HEAD; degrading without blocking/);
+  } finally {
+    rmSync(staleDir, { recursive: true, force: true });
+  }
+
+  // 4. Mid-hook dynamic import failure (after coherence.self-hook.entered was set) NEVER re-runs dist/cli.js
+  //    (avoiding duplicate side effects), and degrades directly on PreToolUse.
+  const midHookDir = makeCheckout({
+    "src/cli.ts": [
+      "export async function main() {",
+      '  globalThis[Symbol.for("coherence.self-hook.entered")] = true;',
+      '  await import("./economy/broken-mid-hook.ts");',
+      "  return 0;",
+      "}",
+    ].join("\n"),
+    "dist/cli.js": "export async function main(_a, c) { c.stdout.write('DUPLICATE_RUN'); return 0; }\n",
+  });
+  try {
+    const out = capture();
+    const err = capture();
+    const res = await runSelfHook({ checkout: midHookDir, args: ["hook", "PreToolUse"], stdin: Buffer.from("{}"), stdout: out.stream, stderr: err.stream });
+    assert.equal(res.mode, "degraded");
+    assert.equal(res.code, 0);
+    assert.equal(out.text(), "", "mid-hook failure must never re-run dist/cli.js");
+    assert.match(err.text(), /mid-hook; degrading without blocking/);
+  } finally {
+    rmSync(midHookDir, { recursive: true, force: true });
+  }
+
+  // 5. Event-aware Stop refusal (H2): Stop/SubagentStop fail closed ONCE on a broken tree, then fail open on retry,
+  //    while PreToolUse degrades to exit 0 so the agent stays unblocked to fix the break.
+  const brokenDir = makeCheckout({
     "src/cli.ts": 'import "./moved-mid-refactor.ts";\n',
   });
   try {
-    const sub = spawnSync(process.execPath, [join(absentFallback, "src", "lifecycle", "self-hook.ts"), "hook", "PreToolUse"], {
-      cwd: absentFallback,
-      input: '{"tool":"Edit"}',
+    // PreToolUse degrades to exit 0 via real subprocess entrypoint.
+    const preSub = spawnSync(process.execPath, [join(brokenDir, "src", "lifecycle", "self-hook.ts"), "hook", "PreToolUse"], {
+      cwd: brokenDir,
+      input: '{"tool_name":"Edit"}',
       encoding: "utf8",
     });
-    assert.equal(sub.status, 0, "degrades without blocking");
-    assert.equal(sub.stdout, "");
-    assert.match(sub.stderr, /^coherence self-hook: src\/cli\.ts failed to load \(.+\) and dist\/cli\.js is absent; degrading without blocking\n$/);
+    assert.equal(preSub.status, 0, "PreToolUse degrades without blocking");
+    assert.equal(preSub.stdout, "");
+    assert.match(preSub.stderr, /^coherence self-hook: src\/cli\.ts failed to load \(.+\) and dist\/cli\.js is absent; degrading without blocking\n$/);
+
+    // SubagentStop first attempt: refuses with exit 2 and reason on stderr.
+    const subFirstErr = capture();
+    const subFirst = await runSelfHook({ checkout: brokenDir, args: ["hook", "SubagentStop"], stdin: Buffer.from('{"stop_hook_active":false}'), stdout: capture().stream, stderr: subFirstErr.stream });
+    assert.equal(subFirst.mode, "refused-stop");
+    assert.equal(subFirst.code, 2);
+    assert.match(subFirstErr.text(), /Regulate \(self-hook\): Coherence's source failed to load/);
+
+    // SubagentStop retry (`stop_hook_active: true`): degrades to exit 0.
+    const subRetry = await runSelfHook({ checkout: brokenDir, args: ["hook", "SubagentStop"], stdin: Buffer.from('{"stop_hook_active":true}'), stdout: capture().stream, stderr: capture().stream });
+    assert.equal(subRetry.mode, "degraded");
+    assert.equal(subRetry.code, 0);
+
+    // Claude/Codex Stop first attempt: emits decision: "block" on stdout with exit 0; retry degrades.
+    const stopFirstOut = capture();
+    const stopFirst = await runSelfHook({ checkout: brokenDir, args: ["hook", "Stop"], stdin: Buffer.from('{"stop_hook_active":false}'), stdout: stopFirstOut.stream, stderr: capture().stream });
+    assert.equal(stopFirst.mode, "refused-stop");
+    assert.equal(stopFirst.code, 0);
+    assert.equal((JSON.parse(stopFirstOut.text()) as { decision: string }).decision, "block");
+    const stopRetry = await runSelfHook({ checkout: brokenDir, args: ["hook", "Stop"], stdin: Buffer.from('{"stop_hook_active":true}'), stdout: capture().stream, stderr: capture().stream });
+    assert.equal(stopRetry.mode, "degraded");
+    assert.equal(stopRetry.code, 0);
+
+    // Antigravity Stop: refuses once with decision: "continue" on NO_TOOL_CALL + executionNum 0; degrades on executionNum > 0 or CANCELLED.
+    const agyFirstOut = capture();
+    const agyFirst = await runSelfHook({
+      checkout: brokenDir,
+      args: ["hook-antigravity", "Stop"],
+      stdin: Buffer.from('{"terminationReason":"NO_TOOL_CALL","executionNum":0}'),
+      stdout: agyFirstOut.stream,
+      stderr: capture().stream,
+    });
+    assert.equal(agyFirst.mode, "refused-stop");
+    assert.equal((JSON.parse(agyFirstOut.text()) as { decision: string }).decision, "continue");
+    const agyRetry = await runSelfHook({
+      checkout: brokenDir,
+      args: ["hook-antigravity", "Stop"],
+      stdin: Buffer.from('{"terminationReason":"NO_TOOL_CALL","executionNum":1}'),
+      stdout: capture().stream,
+      stderr: capture().stream,
+    });
+    assert.equal(agyRetry.mode, "degraded");
+    const agyCancelled = await runSelfHook({
+      checkout: brokenDir,
+      args: ["hook-antigravity", "Stop"],
+      stdin: Buffer.from('{"terminationReason":"CANCELLED","executionNum":0}'),
+      stdout: capture().stream,
+      stderr: capture().stream,
+    });
+    assert.equal(agyCancelled.mode, "degraded");
   } finally {
-    rmSync(absentFallback, { recursive: true, force: true });
+    rmSync(brokenDir, { recursive: true, force: true });
   }
 
-  const bothBroken = makeCheckout({
-    "src/cli.ts": "export const broken = (\n",
-    "dist/cli.js": 'import "./missing-dist.js";\n',
-  });
+  // 6. Direct classifier unit check.
+  const notFound = Object.assign(new Error("Cannot find package 'web-tree-sitter'"), { code: "ERR_MODULE_NOT_FOUND" });
+  assert.equal(isModuleLoadError(notFound), true);
+  assert.equal(isModuleLoadError(new SyntaxError("The requested module './x.ts' does not provide an export named 'foo'")), true);
   try {
-    const res = await runSelfHook({ checkout: bothBroken, args: ["hook", "PreToolUse"], stdin: Buffer.from("{}") });
-    assert.equal(res.mode, "degraded");
-    assert.equal(res.code, 0);
-    assert.equal(res.stdout.length, 0);
-    assert.match(res.stderr.toString("utf8"), /^coherence self-hook: src\/cli\.ts failed to load \(.+\) and dist\/cli\.js failed to load \(.+\); degrading without blocking\n$/);
-  } finally {
-    rmSync(bothBroken, { recursive: true, force: true });
+    JSON.parse("{");
+  } catch (e) {
+    assert.equal(isModuleLoadError(e), false, "JSON.parse SyntaxError is a runtime error, not a module load error");
   }
-
-  // 4. Direct helper guard: stdout written before exit 1 is never classified as a startup load failure.
-  assert.equal(
-    isLoadFailure({ code: 1, signal: null, stdout: Buffer.from("partial"), stderr: Buffer.from("SyntaxError: unexpected\n") }),
-    false,
-    "stdout already written means main() ran",
-  );
 });
 
 /** Run `node src/cli.ts ...` in a fresh subprocess with a module-load hook that logs every web-tree-sitter resolution. */
@@ -201,7 +320,7 @@ function runWithLoadTrace(args: string[], options: { cwd?: string; stdin?: strin
   }
 }
 
-test("startParsers is lazy: version, help, and no-write Read hooks load zero web-tree-sitter modules, while boundaries, spec --check, and code-write PreToolUse parse cleanly", () => {
+test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-sitter modules, while parser-using verbs and fallback hook paths start parsers lazily with zero not-started misses", () => {
   // 1. Real CLI binary: `version` loads 0 web-tree-sitter modules.
   const ver = runWithLoadTrace(["version"]);
   assert.equal(ver.status, 0, ver.stderr);
@@ -214,26 +333,40 @@ test("startParsers is lazy: version, help, and no-write Read hooks load zero web
   assert.equal(preRead.status, 0, preRead.stderr);
   assert.deepEqual(preRead.treeSitterLoads, [], "no-write PreToolUse (Read) must not load web-tree-sitter");
 
-  // 3. Fresh subprocess (without leak-guard's startParsers): verify help, PostToolUse (Read), and UserPromptSubmit
-  //    load 0 web-tree-sitter modules, then verify spec --check, boundaries --check, and code-write PreToolUse
-  //    load web-tree-sitter lazily and parse cleanly.
+  // 3. Fresh subprocess (without leak-guard's startParsers):
+  //    (a) Verify parse-free commands and hooks load 0 web-tree-sitter modules.
+  //    (b) Verify parser-using commands and fallback hook paths (dangling .git PreToolUse,
+  //        spec-edit PostToolUse mirrorAlarm, spec --check, boundaries --check, code-write PreToolUse,
+  //        decide, defect, enact, telemetry flush --collect, Stop) all succeed with ZERO unhandled
+  //        or silently-swallowed COHERENCE_PARSERS_NOT_STARTED errors.
   const project = mkdtempSync(join(tmpdir(), "coherence-lazy-parse-proj-"));
+  const danglingGitProj = mkdtempSync(join(tmpdir(), "coherence-lazy-dangling-git-"));
   const scratch = mkdtempSync(join(tmpdir(), "coherence-lazy-probe-"));
   try {
-    mkdirSync(join(project, "src", "core"), { recursive: true });
-    mkdirSync(join(project, "src", "app"), { recursive: true });
-    writeFileSync(join(project, "coherence.config.json"), JSON.stringify({ name: "p", language: "typescript" }));
-    writeFileSync(
-      join(project, "Project.spec.md"),
-      "# Project\n\nFixture project.\n\n## layers\n- core: base layer\n- app -> core: application layer\n",
-    );
-    writeFileSync(
-      join(project, "src", "core", "Core.spec.md"),
-      "# Core\n\nCore layer.\nlayer: core\n\n## entrances\n- init: initializes core\n  handler: init in index.ts\n  control: none — fixture\n",
-    );
-    writeFileSync(join(project, "src", "core", "index.ts"), "export function init(): number { return 1; }\n");
-    writeFileSync(join(project, "src", "app", "App.spec.md"), "# App\n\nApp layer.\nlayer: app\n");
-    writeFileSync(join(project, "src", "app", "index.ts"), 'import { init } from "../core/index.ts";\nexport const v = init();\n');
+    for (const dir of [project, danglingGitProj]) {
+      mkdirSync(join(dir, "src", "core"), { recursive: true });
+      mkdirSync(join(dir, "src", "app"), { recursive: true });
+      writeFileSync(join(dir, "coherence.config.json"), JSON.stringify({ name: "p", language: "typescript" }));
+      writeFileSync(join(dir, "Project.spec.md"), "# Project\n\nFixture project.\n\n## layers\n- core: base layer\n- app -> core: application layer\n");
+      writeFileSync(
+        join(dir, "src", "core", "Core.spec.md"),
+        "# Core\n\nCore layer.\nlayer: core\n\n## entrances\n- init: initializes core\n  handler: init in index.ts\n  control: none — fixture\n",
+      );
+      writeFileSync(
+        join(dir, "src", "core", "Core.practice.md"),
+        "- check-core: Check core before running.\n  when: command check-core\n  step: inspect core\n  learned: d-0000abcd\n  because: fixture\n",
+      );
+      mkdirSync(join(dir, ".coherence", "journal"), { recursive: true });
+      writeFileSync(
+        join(dir, ".coherence", "journal", "seed.jsonl"),
+        `${JSON.stringify({ id: "d-0000abcd", kind: "decision", at: "2026-12-01T00:00:00.000Z", session: "seed", agent: "main", chose: "inspect core", over: "none", because: "fixture" })}\n`,
+      );
+      writeFileSync(join(dir, "src", "core", "index.ts"), "export function init(): number { return 1; }\n");
+      writeFileSync(join(dir, "src", "app", "App.spec.md"), "# App\n\nApp layer.\nlayer: app\n");
+      writeFileSync(join(dir, "src", "app", "index.ts"), 'import { init } from "../core/index.ts";\nexport const v = init();\n');
+    }
+    // Dangling .git file: repositoryTop() sees `.git`, but `git ls-files` fails and falls back to projectPractices -> loadSpecModel!
+    writeFileSync(join(danglingGitProj, ".git"), "gitdir: /nonexistent/dangling/worktree\n");
 
     const loader = join(scratch, "trace-loader.mjs");
     const logFile = join(scratch, "loads.txt");
@@ -262,24 +395,33 @@ test("startParsers is lazy: version, help, and no-write Read hooks load zero web
         `import { cli } from ${JSON.stringify(resolve(HERE, "cli-fixture.ts"))};`,
         `const repo = ${JSON.stringify(REPO_ROOT)};`,
         `const project = ${JSON.stringify(project)};`,
+        `const dangling = ${JSON.stringify(danglingGitProj)};`,
         `const logFile = ${JSON.stringify(logFile)};`,
         'const loads = () => (existsSync(logFile) ? readFileSync(logFile, "utf8").split("\\n").filter(Boolean) : []);',
+        'const notStartedLog = [];',
+        'globalThis[Symbol.for("coherence.parser.notStarted")] = notStartedLog;',
         "",
-        'const help = await cli(["help"], { cwd: repo });',
-        "assert.equal(help.status, 0, help.stderr);",
-        'const postRead = await cli(["hook", "PostToolUse"], { cwd: repo, stdin: JSON.stringify({ cwd: repo, session_id: "lazy-test", tool_name: "Read", tool_input: { file_path: repo + "/src/cli.ts" } }) });',
-        "assert.equal(postRead.status, 0, postRead.stderr);",
-        'const prompt = await cli(["hook", "UserPromptSubmit"], { cwd: project, stdin: JSON.stringify({ cwd: project, session_id: "lazy-test", prompt: "hi" }) });',
-        "assert.equal(prompt.status, 0, prompt.stderr);",
-        'assert.deepEqual(loads(), [], "help, PostToolUse(Read), and UserPromptSubmit must not load web-tree-sitter");',
+        "// (a) Parse-free commands & hooks must load ZERO web-tree-sitter modules.",
+        'assert.equal((await cli(["help"], { cwd: repo })).status, 0);',
+        'assert.equal((await cli(["telemetry", "status"], { cwd: project })).status, 0);',
+        'assert.equal((await cli(["journal"], { cwd: project })).status, 0);',
+        'assert.equal((await cli(["hook", "PostToolUse"], { cwd: repo, stdin: JSON.stringify({ cwd: repo, session_id: "lazy-test", tool_name: "Read", tool_input: { file_path: repo + "/src/cli.ts" } }) })).status, 0);',
+        'assert.equal((await cli(["hook", "UserPromptSubmit"], { cwd: project, stdin: JSON.stringify({ cwd: project, session_id: "lazy-test", prompt: "hi" }) })).status, 0);',
+        'assert.deepEqual(loads(), [], "help, telemetry status, journal, PostToolUse(Read), and UserPromptSubmit must not load web-tree-sitter");',
         "",
+        "// (b) PreToolUse on a dangling .git root triggers withLazyParsers fallback and delivers the practice (not silently dropped!).",
+        'const danglingPre = await cli(["hook", "PreToolUse"], { cwd: dangling, stdin: JSON.stringify({ cwd: dangling, session_id: "lazy-dangling", tool_name: "Bash", tool_input: { command: "check-core" } }) });',
+        "assert.equal(danglingPre.status, 0, danglingPre.stderr);",
+        'assert.match(danglingPre.stdout, /check-core/, "dangling .git fallback must still deliver the practice");',
+        'assert.ok(loads().length > 0, "lazy fallback loaded web-tree-sitter");',
+        "// Clear the one expected on-demand retry miss from withLazyParsers, then verify ZERO misses on every verb below.",
+        "notStartedLog.length = 0;",
+        "",
+        "// (c) Parser-using verbs & hooks run cleanly with zero not-started misses.",
         'const specCheck = await cli(["spec", "--check"], { cwd: project });',
         "assert.equal(specCheck.status, 0, specCheck.stderr + specCheck.stdout);",
-        'assert.ok(loads().length > 0, "spec --check loads web-tree-sitter lazily");',
-        "",
         'const boundariesCheck = await cli(["boundaries", "--check"], { cwd: project });',
         "assert.equal(boundariesCheck.status, 0, boundariesCheck.stderr + boundariesCheck.stdout);",
-        "",
         'const preWrite = await cli(["hook", "PreToolUse"], {',
         "  cwd: project,",
         "  stdin: JSON.stringify({",
@@ -294,6 +436,21 @@ test("startParsers is lazy: version, help, and no-write Read hooks load zero web
         "});",
         "assert.equal(preWrite.status, 0, preWrite.stderr);",
         'assert.match(preWrite.stdout, /Boundary \\(layer\\):/, "code-write PreToolUse catches upward boundary violations");',
+        'const specPost = await cli(["hook", "PostToolUse"], {',
+        "  cwd: project,",
+        '  stdin: JSON.stringify({ cwd: project, session_id: "lazy-test", tool_name: "Write", tool_input: { file_path: project + "/src/core/Core.spec.md" } }),',
+        "});",
+        "assert.equal(specPost.status, 0, specPost.stderr);",
+        'assert.doesNotMatch(specPost.stdout, /could not be read/, "spec-edit PostToolUse mirrorAlarm succeeds");',
+        'const dec = await cli(["decide", "use core", "--over", "none", "--because", "fixture", "--about", "src/core", "--session", "s-lazy", "--agent", "main"], { cwd: project });',
+        "assert.equal(dec.status, 0, dec.stderr);",
+        'const def = await cli(["defect", "broken parse", "--evidence", "fixture", "--component", "src/core", "--session", "s-lazy", "--agent", "main"], { cwd: project });',
+        "assert.equal(def.status, 0, def.stderr);",
+        'const en = await cli(["enact", "src/core/check-core", "--step", "1=done", "--session", "s-lazy", "--agent", "main"], { cwd: project });',
+        "assert.equal(en.status, 0, en.stderr);",
+        'const flush = await cli(["telemetry", "flush", "--root", project, "--host", "claude", "--collect"], { cwd: project });',
+        "assert.equal(flush.status, 0, flush.stderr);",
+        'assert.deepEqual(notStartedLog, [], "zero swallowed or unstarted parser misses across verbs and hooks");',
       ].join("\n"),
     );
 
@@ -312,6 +469,7 @@ test("startParsers is lazy: version, help, and no-write Read hooks load zero web
     assert.equal(ran.status, 0, ran.stderr + ran.stdout);
   } finally {
     rmSync(project, { recursive: true, force: true });
+    rmSync(danglingGitProj, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
   }
 });

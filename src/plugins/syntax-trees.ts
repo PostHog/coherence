@@ -215,7 +215,13 @@ export function treeReaderOf(plugin: LoadedPlugin, root?: string): TreeReader | 
   const key = `${plugin.dir}\u0000${root ?? ""}`;
   let reader = readers.get(key);
   if (reader === undefined) {
-    if (!ready) throw new Error(`plugin ${plugin.name} reads its language through a parser, and the parser runtime is not started: await startParsers() (src/plugins/syntax-trees.ts) before a reading, as the CLI does`);
+    if (!ready) {
+      const error = new Error(`plugin ${plugin.name} reads its language through a parser, and the parser runtime is not started: await startParsers() (src/plugins/syntax-trees.ts) before a reading, as the CLI does`) as Error & { code: string };
+      error.code = "COHERENCE_PARSERS_NOT_STARTED";
+      const log = (globalThis as Record<symbol, unknown>)[Symbol.for("coherence.parser.notStarted")];
+      if (Array.isArray(log)) log.push({ plugin: plugin.name, message: error.message });
+      throw error;
+    }
     let parser = compiled.get(plugin.dir);
     if (parser === undefined) {
       parser = compile(plugin, plugin.manifest.treeSitter);

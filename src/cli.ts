@@ -61,11 +61,28 @@ import { keepAttributes, keepIgnore, STATE_DIR } from "./lifecycle/state-files.t
 import { registryOf } from "./adapters/project-config.ts";
 import { reachNote, refreshLatest, startUpdateCheck, versionText } from "./lifecycle/version.ts";
 
+/** Journal verbs audited to never invoke loadSpecModel/tree-sitter; every other journal verb (including any new one) defaults to starting parsers. */
+const PARSE_FREE_JOURNAL_VERBS: ReadonlySet<string> = new Set([
+  "journal",
+  "work",
+  "retract",
+  "conjecture",
+  "classify",
+  "dismiss",
+  "experiment",
+  "unable",
+  "escalate",
+  "acknowledge",
+]);
+
 /** Start the tree-sitter parser runtime lazily, only for commands that parse source trees. */
 async function ensureParsers(): Promise<void> {
   const { startParsers } = await import("./plugins/syntax-trees.ts");
   await startParsers();
 }
+
+/** Symbol set once a hook command has loaded hook modules and is entering runHook, so self-hook never re-runs side effects. */
+const SELF_HOOK_ENTERED = Symbol.for("coherence.self-hook.entered");
 
 // Each verb loads its own modules when it runs: a hook pays for the hook alone, never for every command the binary knows.
 async function usage(): Promise<string> {
@@ -293,6 +310,7 @@ async function hookCommand(call: CommandCall, args: string[], root: string): Pro
   const event = args[0];
   if (event === undefined || !isHookEvent(event)) failWithUsage(`hook: expected one of ${HOOK_EVENTS.join(", ")}`);
   const input = await readStdinJson(call.stdin);
+  (globalThis as Record<symbol, unknown>)[SELF_HOOK_ENTERED] = true;
   return deliverHook(call, event, await runHook(event, input, root, { ...(await hookStarts()), startedAt: call.startedAt }));
 }
 
@@ -301,6 +319,7 @@ async function antigravityHookCommand(call: CommandCall, args: string[], root: s
   const event = args[0];
   if (event === undefined || !isAntigravityEvent(event)) failWithUsage(`hook-antigravity: expected one of ${ANTIGRAVITY_EVENTS.join(", ")}`);
   const payload = await readStdinJson(call.stdin);
+  (globalThis as Record<symbol, unknown>)[SELF_HOOK_ENTERED] = true;
   return deliverHook(call, event, await runAntigravityHook(event, payload, root, { ...(await hookStarts()), startedAt: call.startedAt }));
 }
 
@@ -637,25 +656,51 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
     err: (line) => call.stderr.write(`${line}\n`),
   };
   switch (verb) {
-    case "spec":
-      await ensureParsers();
-      return (await import("./spec/cli.ts")).specCommand(rest, io);
-    case "scaffold":
-      await ensureParsers();
-      return (await import("./scaffold/cli.ts")).scaffoldCommand(rest, io);
+    // Parse-free verbs (and per-event hooks whose parser startup is lazy inside hook.ts): zero web-tree-sitter loaded.
+    case "version":
+    case "--version":
+    case "-v":
+      return versionCommand(call, rest, root);
+    case "help":
+    case "--help":
+    case "-h":
+      call.stdout.write(await usage());
+      return 0;
     case "lexicon":
       return lexiconCommand(call, rest, root);
-    case "run":
-      await ensureParsers();
-      return (await import("./enforcement/cli.ts")).runCommand(rest, io);
-    case "refute":
-      await ensureParsers();
-      return (await import("./enforcement/cli.ts")).refuteCommand(rest, io);
+    case "hook":
+      return hookCommand(call, rest, root);
+    case "hook-antigravity":
+      return antigravityHookCommand(call, rest, root);
+    case "hooks":
+      return hooksCommand(call, rest, root);
+    case "plugin":
+      return pluginCommand(call, rest, root);
+    case "telemetry": {
+      const [{ telemetryCommand }] = await Promise.all([import("./lifecycle/telemetry-cli.ts"), ...(rest[0] === "flush" ? [ensureParsers()] : [])]);
+      return telemetryCommand(rest, io);
+    }
+    // Every other built-in verb starts parsers concurrently with loading its module; unknown verbs still exit 64 before loading parsers.
+    case "spec": {
+      const [{ specCommand }] = await Promise.all([import("./spec/cli.ts"), ensureParsers()]);
+      return specCommand(rest, io);
+    }
+    case "scaffold": {
+      const [{ scaffoldCommand }] = await Promise.all([import("./scaffold/cli.ts"), ensureParsers()]);
+      return scaffoldCommand(rest, io);
+    }
+    case "run": {
+      const [{ runCommand }] = await Promise.all([import("./enforcement/cli.ts"), ensureParsers()]);
+      return runCommand(rest, io);
+    }
+    case "refute": {
+      const [{ refuteCommand }] = await Promise.all([import("./enforcement/cli.ts"), ensureParsers()]);
+      return refuteCommand(rest, io);
+    }
     case "warm": {
       // Internal: the hook starts this detached so the instrument is loaded before the stop that needs it,
       // and so every file the project reads through a parser is parsed once and kept before a whole-project reading asks.
-      await ensureParsers();
-      const [{ warmInstrument }, { warmProjectParses }] = await Promise.all([import("./enforcement/run.ts"), import("./economy/warm-parses.ts")]);
+      const [{ warmInstrument }, { warmProjectParses }] = await Promise.all([import("./enforcement/run.ts"), import("./economy/warm-parses.ts"), ensureParsers()]);
       const languageAt = rest.indexOf("--language");
       const instrument = warmInstrument(root, languageAt === -1 ? undefined : rest[languageAt + 1]);
       try {
@@ -666,62 +711,52 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
       await instrument;
       return 0;
     }
-    case "serve":
+    case "serve": {
       // The warm server answers the live Scope reading over HTTP besides the instrument over its socket.
-      await ensureParsers();
-      return (await import("./enforcement/cli.ts")).serveCommand(rest, io, { http: (await import("./readings/scope/live.ts")).scopeApp() });
-    case "scope":
-      await ensureParsers();
-      return (await import("./readings/scope/cli.ts")).scopeCommand(rest, io);
-    case "economy":
-      await ensureParsers();
-      return (await import("./economy/cli.ts")).economyCommand(rest, io);
-    case "calibrate":
-      await ensureParsers();
-      return (await import("./economy/cli.ts")).calibrateCommand(rest, io);
+      const [{ serveCommand }, { scopeApp }] = await Promise.all([import("./enforcement/cli.ts"), import("./readings/scope/live.ts"), ensureParsers()]);
+      return serveCommand(rest, io, { http: scopeApp() });
+    }
+    case "scope": {
+      const [{ scopeCommand }] = await Promise.all([import("./readings/scope/cli.ts"), ensureParsers()]);
+      return scopeCommand(rest, io);
+    }
+    case "economy": {
+      const [{ economyCommand }] = await Promise.all([import("./economy/cli.ts"), ensureParsers()]);
+      return economyCommand(rest, io);
+    }
+    case "calibrate": {
+      const [{ calibrateCommand }] = await Promise.all([import("./economy/cli.ts"), ensureParsers()]);
+      return calibrateCommand(rest, io);
+    }
     case "adopt":
       await ensureParsers();
       return adoptCommand(call, rest);
-    case "plugin":
-      return pluginCommand(call, rest, root);
-    case "mass":
-      await ensureParsers();
-      return (await import("./economy/cli.ts")).massCommand(rest, io);
-    case "boundaries":
-      await ensureParsers();
-      return (await import("./economy/boundaries.ts")).boundariesCommand(rest, io);
-    case "query":
-      await ensureParsers();
-      return (await import("./readings/query/cli.ts")).queryCommand(rest, io);
-    case "hook":
-      return hookCommand(call, rest, root);
-    case "hook-antigravity":
-      return antigravityHookCommand(call, rest, root);
+    case "mass": {
+      const [{ massCommand }] = await Promise.all([import("./economy/cli.ts"), ensureParsers()]);
+      return massCommand(rest, io);
+    }
+    case "boundaries": {
+      const [{ boundariesCommand }] = await Promise.all([import("./economy/boundaries.ts"), ensureParsers()]);
+      return boundariesCommand(rest, io);
+    }
+    case "query": {
+      const [{ queryCommand }] = await Promise.all([import("./readings/query/cli.ts"), ensureParsers()]);
+      return queryCommand(rest, io);
+    }
     case "hook-serve":
+      // Warm parsers once at hook-serve boot so tool events never pay WASM init inside their latency budget.
+      await ensureParsers();
       return hookServeCommand(rest, root);
-    case "hooks":
-      return hooksCommand(call, rest, root);
-    case "telemetry":
-      return (await import("./lifecycle/telemetry-cli.ts")).telemetryCommand(rest, io);
     case "ci":
       if (rest[0] === "install") {
-        await ensureParsers();
-        return (await import("./lifecycle/ci.ts")).ciInstallCommand(rest.slice(1), io);
+        const [{ ciInstallCommand }] = await Promise.all([import("./lifecycle/ci.ts"), ensureParsers()]);
+        return ciInstallCommand(rest.slice(1), io);
       }
       if (rest[0] === "report") {
-        await ensureParsers();
-        return (await import("./lifecycle/ci-report.ts")).ciReportCommand(rest.slice(1), io);
+        const [{ ciReportCommand }] = await Promise.all([import("./lifecycle/ci-report.ts"), ensureParsers()]);
+        return ciReportCommand(rest.slice(1), io);
       }
       fail(`ci: install or report\n${(await import("./lifecycle/ci.ts")).CI_USAGE}`);
-    case "version":
-    case "--version":
-    case "-v":
-      return versionCommand(call, rest, root);
-    case "help":
-    case "--help":
-    case "-h":
-      call.stdout.write(await usage());
-      return 0;
     default:
       return journalCommand(verb, rest, io, root);
   }
@@ -732,11 +767,10 @@ async function journalCommand(verb: string | undefined, rest: string[], io: Io, 
   const { journalVerbs } = await import("./journal/cli.ts");
   const command = journalVerbs[verb];
   if (command === undefined) failWithUsage(`unknown verb "${verb}"`);
-  // `decide` reads the spec model to infer --about, `enact` reads project practices, and `resolved --guard` validates the guard against specs.
-  if (verb === "decide" || verb === "enact" || (verb === "resolved" && rest.some((arg) => arg === "--guard" || arg.startsWith("--guard=")))) {
-    await ensureParsers();
-  }
-  return command(rest, { ...io, vet: await journalVet(root) });
+  // Inverted default: only audited parse-free journal verbs skip parser startup; decide, enact, defect, resolved --guard, and any future journal verb start parsers.
+  const parseFree = PARSE_FREE_JOURNAL_VERBS.has(verb) || (verb === "resolved" && !rest.some((arg) => arg === "--guard" || arg.startsWith("--guard=")));
+  const [vet] = await Promise.all([journalVet(root), ...(parseFree ? [] : [ensureParsers()])]);
+  return command(rest, { ...io, vet });
 }
 
 /**

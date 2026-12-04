@@ -93,7 +93,7 @@ import { readPlugins } from "../plugins/registry.ts";
 import { changesSince, PLUGIN_API } from "../plugins/plugin.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readConfigFile } from "../adapters/project-config.ts";
-import { keepProjectFiles, repositoryTop } from "../adapters/project-files.ts";
+import { keepProjectFiles } from "../adapters/project-files.ts";
 import { returnFeed, leaveReturn, markChildStart, openFeed, peerFeed } from "../journal/feed.ts";
 import { namedLine, openEscalations } from "../journal/read.ts";
 import { deadEndBlock, readDeadEnds } from "../journal/dead-ends.ts";
@@ -619,7 +619,8 @@ async function boundaryBeforeWrite(root: string, input: HookInput, host: string)
     await startParsers();
     const findings = checkBoundaryWrites(root, writes, cache);
     return formatWriteBoundaryFindings(findings);
-  } catch {
+  } catch (error) {
+    if (isParsersNotStarted(error)) throw error;
     return "";
   }
 }
@@ -635,10 +636,13 @@ async function boundaryAfterWrite(root: string, written: readonly string[]): Pro
     }
     const cache = loadBoundaryCache(root);
     if (cache === undefined || cache.components.length < 2) return "";
+    // Filter to recognized code files before running git show HEAD:<file> or starting parsers.
+    const codeWritten = written.filter((file) => languageOfFile(file, cache.languages) !== undefined);
+    if (codeWritten.length === 0) return "";
     const skipHead = cache.baseline.length === 0;
     const writes = (
       await Promise.all(
-        written.map(async (file) => {
+        codeWritten.map(async (file) => {
           let text: string;
           try {
             text = readFileSync(resolve(root, file), "utf8");
@@ -657,10 +661,11 @@ async function boundaryAfterWrite(root: string, written: readonly string[]): Pro
         }),
       )
     ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
-    if (writes.length === 0 || !writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined)) return "";
+    if (writes.length === 0) return "";
     await startParsers();
     return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
-  } catch {
+  } catch (error) {
+    if (isParsersNotStarted(error)) throw error;
     return "";
   }
 }
@@ -726,6 +731,7 @@ async function boundaryStopText(root: string, changed: readonly string[], walls:
     }
     return { text: lines.join("\n"), owed };
   } catch (error) {
+    if (isParsersNotStarted(error)) throw error;
     const detail = error instanceof Error ? error.message : String(error);
     return { text: `  [error] ${detail}`, owed: 1 };
   }
@@ -1670,13 +1676,19 @@ function eventProject(event: HookEvent, input: HookInput, base: string, cwd: str
   return hookProject(base, subjects, cwd);
 }
 
-/** Run the edit-time mirror alarm, starting tree-sitter lazily only when the mirror index must be rebuilt from specs. */
-async function mirrorAlarmAtEdit(root: string, written: readonly string[], session: string | undefined): Promise<{ text: string; commit: () => void }> {
-  const { mirrorAlarm, readMirrorIndex } = await import("./mirrors.ts");
-  if (readMirrorIndex(root) === undefined || written.some((file) => file.endsWith(".spec.md"))) {
+function isParsersNotStarted(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED";
+}
+
+/** Run a synchronous callee that only needs parsers on fallback paths, starting parsers lazily on demand without restating the callee's condition. */
+async function withLazyParsers<T>(fn: () => T): Promise<T> {
+  try {
+    return fn();
+  } catch (error) {
+    if (!isParsersNotStarted(error)) throw error;
     await startParsers();
+    return fn();
   }
-  return mirrorAlarm(root, written, session);
 }
 
 /**
@@ -1874,12 +1886,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const session = sessionOf(input);
         const writes = writtenFiles(root, input, host);
         const cli = await cliName(root);
-        const toolUse = toolUseOf(input, writes);
-        // Outside a git repository, deliveryPractices falls back to loadSpecModel, which needs tree-sitter parsers.
-        if ((toolUse.command !== undefined || toolUse.writes.length > 0) && repositoryTop(root) === undefined) {
-          await startParsers();
-        }
-        const practice = practiceContext(root, session, toolUse, cli, agentOf(input), undefined, given);
+        const practice = await withLazyParsers(() => practiceContext(root, session, toolUseOf(input, writes), cli, agentOf(input), undefined, given));
         // Before an edit lands in a part, what other sessions decided about that part, once a session (carry-over.ts): read
         // from what this session's start kept, never the journal, so an edit pays nothing for the project's history.
         const near = decisionsNear(root, session, writes, cli);
@@ -1905,7 +1912,13 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         }
         const edit = event === "PostToolUse" ? await editContext(root, input, { ...options, host, startedAt: began }) : "";
         // A hand list declared as a mirror, read again only when this edit wrote a file it watches: one lookup otherwise.
-        const mirror = event === "PostToolUse" && written.length > 0 ? await mirrorAlarmAtEdit(root, written, session) : { text: "", commit: () => {} };
+        const mirror =
+          event === "PostToolUse" && written.length > 0
+            ? await (async () => {
+                const { mirrorAlarm } = await import("./mirrors.ts");
+                return withLazyParsers(() => mirrorAlarm(root, written, session));
+              })()
+            : { text: "", commit: () => {} };
         // A spec or practice file this edit wrote is parsed again, alone, and its problems said now: never the whole model at an edit.
         const specAtEdit = event === "PostToolUse" && written.length > 0 ? (await import("./spec-at-edit.ts")).specAlarm(root, written, session, await cliName(root)) : { text: "", commit: () => {} };
         // Full-file boundary check after a write lands (catches multi-line edits and shell writes, and refreshes cache on spec edits).
@@ -1990,11 +2003,16 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       }
       case "Stop":
       case "SubagentStop": {
-        await startParsers();
+        // Overlap tree-sitter WASM initialization with git diff + lexicon checks before spec/boundary readings run.
+        const parsers = startParsers();
         // The tree this session leaves is the one the next starts on: read it now, in the background, never waited on (df-84db9e4f).
-        if (event === "Stop") await refreshAtStop(root, options);
+        if (event === "Stop") {
+          await parsers;
+          await refreshAtStop(root, options);
+        }
         const changed = await changedFiles(root);
         const report = await checkChanged(root, changed.files);
+        await parsers;
         const session=sessionOf(input);
         const patch = session ? sessionPatch(root, session) : [];
         const fingerprint = session ? patchFingerprint(root, patch, filesRead(root, session).length) : undefined;
