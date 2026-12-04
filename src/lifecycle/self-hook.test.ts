@@ -4,7 +4,10 @@
  */
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -334,7 +337,7 @@ function runWithLoadTrace(args: string[], options: { cwd?: string; stdin?: strin
   }
 }
 
-test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-sitter modules, while parser-using verbs and fallback hook paths start parsers lazily with zero not-started misses", () => {
+test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-sitter modules, while parser-using verbs and fallback hook paths start parsers lazily with zero not-started misses", async () => {
   // 1. Real CLI binary: `version` loads 0 web-tree-sitter modules.
   const ver = runWithLoadTrace(["version"]);
   assert.equal(ver.status, 0, ver.stderr);
@@ -520,19 +523,19 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
       },
       {
         label: "decide --about",
-        args: ["decide", "use core", "--over", "none", "--because", "fixture", "--about", "src/core", "--session", "s-lazy", "--agent", "main"],
+        args: ["decide", "use core", "--over", "none", "--because", "fixture", "--about", "src/core", "--session", "s-lazy-dec", "--agent", "main"],
         cwd: project,
         expectStatus: 0,
       },
       {
         label: "defect --component",
-        args: ["defect", "broken parse", "--evidence", "fixture", "--component", "src/core", "--session", "s-lazy", "--agent", "main"],
+        args: ["defect", "broken parse", "--evidence", "fixture", "--component", "src/core", "--session", "s-lazy-def", "--agent", "main"],
         cwd: project,
         expectStatus: 0,
       },
       {
         label: "enact",
-        args: ["enact", "src/core/check-core", "--step", "1=done", "--session", "s-lazy", "--agent", "main"],
+        args: ["enact", "src/core/check-core", "--step", "1=done", "--session", "s-lazy-en", "--agent", "main"],
         cwd: project,
         expectStatus: 0,
       },
@@ -543,21 +546,34 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
         expectStatus: 0,
       },
     ];
-    for (const coldCase of coldCases) {
-      const sub = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", coldRunner], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          COHERENCE_NO_WARM_UP: "1",
-          COHERENCE_TELEMETRY: "0",
-          COHERENCE_NO_UPDATE_CHECK: "1",
-          COHERENCE_COLD_CASE: JSON.stringify(coldCase),
-        },
-        timeout: 30_000,
-      });
-      assert.equal(sub.status, 0, `${coldCase.label} failed:\n${sub.stderr}${sub.stdout}`);
-    }
+    const runCold = async (coldCase: (typeof coldCases)[number]): Promise<void> => {
+      try {
+        await execFileAsync(process.execPath, ["--disable-warning=ExperimentalWarning", coldRunner], {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            COHERENCE_NO_WARM_UP: "1",
+            COHERENCE_TELEMETRY: "0",
+            COHERENCE_NO_UPDATE_CHECK: "1",
+            COHERENCE_COLD_CASE: JSON.stringify(coldCase),
+          },
+          timeout: 30_000,
+        });
+      } catch (error) {
+        const e = error as { stdout?: string; stderr?: string; message?: string };
+        assert.fail(`${coldCase.label} failed:\n${e.stderr ?? ""}${e.stdout ?? ""}${e.message ?? ""}`);
+      }
+    };
+    // Seed boundary cache first with a cold `boundaries --check`, then run the read/write cases in parallel,
+    // and run `PostToolUse spec edit` (which invalidates the boundary cache) last so cases never race on the cache file.
+    const seedCase = coldCases.find((c) => c.label === "boundaries --check")!;
+    const specPostCase = coldCases.find((c) => c.label === "PostToolUse spec edit")!;
+    const parallelCases = coldCases.filter((c) => c !== seedCase && c !== specPostCase);
+    await runCold(seedCase);
+    const settled = await Promise.allSettled(parallelCases.map(runCold));
+    for (const r of settled) if (r.status === "rejected") throw r.reason;
+    await runCold(specPostCase);
   } finally {
     rmSync(project, { recursive: true, force: true });
     rmSync(danglingGitProj, { recursive: true, force: true });
