@@ -15,13 +15,12 @@
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { countWork, readProjectText, spawnSync } from "../lifecycle/work-meter.ts";
+import { CONFIG_FILE, countWork, readProjectText, spawnSync } from "../core/index.ts";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { isModuleHandler, parseSpec, type Entrance, type FoldedFolder, type Invariant, type Mirror, type Problem, type TrustLevel } from "./grammar.ts";
+import { isModuleHandler, parseSpec, type Entrance, type FoldedFolder, type Invariant, type LayerDeclaration, type Mirror, type Problem, type TrustLevel } from "./grammar.ts";
 import { applicableShapes, loadSeed, type Seed } from "./seed.ts";
 import { creditedByCrossingAlone, crossingChecksTrust, resolveCovered } from "./covers.ts";
-import { entryKey, latestByEnforcement, latestFor, loadRuns, parseLine as parseRunLine, pendingDeferredChecks, witnessedRefutations, type Latest, type LoadedRuns, type PendingDeferredCheck, type RunRecord } from "../enforcement/record.ts";
-import { latestSeeing } from "../enforcement/run-index.ts";
+import { entryKey, latestByEnforcement, latestFor, latestSeeing, loadRuns, parseLine as parseRunLine, pendingDeferredChecks, witnessedRefutations, type Latest, type LoadedRuns, type PendingDeferredCheck, type RunRecord } from "../records/index.ts";
 import { deriveState, type Lack, type State } from "./state.ts";
 import { exclusionOf, projectFilesEnding, walkBounds, walkedProjectFiles, type Walked } from "../adapters/project-files.ts";
 import { configuredName, effectiveConfig, lexiconFileOf, readConfigFile } from "../adapters/project-config.ts";
@@ -29,20 +28,18 @@ import { coreLanguageOfExtension, LANGUAGES, languageOfFile } from "../adapters/
 import { parsedOf } from "../plugins/languages.ts";
 import type { LoadedPlugin } from "../plugins/plugin.ts";
 import { readPlugins } from "../plugins/registry.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { viaFormProblem } from "../plugins/verify.ts";
-import { clashText, composeStack, pluginLayers } from "../plugins/lexicon.ts";
-import { parseLexicon } from "../lifecycle/lexicon.ts";
-import { COHERENCE_LEXICON } from "../lifecycle/project.ts";
+import { clashText, COHERENCE_LEXICON, composeStack, parseLexicon, pluginLayers } from "../plugins/lexicon.ts";
 import { PRACTICE_SUFFIX, parsePractices } from "./practice.ts";
 import { readLexiconSources } from "../adapters/lexicon-sources.ts";
 import { invariantFloorGaps, invariantFloorProblems, rawFloorGaps } from "./floor.ts";
-import { declaredClasses, declaredFamilies, defectFloor, defectStates, type DefectFloor, type GuardStanding } from "../journal/defects.ts";
+import { declaredClasses, declaredFamilies, defectFloor, defectStates, type DefectFloor, type GuardStanding } from "../records/index.ts";
 import { kernelPractices, enactmentsIn, isCoherenceTree, journalRecords, modelPractice, practiceProblems, stemOf, type ModelPractice } from "./practices.ts";
 import { NAMED_SYMBOL } from "./named.ts";
 
 export const SPEC_SUFFIX = ".spec.md";
-export const CONFIG_FILE = "coherence.config.json";
+export { CONFIG_FILE };
 
 /**
  * The project files the spec model finds by their names, each kind by the
@@ -89,7 +86,13 @@ export interface Component {
   intent: string;
   /** Who owns it, as the spec's owners: line declares; absent when it declares none. Declared, never routed on. */
   owners?: string[];
+  /** The layer this component declares in its header; absent when it declares none. */
+  layer?: string;
+  /** The component-relative files this component exposes to outside components; absent when it declares none. */
+  exposes?: string[];
   trustLevels: TrustLevel[] | undefined;
+  /** Declared layers (entry spec only); absent when none. */
+  layers?: LayerDeclaration[];
   /** Where work enters through this component, as its spec declares; each handler was found declared in the code. */
   entrances: ModelEntrance[];
   /** The hand lists this component declares as mirrors, each with the files it was found in. */
@@ -139,6 +142,8 @@ export interface SpecModel {
   /** The entry component's folder, when a spec is there. */
   entry: string | undefined;
   trustLevels: TrustLevel[];
+  /** Declared architectural layers from the entry spec's ## layers section; absent when none. */
+  layers?: LayerDeclaration[];
   components: Component[];
   problems: Problem[];
   counts: Counts;
@@ -504,6 +509,9 @@ export function loadSpecModel(rootGiven: string, options: LoadOptions = {}): Spe
   const entry = byFolder.get(entryFolder);
   const trustLevels = entry?.parsed.trustLevels ?? [];
   const levelNames = new Set(trustLevels.map((level) => level.name));
+  const layers = entry?.parsed.layers ?? [];
+  const layerNames = new Set(layers.map((layer) => layer.name));
+  if (entry !== undefined && layers.length > 0) problems.push(...layerOrderProblems(entry.specPath, layers));
 
   // Every invariant name in the model, for declared-as lines to resolve against.
   const allNames = new Set<string>();
@@ -518,6 +526,22 @@ export function loadSpecModel(rootGiven: string, options: LoadOptions = {}): Spe
         message: `trust levels are declared in the entry spec only (${entry?.specPath ?? `the spec at ${entryFolder}`})`,
       });
     }
+    if (parsed.layers !== undefined && folder !== entryFolder) {
+      problems.push({
+        file: specPath,
+        line: parsed.layersLine ?? 1,
+        message: `layers are declared in the entry spec only (${entry?.specPath ?? `the spec at ${entryFolder}`})`,
+      });
+    }
+    if (parsed.layer !== undefined && !layerNames.has(parsed.layer)) {
+      const declared = layers.length === 0 ? "no entry spec declares ## layers" : `declared: ${[...layerNames].join(", ")}`;
+      problems.push({
+        file: specPath,
+        line: parsed.layerLine ?? 1,
+        message: `layer: names "${parsed.layer}"; ${declared}`,
+      });
+    }
+    const exposes = parsed.exposes === undefined ? undefined : exposedFiles(root, folder, specPath, parsed.exposes, parsed.exposesLine ?? 1, problems);
     const seen = new Set<string>();
     const invariants: ModelInvariant[] = [];
     for (const invariant of parsed.invariants) {
@@ -578,7 +602,10 @@ export function loadSpecModel(rootGiven: string, options: LoadOptions = {}): Spe
       specPath,
       intent: parsed.intent ?? "",
       ...(parsed.owners === undefined ? {} : { owners: parsed.owners }),
+      ...(parsed.layer === undefined ? {} : { layer: parsed.layer }),
+      ...(exposes === undefined ? {} : { exposes }),
       trustLevels: parsed.trustLevels,
+      ...(parsed.layers === undefined ? {} : { layers: parsed.layers }),
       entrances,
       mirrors,
       folded,
@@ -619,7 +646,64 @@ export function loadSpecModel(rootGiven: string, options: LoadOptions = {}): Spe
   const crossingAlone = crossingAloneCredits(components, trustLevels);
   const declaredBullets = new Set(components.flatMap((c) => c.invariants.map((i) => `${c.folder}\0${i.name}`)));
   const deferredChecks = pendingDeferredChecks(loadedRuns.records).filter((d) => declaredBullets.has(`${d.component}\0${d.name}`));
-  return { root, entry: entry === undefined ? undefined : entryFolder, trustLevels, components, problems, counts, runs, defects, ...(crossingAlone.length === 0 ? {} : { crossingAlone }), ...(storedName === undefined ? {} : { storedName }), ...(deferredChecks.length === 0 ? {} : { deferredChecks }) };
+  return { root, entry: entry === undefined ? undefined : entryFolder, trustLevels, ...(layers.length === 0 ? {} : { layers }), components, problems, counts, runs, defects, ...(crossingAlone.length === 0 ? {} : { crossingAlone }), ...(storedName === undefined ? {} : { storedName }), ...(deferredChecks.length === 0 ? {} : { deferredChecks }) };
+}
+
+/** Validate the entry spec's ## layers declarations: every target must exist and the layer order itself must be acyclic. */
+function layerOrderProblems(specPath: string, layers: readonly LayerDeclaration[]): Problem[] {
+  const problems: Problem[] = [];
+  const byName = new Map(layers.map((layer) => [layer.name, layer]));
+  for (const layer of layers) {
+    for (const target of layer.allows) {
+      if (!byName.has(target)) {
+        problems.push({ file: specPath, line: layer.line, message: `layer ${layer.name} allows "${target}", which is not declared in ## layers (declared: ${[...byName.keys()].join(", ")})` });
+      }
+    }
+  }
+  const state = new Map<string, "visiting" | "done">();
+  const reported = new Set<string>();
+  const visit = (name: string, stack: string[]): void => {
+    state.set(name, "visiting");
+    const layer = byName.get(name);
+    if (layer !== undefined) {
+      for (const next of layer.allows) {
+        if (!byName.has(next)) continue;
+        if (state.get(next) === "visiting") {
+          const cycle = [...stack.slice(stack.indexOf(next)), next];
+          const key = [...new Set(cycle)].sort().join(",");
+          if (!reported.has(key)) {
+            reported.add(key);
+            problems.push({ file: specPath, line: layer.line, message: `## layers contains a cycle (${cycle.join(" -> ")}); layers must form a strict downward order` });
+          }
+        } else if (state.get(next) === undefined) {
+          visit(next, [...stack, next]);
+        }
+      }
+    }
+    state.set(name, "done");
+  };
+  for (const layer of layers) if (state.get(layer.name) === undefined) visit(layer.name, [layer.name]);
+  return problems;
+}
+
+/** Validate a component's exposes: header paths: each stays inside the component and exists as a file on disk. */
+function exposedFiles(root: string, folder: string, specPath: string, list: readonly string[], line: number, problems: Problem[]): string[] {
+  const valid: string[] = [];
+  for (const raw of list) {
+    const clean = raw.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (clean === "" || clean.startsWith("/") || clean.split("/").some((segment) => segment === ".." || segment === ".")) {
+      problems.push({ file: specPath, line, message: `exposes: "${raw}" must be a file path inside this component` });
+      continue;
+    }
+    const at = folder === "." ? clean : `${folder}/${clean}`;
+    const full = resolve(root, at);
+    if (!existsSync(full) || !statSync(full).isFile()) {
+      problems.push({ file: specPath, line, message: `exposes: "${raw}" names no file at ${at}` });
+      continue;
+    }
+    if (!valid.includes(clean)) valid.push(clean);
+  }
+  return valid;
 }
 
 /** How a defect's guard stands in this model: the invariant <folder>/<name> is declared and its refutation witnessed, declared only, or missing. */

@@ -3,11 +3,11 @@
 A component is any folder with a spec file, `<Name>.spec.md`. Folders without
 one are transparent; a super folder becomes a component when a relationship
 invariant about its children needs a home. The spec holds a title, a one-line
-intent, `## trust levels` in the entry spec only, `## entrances`, `## mirrors`,
+intent, `## trust levels` and `## layers` in the entry spec only, `## entrances`, `## mirrors`,
 `## folded`, and `## invariants`. No other section: the parser refuses the reference's sections
 by name and says what replaced each.
 
-The header may also declare who owns the component, on one line beside the
+The header may also declare who owns the component, its architectural layer, and its exposed files, on lines beside the
 intent:
 
 ```markdown
@@ -15,11 +15,23 @@ intent:
 
 The notebooks product: documents that mix queries and prose.
 owners: team-notebooks, @ana
+layer: engines
+exposes: api.ts, types.ts
 ```
 
 The owners are comma separated and declared, never routed on. The spec
 reading (`spec --check`), Scope's component card and `query component` show
 them. An empty `owners:` line or a second one is a problem.
+
+`layer:` assigns the component to a layer declared under `## layers` in the
+entry spec (e.g. `- core: shared utilities` and `- engines -> core: domain engines`).
+Layer declarations must form an acyclic downward order. `exposes:` lists
+component-relative file paths that outside components may import; importing an
+unlisted internal file from outside the component is reported by `boundaries`
+and at write time. Component-level import cycles are always checked without any
+layer declaration, and brownfield repositories can freeze pre-existing findings
+with `boundaries baseline` (a verified, shrink-only baseline in
+`.coherence/journal/boundaries-baseline.json`).
 
 ## Entrances
 
@@ -525,7 +537,10 @@ component's methods, one bullet each, in the same grammar, with no headings:
 ```
 
 `when:` names what fires the practice: a command's words, an edited path's
-glob with the text the edit adds, or `explicit`. A command's words are
+glob with the text the edit adds, a defect's class (`defect <class or family>`),
+`revise` (a `git commit` changing existing source code again with no governing
+spec staged and no matching defect, decision, resolution, or enactment recorded),
+or `explicit`. A command's words are
 adjacent whole words of one simple command, never text inside a quoted
 argument or a heredoc's body; a word with `*` or `?` is a glob over one word,
 so `command resolved df-*` fires when `resolved` is followed at once by an

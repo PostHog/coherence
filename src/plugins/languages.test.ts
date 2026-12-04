@@ -17,7 +17,7 @@ import { after, test } from "node:test";
 import ts from "typescript";
 import { isTestPath } from "../adapters/adapter.ts";
 import { instrumentFor } from "../adapters/index.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf } from "./registry.ts";
 import { moduleSpecifiers } from "./specifiers.ts";
 import { writeParserPlugin } from "./fixtures/parser-plugin.ts";
@@ -63,12 +63,12 @@ function coreSources(dir: string, into: string[] = []): string[] {
 const ALLOWED: readonly { file: string; texts: readonly string[]; why: string }[] = [
   { file: "src/adapters/declared-config.ts", texts: ['"python"'], why: "the interpreter's program name, one of the runners a declared server is started through" },
   { file: "src/build.ts", texts: ['/(from\\s+["\']\\.{1,2}\\/[^"\']+)\\.ts(["\'])/g', "/\\.(test|e2e)\\.ts$/", '".ts"', '/((?:\\bfrom|\\bimport)\\s*\\(?\\s*["\']\\.{1,2}\\/[^"\']+)\\.ts(["\'])/g', "/\\.ts$/", '".js"', '/("[A-Za-z]+":\\s*"[^"#/]+)\\.ts(["#])/g'], why: "Coherence's own build compiles its own TypeScript sources" },
-  { file: "src/plugins/eject.ts", texts: ["/\\.[cm]?[jt]sx?$/"], why: "an eject rewrites the bundled plugins' sources, Coherence's own TypeScript" },
+  { file: "src/plugins/sdk/eject.ts", texts: ["/\\.[cm]?[jt]sx?$/"], why: "an eject rewrites the bundled plugins' sources, Coherence's own TypeScript" },
   { file: "src/plugins/specifiers.ts", texts: ['"typescript"'], why: "the TypeScript compiler's package, which reads the imports of the bundled plugins' sources, Coherence's own TypeScript" },
-  { file: "src/enforcement/code-fingerprint.ts", texts: ["/\\.(ts|mts|cts|js|mjs|cjs)$/", "/\\.js$/", "/\\.ts$/"], why: "the identity of Coherence's own code, its sources or the compiled modules" },
+  { file: "src/records/code-fingerprint.ts", texts: ["/\\.(ts|mts|cts|js|mjs|cjs)$/", "/\\.js$/", "/\\.ts$/"], why: "the identity of Coherence's own code, its sources or the compiled modules" },
   { file: "src/readings/scope/build.ts", texts: ["/\\.ts$/", '".js"'], why: "the Scope page is built from Coherence's own TypeScript sources" },
   { file: "src/enforcement/check.ts", texts: ["/^(.*)\\/(?:__init__\\.py|mod\\.rs)$/", "/^((?:.*\\/)?src)\\/(?:lib|main)\\.rs$/", "/^(.*)\\.rs$/"], why: "not yet a plugin's: which files a module owns (a Python package's __init__, a Rust module's folder)" },
-  { file: "src/lifecycle/check.ts", texts: ['".ts"', '".tsx"', '".js"', '".jsx"', '".mjs"', '".cjs"', '".mts"', '".cts"', '".py"', '".pyi"', '".rs"'], why: "not yet a plugin's: the vocabulary check's list of code extensions, which names many languages besides the bundled ones" },
+  { file: "src/lexicon/check.ts", texts: ['".ts"', '".tsx"', '".js"', '".jsx"', '".mjs"', '".cjs"', '".mts"', '".cts"', '".py"', '".pyi"', '".rs"'], why: "not yet a plugin's: the vocabulary check's list of code extensions, which names many languages besides the bundled ones" },
   { file: "src/lifecycle/mirrors.ts", texts: ["/\\.[cm]?js$/", "/\\.([cm]?)js$/", "/\\.js$/", '".tsx"'], why: "not yet a plugin's: how a declared mirror's import closure resolves a TypeScript specifier" },
   { file: "src/observation/map.ts", texts: ['/^(?:\\s*File "([^"]+)", line (\\d+)|([^\\s:]+\\.py):(\\d+):)/'], why: "not yet a plugin's: the observation reads a Python traceback's frames" },
   { file: "src/adapters/entrance-candidates.ts", texts: ["/\\.(ts|tsx|mts|cts|js|mjs|cjs|py)$/"], why: "not yet a plugin's: the package-script rule's list of the files a runner it follows can run" },
@@ -306,7 +306,7 @@ test("a session start names each plugin written for an older pluginApi with what
 });
 
 test("a module written for pluginApi 1 that exports its syntax is refused by name at load, never silently ignored", async () => {
-  const { pluginAt } = await import("./check.ts");
+  const { pluginAt } = await import("./check/check.ts");
   const { moduleOf, moduleSyncOf, PluginRefused } = await import("./registry.ts");
   const root = project(swapPlugin("pyx", "python", {}));
   writeFileSync(join(root, "plugins/pyx/index.ts"), "export default { adapter: () => undefined, syntax: { source: {} } };\n");
@@ -316,7 +316,7 @@ test("a module written for pluginApi 1 that exports its syntax is refused by nam
   await assert.rejects(moduleOf(plugin), named);
 });
 
-test("the bundled plugins reach the core only through the plugin interface, src/plugins/api.ts, which @posthog/coherence/plugin is", () => {
+test("the bundled plugins reach the core only through the plugin interface, src/plugins/sdk/api.ts, which @posthog/coherence/plugin is", () => {
   const reaching: string[] = [];
   // Every specifier as the parser reads it (moduleSpecifiers): a static import, an export from, a dynamic import() and a require() alike.
   for (const name of readdirSync(PLUGINS, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)) {
@@ -324,30 +324,33 @@ test("the bundled plugins reach the core only through the plugin interface, src/
       const text = readFileSync(join(PLUGINS, name, file), "utf8");
       const from = posix.dirname(file.split(sep).join("/"));
       for (const { text: specifier } of moduleSpecifiers(file, text)) {
-        if (specifier === "../../src/plugins/api.ts" && from === ".") continue;
+        if (specifier === "../../src/plugins/sdk/api.ts" && from === ".") continue;
         if (specifier.startsWith(".") && posix.normalize(posix.join(from, specifier)).startsWith("..")) reaching.push(`plugins/${name}/${file} imports ${specifier}`);
       }
     }
   }
-  assert.deepEqual(reaching, [], "an ejected copy reaches Coherence only through the package's plugin interface; export what a plugin needs from src/plugins/api.ts");
+  assert.deepEqual(reaching, [], "an ejected copy reaches Coherence only through the package's plugin interface; export what a plugin needs from src/plugins/sdk/api.ts");
   const pkg = JSON.parse(readFileSync(join(PLUGINS, "..", "package.json"), "utf8")) as { exports: Record<string, { default: string }> };
-  assert.equal(pkg.exports["./plugin"]!.default, "./dist/plugins/api.js", "the package's plugin export is that module");
+  assert.equal(pkg.exports["./plugin"]!.default, "./dist/plugins/sdk/api.js", "the package's plugin export is that module");
 });
 
 test("a project's plugin reads the plugin interface of the Coherence that runs, never the copy beside it: by import, by require and as a syntax slot its helpers answer from this process's registry, and a file outside every plugin's folder resolves as before", async () => {
   // The project installed another copy of the package, whose registry no plugin filled: what a global install, a checkout or another workspace's copy runs beside.
   const root = project({
     "coherence.config.json": JSON.stringify({ language: ["zz"], plugins: { zz: "./plugins/zz" } }),
-    "plugins/zz/plugin.json": JSON.stringify({ name: "zz", version: "0.1.0", pluginApi: 2, provides: { language: "zz" }, module: "./index.ts", extensions: [".zz"], syntax: { notice: "notice.ts#zzNotice" } }),
+    "plugins/zz/plugin.json": JSON.stringify({ name: "zz", version: "0.1.0", pluginApi: 2, provides: { language: "zz" }, module: "./index.ts", extensions: [".zz"], syntax: { notice: "notice.ts#zzNotice", lists: "legacy.ts#zzLists" } }),
     "plugins/zz/index.ts": 'import { languageOfFile } from "@posthog/coherence/plugin";\nexport default { adapter: () => { throw new Error("not asked"); }, languageOf: (file) => languageOfFile(file) };\n',
-    "plugins/zz/notice.ts": 'import { languageOfFile } from "@posthog/coherence/dist/plugins/api.js";\nexport const zzNotice = () => (languageOfFile("app/accounts.zz") === "zz" ? "zz is read" : "");\n',
-    "node_modules/@posthog/coherence/package.json": JSON.stringify({ name: "@posthog/coherence", version: "0.0.1", type: "module", exports: { "./plugin": "./dist/plugins/api.js", "./dist/*": "./dist/*" } }),
+    "plugins/zz/notice.ts": 'import { languageOfFile } from "@posthog/coherence/dist/plugins/sdk/api.js";\nexport const zzNotice = () => (languageOfFile("app/accounts.zz") === "zz" ? "zz is read" : "");\n',
+    "plugins/zz/legacy.ts": 'import { languageOfFile } from "@posthog/coherence/dist/plugins/api.js";\nexport const zzLists = () => (languageOfFile("app/accounts.zz") === "zz" ? { line: 1, kind: "array", members: ["ok"], unread: [] } : undefined);\n',
+    "node_modules/@posthog/coherence/package.json": JSON.stringify({ name: "@posthog/coherence", version: "0.0.1", type: "module", exports: { "./plugin": "./dist/plugins/sdk/api.js", "./dist/*": "./dist/*" } }),
+    "node_modules/@posthog/coherence/dist/plugins/sdk/api.js": 'export const languageOfFile = () => undefined;\nexport const copy = "the project\'s";\n',
     "node_modules/@posthog/coherence/dist/plugins/api.js": 'export const languageOfFile = () => undefined;\nexport const copy = "the project\'s";\n',
     "tools/copy.ts": 'export { copy } from "@posthog/coherence/plugin";\n',
   });
   const config = readEnforcementConfig(root);
   const plugin = config.plugins.find((p) => p.name === "zz")!;
   assert.equal(syntaxOf("zz", "notice")?.(root), "zz is read", "a syntax slot, loaded by require, reads the registry that holds zz");
+  assert.deepEqual(syntaxOf("zz", "lists")?.("", "X"), { line: 1, kind: "array", members: ["ok"], unread: [] }, "the legacy dist/plugins/api.js specifier also redirects to the running Coherence");
   type Probe = { languageOf: (file: string) => string | undefined };
   assert.equal((moduleSyncOf(plugin) as unknown as Probe).languageOf("app/accounts.zz"), "zz", "the module loaded by require reads it");
   assert.equal(((await moduleOf(plugin)) as unknown as Probe).languageOf("app/accounts.zz"), "zz", "the module loaded by import reads it");

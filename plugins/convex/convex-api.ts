@@ -18,7 +18,7 @@
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import type * as TS from "typescript";
-import { escape, serverExtensions, typescriptCompiler } from "../../src/plugins/api.ts";
+import { escape, serverExtensions, typescriptCompiler } from "../../src/plugins/sdk/api.ts";
 
 /** The extensions a module of the language this plugin extends is written under, as TypeScript's manifest names them. */
 export function moduleExtensions(): readonly string[] {

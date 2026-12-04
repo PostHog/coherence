@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { editContext } from "../lifecycle/hook.ts";
 import { isSourceFile } from "../economy/source.ts";
-import { DEFAULT_TEST_FOLDERS, languageOfFile, readEnforcementConfig, setupClaims } from "./config.ts";
+import { DEFAULT_TEST_FOLDERS, languageOfFile, readEnforcementConfig, setupClaims } from "../records/index.ts";
 import { loadRuns } from "./record.ts";
 import { performRun } from "./run.ts";
 import { languageSlot, serve, serverPaths, type Serving } from "./server.ts";

@@ -105,7 +105,7 @@ per release, the share closed with a guard, repeats per class, dead ends,
 bullets at each day and release tag, the files most often changed, and hook
 latency p50 and p95 per event and Coherence version.
 
-`query mirrors [--all] [--rev <rev>] [--json | --proposals | --restatements | --paradigms] [--base <rev>]` is the mirror
+`query mirrors [--all] [--rev <rev>] [--json | --proposals | --restatements | --paradigms] [--base <rev>]` (also available at the top level as `mirrors [--json]`, alongside hook-fast `mirrors advice --file <path> [--text <str> | --stdin] [--json]`, `query gaps --json`, and `query undeclared --json`; see [docs/recomposition.md](recomposition.md)) is the mirror
 reading: the lists kept by hand that must mirror another list, a folder or the
 import closure of a list of files (the hand-list family), read from git
 objects at one revision, with history naming the commit that grew one side

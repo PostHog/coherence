@@ -21,20 +21,17 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statS
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "./work-meter.ts";
-import { userConfigDir } from "./user-dir.ts";
+import { CLI_BESIDE, cliArgs, fileStemOf, registerDefectObserver, spawn, userConfigDir } from "../core/index.ts";
 import { CAUGHT as JOURNAL_CAUGHT } from "../journal/record.ts";
 import { LANGUAGES } from "../adapters/index.ts";
 import { effectiveConfig, registryForLeaf } from "../adapters/project-config.ts";
 import { projectFiles } from "../adapters/project-files.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { HOOK_TIMES_DIR, parseHookTimes, type HookTime } from "./hook-latency.ts";
 import { TELEMETRY_TARGET, TELEMETRY_TIMEOUT_MS, type TelemetryTarget } from "./telemetry-config.ts";
 import { HOOK_EVENTS } from "./hook-events.ts";
 import { HOSTS as AGENT_HOSTS } from "./hosts.ts";
-import { CLI_BESIDE, cliArgs } from "./own-cli.ts";
-import { fileStemOf } from "../journal/session-token.ts";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -226,7 +223,8 @@ export function projectFacts(root: string): ProjectFacts {
   let components = 0;
   try {
     components = loadSpecModel(root).components.length;
-  } catch {
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED") throw error;
     components = 0;
   }
   let registry = false;
@@ -530,6 +528,8 @@ export function recordDefectTelemetry(root: string, record: object, env: Env = p
     // Telemetry is never part of the record's write.
   }
 }
+
+registerDefectObserver((root, record) => recordDefectTelemetry(root, record));
 
 // ---------------------------------------------------------------- flushing
 

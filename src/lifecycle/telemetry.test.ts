@@ -318,3 +318,42 @@ test("telemetry on, off, status, show and reset-id say what they did, and show p
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("recording a defect through the CLI in a fresh process queues telemetry via the inverted observer without journal importing lifecycle", () => {
+  const root = project();
+  const env = userEnv();
+  try {
+    optIn(env);
+    const cliEnv: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: env["XDG_CONFIG_HOME"]!, COHERENCE_NO_WARM_UP: "1", COHERENCE_NO_UPDATE_CHECK: "1" };
+    delete cliEnv["COHERENCE_TELEMETRY"];
+    delete cliEnv["DO_NOT_TRACK"];
+    const cliPath = join(dirname(new URL(import.meta.url).pathname), "..", "cli.ts");
+    const res = spawnSync(
+      process.execPath,
+      [
+        "--disable-warning=ExperimentalWarning",
+        cliPath,
+        "defect",
+        "parser misread export",
+        "--evidence",
+        "repro",
+        "--unplaced",
+        "test fixture",
+        "--class",
+        "parse-gap",
+        "--session",
+        "s1",
+        "--agent",
+        "main",
+      ],
+      { cwd: root, encoding: "utf8", env: cliEnv },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const queued = readQueue(env);
+    assert.equal(queued.length, 1, "fresh CLI defect invocation must preload the telemetry observer and queue one event");
+    assert.equal(queued[0]!.event, DEFECT_EVENT);
+    assert.equal(queued[0]!.properties["class"], "parse-gap");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

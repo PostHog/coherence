@@ -8,11 +8,11 @@
  */
 
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { PACKAGE_ROOT } from "../../core/index.ts";
 import type { HowItWorks } from "./model.ts";
 
-export const HOW_IT_WORKS = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "docs", "how-coherence-works.md");
+export const HOW_IT_WORKS = resolve(PACKAGE_ROOT, "docs", "how-coherence-works.md");
 
 /** Paragraphs and list items of a block of lines: a blank line ends a paragraph, "- " starts an item, other lines continue the one before. */
 function blocks(lines: readonly string[]): { kind: "p" | "li"; text: string }[] {

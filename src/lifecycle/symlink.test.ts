@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cli, type CliResult } from "./cli-fixture.ts";
+import { cli, type CliResult } from "../cli-fixture.ts";
 import { writtenFiles } from "./hook.ts";
 
 

@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 import type { ShellState } from "./model.ts";
 import { scopeCommand } from "./cli.ts";
 

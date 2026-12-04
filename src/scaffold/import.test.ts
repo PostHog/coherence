@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { scaffoldCommand } from "./cli.ts";
 

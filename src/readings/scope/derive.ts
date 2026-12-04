@@ -6,9 +6,8 @@
  * its view.
  */
 
-import { isDeferredEntry } from "../../enforcement/deferred.ts";
-import { defectStates, type DefectState } from "../../journal/defect-states.ts";
-import { pointsAt, type PointingKind } from "../../journal/kinds.ts";
+import { defectStates, entryKey, isDeferredEntry, pointsAt, type DefectState, type EnforcementVerdict, type PointingKind } from "../../records/pure.ts";
+export { entryKey };
 import type { JournalRecord as StoredRecord } from "../../journal/record.ts";
 import { slug } from "./html.ts";
 import type {
@@ -153,10 +152,6 @@ export function componentOfHash(state: ShellState, id: string): SpecComponent | 
 }
 
 /* ---------------------------------------------------------------- runs */
-
-export function entryKey(component: string, name: string, form: string): string {
-  return `${component} ${name} ${form}`;
-}
 
 /** The latest entry per enforcement across every run, oldest record first so the last write wins. */
 export function latestByEnforcement(records: readonly RunRecord[]): Map<string, LatestEntry> {
@@ -412,7 +407,7 @@ export interface StructureEdge {
   chokepoints: StructureChokepoint[];
   grade: Grade | undefined;
   enforcer: string | undefined;
-  verdict: "pass" | "fail" | "not run" | "unverified";
+  verdict: EnforcementVerdict;
   state: SpecInvariant["state"];
   bypassCount: number;
   proposed: boolean;

@@ -10,10 +10,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { undeclaredProject } from "../readings/scope/undeclared-fixture.ts";
-import { undeclaredNow } from "../readings/scope/undeclared.ts";
+import { undeclaredNow } from "../structure/index.ts";
 import { scaffoldCommand } from "./cli.ts";
 import { MEANING_PLACEHOLDER, entranceName, proposeEntrances } from "./entrances.ts";
 

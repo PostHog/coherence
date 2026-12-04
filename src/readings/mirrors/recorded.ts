@@ -15,9 +15,9 @@
  * a hook that loads this module loads neither.
  */
 
-import { spawn } from "../../lifecycle/work-meter.ts";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawn, writeAtomically } from "../../core/index.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement } from "./model.ts";
 import { alarmsOf, alarmText, parsedLanguagesText, restatementCounts, surfaced, unreadText, type RestatementCounts } from "./policy.ts";
 
@@ -54,13 +54,6 @@ export interface RecordedMirrors {
 
 function readingPath(root: string): string {
   return join(root, MIRRORS_DIR, "reading.json");
-}
-
-function writeAtomically(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, text, "utf8");
-  renameSync(temporary, path);
 }
 
 /** 2: bounded mirror reading kept for Scope beside orient's reading.json, with authoritative drifted count and deduplicated rawMotifFiles. */

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { runHook } from "./hook.ts";
-import { lastHookWork } from "./work-meter.ts";
+import { lastHookWork } from "../core/index.ts";
 import { keepMirrorIndex, literalOf, mirrorAlarm, readMirrorIndex, valueImports } from "./mirrors.ts";
 import { loadSpecModel } from "../spec/model.ts";
 

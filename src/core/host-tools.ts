@@ -1,0 +1,131 @@
+/**
+ * Pure agent-host tool metadata: for each host, the tools that write files and
+ * how each names what it writes, and the tools whose reading the read trace
+ * records. Zero `node:*` imports so Layer 0 (`core/pure.ts`), the economy read
+ * trace, install, hooks, and mods all read one declaration.
+ */
+
+import type { Host } from "./hosts.ts";
+
+/** How a tool names what it writes: an input field holding one path, a patch body, or a shell command read for its writes. */
+export type Naming = "file_path" | "notebook_path" | "path" | "patch" | "command";
+
+/**
+ * The tools that write files, per host, each with how it names them. Claude
+ * Code's are those of 2.1.296 (MultiEdit is kept for the releases that still
+ * have it); Codex's are its patch tool and its shell tools, under the names
+ * its tool calls and its hooks give them; Antigravity's are those of agy
+ * 1.5.14, whose Path and CommandLine arguments hook-antigravity renames.
+ */
+export const WRITERS: Readonly<Record<Host, Readonly<Record<string, Naming>>>> = {
+  claude: { Bash: "command", Edit: "file_path", Write: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path", PowerShell: "command", Monitor: "command" },
+  codex: { apply_patch: "patch", shell: "command", local_shell: "command", shell_command: "command", exec_command: "command", Bash: "command" },
+  antigravity: { write_file: "path", edit_file: "path", create_file: "path", run_command: "command" },
+};
+
+/** The tools whose reading of a file the read trace records, per host, each with the field naming the file. */
+export const READERS: Readonly<Record<Host, Readonly<Record<string, Exclude<Naming, "patch" | "command">>>>> = {
+  claude: { Read: "file_path", NotebookRead: "notebook_path" },
+  codex: { read_file: "path" },
+  antigravity: { read_file: "path" },
+};
+
+/** A tool's own name: Codex may namespace one (functions.apply_patch). */
+function bare(tool: unknown): string {
+  return typeof tool === "string" ? tool.split(".").at(-1)! : "";
+}
+
+function lookup<T>(table: Readonly<Record<Host, Readonly<Record<string, T>>>>, tool: unknown): T | undefined {
+  const name = bare(tool);
+  for (const tools of Object.values(table)) if (Object.hasOwn(tools, name)) return tools[name];
+  return undefined;
+}
+
+/** How a declared writer names what it writes; undefined for every other tool. */
+export function writerNaming(tool: unknown): Naming | undefined {
+  return lookup(WRITERS, tool);
+}
+
+/** The field a declared reader names its file in; undefined for every other tool. */
+export function readerNaming(tool: unknown): Exclude<Naming, "patch" | "command"> | undefined {
+  return lookup(READERS, tool);
+}
+
+/** A tool whose event names the files it writes, so the files, not the cwd, say which project it is about. */
+export function namesWrittenFiles(tool: unknown): boolean {
+  const naming = writerNaming(tool);
+  return naming !== undefined && naming !== "command";
+}
+
+/** The PreToolUse matcher install writes for Claude Code: every tool of its that writes, since a practice fires on a command or a written file. */
+export const CLAUDE_WRITER_MATCHER = Object.keys(WRITERS.claude).join("|");
+
+/** The PreToolUse matcher install writes for Antigravity, which reads a matcher as a regular expression: its tools that write. */
+export const ANTIGRAVITY_WRITER_MATCHER = `^(?:${Object.keys(WRITERS.antigravity).join("|")})$`;
+
+/** The PostToolUse matcher install writes for Antigravity: its tools that write and those that read, which the read trace records. */
+export const ANTIGRAVITY_TRACED_MATCHER = `^(?:${[...Object.keys(WRITERS.antigravity), ...Object.keys(READERS.antigravity)].join("|")})$`;
+
+/**
+ * Whether a Claude Code hook matcher runs the hook for `tool`: no matcher,
+ * an empty one or `*` match every tool; one of letters, digits, _ and | is a
+ * list of exact names; anything else is a regular expression.
+ */
+export function matcherCovers(matcher: unknown, tool: string): boolean {
+  if (matcher === undefined || matcher === "" || matcher === "*") return true;
+  if (typeof matcher !== "string") return false;
+  if (/^[\w|]+$/.test(matcher)) return matcher.split("|").includes(tool);
+  try {
+    return new RegExp(`^(?:${matcher})$`).test(tool);
+  } catch {
+    return false;
+  }
+}
+
+/** The Claude Code tools that write files which `matcher` would not run the hook for, in declared order. */
+export function writersUnmatched(matcher: unknown): string[] {
+  return Object.keys(WRITERS.claude).filter((tool) => !matcherCovers(matcher, tool));
+}
+
+/** The parts of a tool event read for file paths or written text. */
+export interface ToolEvent {
+  tool_name?: unknown;
+  tool_input?: unknown;
+  [key: string]: unknown;
+}
+
+/**
+ * What a writing tool is about to write, as text, by the name it writes it
+ * under: Claude Code's Write content, Edit new_string and MultiEdit edits;
+ * the lines a Codex patch adds to each file; Antigravity's content fields.
+ * Words only, for write-time advice: nothing is read or stat'd.
+ */
+export function writtenTexts(input: ToolEvent): { name: string; text: string }[] {
+  const naming = writerNaming(input.tool_name);
+  const record = typeof input.tool_input === "object" && input.tool_input !== null ? (input.tool_input as Record<string, unknown>) : {};
+  if (naming === "patch") {
+    const patch = typeof input.tool_input === "string" ? input.tool_input : [record["patch"], record["input"], record["command"]].find((v): v is string => typeof v === "string");
+    if (patch === undefined) return [];
+    const out: { name: string; text: string }[] = [];
+    let current: { name: string; lines: string[] } | undefined;
+    for (const line of patch.split("\n")) {
+      const head = /^\*\*\* (?:Add File|Update File|Move to): (.+)$/.exec(line);
+      if (head !== null) {
+        if (current !== undefined) out.push({ name: current.name, text: current.lines.join("\n") });
+        current = { name: head[1]!.trim(), lines: [] };
+      } else if (current !== undefined && line.startsWith("+")) current.lines.push(line.slice(1));
+    }
+    if (current !== undefined) out.push({ name: current.name, text: current.lines.join("\n") });
+    return out.filter((w) => w.text !== "");
+  }
+  if (naming === undefined || naming === "command") return [];
+  const name = record[naming];
+  if (typeof name !== "string" || name === "") return [];
+  const texts: string[] = [];
+  for (const key of ["content", "new_string", "newString", "CodeContent", "ReplacementContent", "text"]) if (typeof record[key] === "string") texts.push(record[key] as string);
+  for (const key of ["edits", "ReplacementChunks"]) {
+    const edits = record[key];
+    if (Array.isArray(edits)) for (const e of edits) if (typeof e === "object" && e !== null) for (const k of ["new_string", "newString", "ReplacementContent"]) if (typeof (e as Record<string, unknown>)[k] === "string") texts.push((e as Record<string, unknown>)[k] as string);
+  }
+  return texts.length === 0 ? [] : [{ name, text: texts.join("\n") }];
+}

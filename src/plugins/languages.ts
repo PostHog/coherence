@@ -23,16 +23,30 @@ import { readFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import type { AdapterBounds, LanguageAdapter, Ladder } from "../adapters/adapter.ts";
-import type { DeclaredLanguage } from "../adapters/declared-config.ts";
-import type { BoundarySource } from "../scaffold/boundaries.ts";
+import type { AdapterBounds, BoundarySource, DeclaredLanguage, Declares, LanguageAdapter, Ladder, SourceSyntax } from "../core/pure.ts";
 import { INTERFACE_FACTS, type CiStep, type EntranceRule, type LoadedPlugin, type MarkedFolder, type ModuleResolution, type PluginManifest, type PluginModule, type SyntaxSlot, type SyntaxTables } from "./plugin.ts";
-import type { InterfaceSymbol } from "../observation/interfaces.ts";
-import type { SourceSyntax } from "../economy/source.ts";
-import type { InterfaceReadings } from "../readings/scope/component-interfaces.ts";
 import { treeReaderOf, type TreeDeclaration, type TreeReader } from "./syntax-trees.ts";
 import { BUNDLED_DIR, moduleSyncOf, readManifest, throughThisCore } from "./registry.ts";
-import { setLanguageData } from "../readings/scope/language-data.ts";
+import { setLanguageData } from "./language-data.ts";
+
+/**
+ * What the component interface reading reads of one language's text without its
+ * server, each derived from one parse through the parser its plugin names
+ * (`parsedOf`), never a plugin's own reader of the text. Kept here rather than
+ * in `plugin.ts` so `@posthog/coherence/plugin` (`api.ts`) does not publish it.
+ */
+export interface InterfaceReadings {
+  /** Whether a declaration line declares a type only (an interface or a type alias). */
+  isTypeDeclaration(line: string): boolean;
+  /** Whether a declaration line is its module's default export. */
+  isDefaultExport(line: string): boolean;
+  /** The import and export lists a file's text holds, each the text its `original as alias` renames are read from. */
+  importLists(text: string): string[];
+  /** The names a file's text exports as a default by name. */
+  defaultNames(text: string): string[];
+  /** The module files a file star-imports or wildcard re-exports, in every spelling the word index keys them by. */
+  wildcardModules(file: string, text: string): string[];
+}
 
 /** The defaults file beside the bundled plugins. */
 const DEFAULTS_FILE = "defaults.json";
@@ -550,7 +564,7 @@ export interface ParsedReadings {
   /** The economy's and mass's scan: the names a line declares, the imports a text holds, and where an import leads (the plugin's treeSitter.resolve). */
   source: SourceSyntax;
   /** What a declaration line's keyword says can execute, for the observation's interface reading. */
-  declares: (line: string) => InterfaceSymbol["declares"];
+  declares: (line: string) => Declares;
   /** Whether a file's text declares a name at its top level, for the spec model's check that a handler, guard or mirror exists. */
   topLevel: (text: string, name: string) => boolean;
   /** The component interface reading's and the kept answers' reading of a file: its type declarations, default exports, import lists and wildcard imports. */

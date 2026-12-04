@@ -94,11 +94,11 @@ import {
   type SiteForm,
   type StagedSite,
   type Visibility,
-} from "../../src/plugins/api.ts";
-import { locateServer as locateInstalled, type ServerLocation } from "../../src/plugins/api.ts";
-import { COHERENCE_ENFORCER, JsonRpcClient } from "../../src/plugins/api.ts";
+} from "../../src/plugins/sdk/api.ts";
+import { locateServer as locateInstalled, type ServerLocation } from "../../src/plugins/sdk/api.ts";
+import { COHERENCE_ENFORCER, JsonRpcClient } from "../../src/plugins/sdk/api.ts";
 import manifest from "./plugin.json" with { type: "json" };
-import { hintedFiles, horizonFolders, keepHorizonFiles, keepProjectFiles, nestedCheckouts, neverWalkedName, projectListing, nestedFolder, repositoryTop, walkBounds, walkedProjectFiles, type ProjectListing } from "../../src/plugins/api.ts";
+import { hintedFiles, horizonFolders, keepHorizonFiles, keepProjectFiles, nestedCheckouts, neverWalkedName, projectListing, nestedFolder, repositoryTop, walkBounds, walkedProjectFiles, type ProjectListing } from "../../src/plugins/sdk/api.ts";
 import { TACH_CONFIG, dottedFor, excluded, findTachConfig, locateTach, moduleLocations, moduleOf, reaches, readTachConfig, runTach, tachGovernance, tachOverCopy, witnessTach, type TachConfig, type TachModule, type TachRun, type TachWitness } from "./tach.ts";
 
 /** The small JSON-RPC surface the adapter needs, exposed so a test can control server ordering. */

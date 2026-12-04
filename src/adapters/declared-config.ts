@@ -9,21 +9,8 @@
 
 import { isLanguage } from "./index.ts";
 import { languageOfFile } from "./language-files.ts";
-import { CONFIG_NAME, CONFIG_NAME_FORM } from "../enforcement/config-name.ts";
-
-/** One language the config declares. */
-export interface DeclaredLanguage {
-  /** Its name, as the config's `language` and a test setup's `language` name it; never a built-in's. */
-  name: string;
-  /** The file extensions it owns, each with its dot (".swift"); no built-in owns one. */
-  extensions: string[];
-  /** The language server's argv, speaking the protocol over stdio; a relative program path is the project's. */
-  server: string[];
-  /** How a `via` becomes the test runner's filter: `{name}` is the via. */
-  testFilter?: string;
-  /** The unsaved document a refutation stages: it must reference the protected thing (see REFUTE_PLACEHOLDERS). */
-  refute?: string;
-}
+import { CONFIG_NAME, CONFIG_NAME_FORM, type DeclaredLanguage } from "../core/pure.ts";
+export type { DeclaredLanguage };
 
 /** What a `refute` template may name, and what each becomes. */
 export const REFUTE_PLACEHOLDERS: Readonly<Record<string, string>> = {

@@ -25,8 +25,7 @@
  * decision.
  */
 
-import { entryKey, isDeferredEntry, type Form, type RefutationRecord, type RunEntry, type RunRecord } from "../enforcement/record.ts";
-import type { Decision, JournalRecord } from "../journal/record.ts";
+import { entryKey, isDeferredEntry, type Decision, type Form, type JournalRecord, type RefutationRecord, type RunEntry, type RunRecord } from "../records/pure.ts";
 import type { Problem } from "./grammar.ts";
 import type { Component, ModelInvariant } from "./model.ts";
 

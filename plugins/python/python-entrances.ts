@@ -7,8 +7,8 @@
  */
 
 import { posix } from "node:path";
-import { languageOfFile } from "../../src/plugins/api.ts";
-import { escape, handlerName, spanOf, throughOf, type EntranceCandidate, type EntranceSyntax } from "../../src/plugins/api.ts";
+import { languageOfFile } from "../../src/plugins/sdk/api.ts";
+import { escape, handlerName, spanOf, throughOf, type EntranceCandidate, type EntranceSyntax } from "../../src/plugins/sdk/api.ts";
 
 function pythonCandidates(file: string, text: string, wrappers: readonly string[]): EntranceCandidate[] {
   const out: EntranceCandidate[] = [];

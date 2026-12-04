@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./cli.ts";
 import { loadRuns, type RunEntry } from "./record.ts";
-import { defaultPeerEnv, parsePeerFile, readPeers } from "./peers.ts";
+import { defaultPeerEnv, parsePeerFile, readPeers } from "../records/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
 
 const READER = `import test from "node:test";

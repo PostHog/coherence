@@ -11,7 +11,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CLOSE_WAYS, STRUCTURE_DIR, awaitRefresh, currentGaps, freshReading, gapsOf, orientGapText, readAndRecord, readGapBaseline, recordGapBaseline, recordReading, refreshInBackground, refreshUnderWay, structureFingerprint, type GapState } from "./gaps.ts";
+import { CLOSE_WAYS, awaitRefresh, currentGaps, freshReading, gapsOf, orientGapText, readAndRecord, readGapBaseline, recordGapBaseline, recordReading, structureFingerprint, type GapState } from "./gaps.ts";
+import { STRUCTURE_DIR, refreshInBackground, refreshUnderWay } from "../../structure/refresh.ts";
 import type { InterfaceReading } from "./model.ts";
 import { gapProject } from "./gaps-fixture.ts";
 

@@ -20,8 +20,8 @@
  * kept under earlier rules) and each restatement born since.
  */
 
-import { execFileSync } from "../../lifecycle/work-meter.ts";
-import type { Io } from "../../journal/cli.ts";
+import { execFileSync } from "../../core/index.ts";
+import type { Io } from "../../core/index.ts";
 import { MirrorUnable, readMirrors, rulesDigest, type MirrorReading } from "./mirrors.ts";
 import { keptDeclines, recordAdviceIndex, tuningAt, tuningProposals, tuningText } from "./advice.ts";
 import { alarmsOf, baseComparisonText, compareWithBase, MIRRORS_USAGE, paradigmsText, proposalsOf, readingText, restatementCounts, restatementsText, surfaced } from "./policy.ts";
@@ -75,7 +75,11 @@ function headCommit(root: string): string | undefined {
   }
 }
 
-export async function mirrorsCommand(root: string, argv: readonly string[], io: Pick<Io, "out" | "err">): Promise<number> {
+export async function mirrorsCommand(root: string, argv: readonly string[], io: Pick<Io, "out" | "err">, stdin?: NodeJS.ReadableStream): Promise<number> {
+  if (argv[0] === "advice") {
+    const { mirrorsAdviceCommand } = await import("./advice-cli.ts");
+    return mirrorsAdviceCommand(root, argv.slice(1), io, stdin);
+  }
   const parsed = parse(argv);
   if (typeof parsed === "string") {
     io.err(`query mirrors: ${parsed}\n${MIRRORS_USAGE}`);

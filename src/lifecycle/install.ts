@@ -48,14 +48,14 @@
  * agent host keeps a hook of ours.
  */
 
-import { spawnSync } from "./work-meter.ts";
+import { PACKAGE_NAME, spawnSync } from "../core/index.ts";
 import { mkdir, readFile, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HOOK_EVENTS, type HookEvent } from "./hook.ts";
 import { ANTIGRAVITY_EVENTS, START_EVENTS, type AntigravityEvent } from "./hook-events.ts";
 import { modelStep, userStep } from "./antigravity.ts";
-import { DURABLE_FOLDERS, HOME_VAR, HOSTS, LOCAL_SETTINGS_FILE, PACKAGE_NAME, SETTINGS_FILE, SIBLING, isHost, type Host } from "./project.ts";
+import { DURABLE_FOLDERS, HOME_VAR, HOSTS, LOCAL_SETTINGS_FILE, SETTINGS_FILE, SIBLING, isHost, type Host } from "./project.ts";
 import { nestedFolder, repositoryTop } from "../adapters/project-files.ts";
 import { registryOf } from "../adapters/project-config.ts";
 import { EARLIER_SEARCH, earlierMatcher, searchesCheckoutFirst } from "./version.ts";

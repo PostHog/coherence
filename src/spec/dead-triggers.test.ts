@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { adopt, adoptText } from "../lifecycle/adopt.ts";
-import { closeWork, openWork } from "../lifecycle/work-meter.ts";
+import { closeWork, openWork } from "../core/index.ts";
 import { deadTriggers } from "./practices.ts";
 import { loadSpecModel, projectPractices } from "./model.ts";
 

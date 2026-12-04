@@ -63,7 +63,7 @@ test("the spawn budget fails a test file that launches Coherence's command line 
   assert.notEqual(over.status, 0, over.output);
   assert.match(over.output, new RegExp(`spawn budget: \\S*over\\.test\\.mjs launched Coherence's command line ${SPAWN_BUDGET + 1} times; a test file may launch it ${SPAWN_BUDGET}`));
   assert.match(over.output, new RegExp(`${SPAWN_BUDGET + 1} in "launches the command line"`));
-  assert.match(over.output, /import \{ cli \} from "\S*lifecycle\/cli-fixture\.ts"/);
+  assert.match(over.output, /import \{ cli \} from "\S*cli-fixture\.ts"/);
   assert.match(over.output, /\*\.e2e\.ts file/);
   for (const name of ["at.test.mjs", "spawned.e2e.ts", "detached.test.mjs"]) {
     const run = runs.get(name)!;

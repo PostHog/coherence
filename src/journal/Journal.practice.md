@@ -1,5 +1,5 @@
 - close a defect: A defect is closed only when a guard, an invariant seen to fire, covers its whole class (best after a fix that leaves the code no way to express it), or when a decision says why fixing the instance suffices or bounds a bug only time or a scheduler can show.
-  when: command coherence defect | command cli.* defect | command classify | command resolved df-* | explicit
+  when: command coherence defect | command cli.* defect | command classify | command resolved df-* | revise | explicit
   step: classify it: record the defect with --class, --introduced and --caught, or classify one already recorded (classify <defect-id>); a class declared nowhere is declared once first, as the property class <name> of defect (lexicon propose define defect)
     leaves: the defect's or the classification's id
   step: name what let the bug be written (the state a value can hold that it never should, or a second way to do what one function should do alone), then sweep the codebase for every sibling of that shape and record the sweep: what was searched and each sibling found, or that it found none

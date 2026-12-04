@@ -49,13 +49,13 @@ import {
   type SiteForm,
   type StagedSite,
   type Visibility,
-} from "../../src/plugins/api.ts";
-import { locateServer as locateInstalled, type ServerLocation } from "../../src/plugins/api.ts";
+} from "../../src/plugins/sdk/api.ts";
+import { locateServer as locateInstalled, type ServerLocation } from "../../src/plugins/sdk/api.ts";
 import { locateTsgo, locateTsserver, tsgoRefusal, type TsgoChoice } from "./tsserver.ts";
 import manifest from "./plugin.json" with { type: "json" };
 import { INDEX_EXTENSIONS, JAVASCRIPT_EXTENSIONS, MODULE_EXTENSION, MODULE_EXTENSIONS, TYPESCRIPT_EXTENSIONS } from "./module-extensions.ts";
-import { JsonRpcClient } from "../../src/plugins/api.ts";
-import { fileIdentity, hintedFiles, horizonFolders, keepHorizonFiles, keepProjectFiles, projectListing, walkBounds, walkedProjectFiles, type ProjectListing } from "../../src/plugins/api.ts";
+import { JsonRpcClient } from "../../src/plugins/sdk/api.ts";
+import { fileIdentity, hintedFiles, horizonFolders, keepHorizonFiles, keepProjectFiles, projectListing, walkBounds, walkedProjectFiles, type ProjectListing } from "../../src/plugins/sdk/api.ts";
 
 const SERVER_BIN = "typescript-language-server";
 const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set(MODULE_EXTENSIONS);

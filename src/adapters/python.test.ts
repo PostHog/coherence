@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import { checkChokepoint, classifySite } from "../enforcement/check.ts";
 import { formatRun, refuteCommand } from "../enforcement/cli.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { performRun } from "../enforcement/run.ts";
 import { combinedFilter, reportFromJunit, verdictsFromReport } from "../enforcement/totality.ts";
 import type { Definition } from "./adapter.ts";

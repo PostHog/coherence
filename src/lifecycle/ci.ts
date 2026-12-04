@@ -26,11 +26,9 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { registryOf, repositoryTop } from "../adapters/project-config.ts";
 import { ciNotes, ciSteps, forProject } from "../plugins/languages.ts";
 import type { CiStep } from "../plugins/plugin.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
-import type { Io } from "../journal/cli.ts";
-import { isCoherenceItself, PACKAGE_NAME } from "./project.ts";
-import { LOCKFILES, type PackageManager as AnyManager } from "./lockfiles.ts";
+import { isCoherenceItself, LOCKFILES, PACKAGE_NAME, type Io, type PackageManager as AnyManager } from "../core/index.ts";
 
 export const CI_HOSTS = ["github"] as const;
 export type CiHost = (typeof CI_HOSTS)[number];

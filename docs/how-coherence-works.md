@@ -18,7 +18,7 @@ Your agent starts every session with a briefing on your project.
 - Before the agent does anything, Coherence tells it the project's open requirements, broken invariants and observable security bypasses.
 - It says what other sessions decided in the last week, the conjectures nobody has settled, and the work orders no one in this session holds.
 - It gives the project's vocabulary, with the names the project rejected, so the agent speaks your project's language.
-- It names entrances not yet declared, hand-kept lists that drifted apart, and the practices that only arrive when asked for.
+- It names entrances not yet declared, declared component layers and exposed surfaces, hand-kept lists that drifted apart, and the practices that only arrive when asked for.
 - It notes the project as the session found it, so the stop can tell what this session changed.
 - A subagent starts on its parent's briefing, and its start is marked so its work can be collected when it ends.
 
@@ -38,8 +38,9 @@ Your agent hears what you saw, and what its teammates did.
 
 What your project already settled arrives just as the agent starts the work it applies to.
 
-- When the command the agent is about to run relates to a documented practice, the whole practice is handed over, before its first steps are taken. Breaking an invariant on purpose brings the steps for witnessing it; editing the vocabulary brings the steps for carrying the change through.
+- When the command the agent is about to run relates to a documented practice (including `when: revise`, which fires on a `git commit` revising existing code without a governing spec or matching journal record), the whole practice is handed over, before its first steps are taken. Breaking an invariant on purpose brings the steps for witnessing it; editing the vocabulary brings the steps for carrying the change through.
 - Before an edit lands in a component, the decisions other sessions recorded about that component arrive with their reasons, once a session.
+- Before a write lands, Mirrors flags duplicated constants, lists, parsers, or retired imports (advising downward promotion rather than upward or cyclic imports), and component boundaries warn if an incoming import would create a cycle, cross upward across layers, or reach past `exposes:`.
 
 ### After a tool
 
@@ -48,7 +49,8 @@ What your project already settled arrives just as the agent starts the work it a
 Coherence looks over the agent's shoulder at every edit, and speaks only when something broke.
 
 - An invariant guarded by a chokepoint is checked again for the file just written. A new way around it is said in the same turn. This protects security boundaries.
-- A spec the agent wrote is read again on its own, and any problem in it is said at once.
+- A spec the agent wrote is read again on its own, and any problem in it is said at once; spec edits also clear the cached boundary snapshot.
+- Written files are checked on disk for component cycles, upward layer crossings, and internal `exposes:` bypasses.
 - A hand-kept list the edit touched is compared with the list it should match.
 - A word your project has rejected is flagged right away. A new word that keeps coming up is saved for the stop, so you hear about it once, not at every edit.
 - Coherence keeps track of what the agent read and changed, so at the stop it can say whether the agent read the code its changes affect.
@@ -59,9 +61,9 @@ Coherence looks over the agent's shoulder at every edit, and speaks only when so
 
 Before the agent says it's done, Coherence checks the work, and won't let a subagent leave a mess.
 
-- What the session changed is reviewed: vocabulary, spec problems, open work, entrances with nothing checking them, and practices set off but never recorded.
+- What the session changed is reviewed: vocabulary, spec problems, component boundaries, open work, entrances with nothing checking them, and practices set off but never recorded.
 - It says how much of the code that relies on the changes the agent actually read.
-- A subagent that leaves a rejected name or a spec problem cannot stop until it settles them.
+- A subagent that leaves a rejected name, a spec problem, or an unbaselined component boundary violation (or a corrupt/missing boundary baseline) cannot stop until it settles them.
 - A session that owes a practice it never recorded is held back once to record it.
 - Otherwise the report is shown to you, and reaches the agent with your next message.
 - A fresh reading of the project starts in the background, so the next session starts on the project as it is.

@@ -16,7 +16,7 @@
  * wrong. Comments are skipped; a raw string reads as its contents.
  */
 
-import type { Literal } from "../../src/plugins/api.ts";
+import type { Literal } from "../../src/plugins/sdk/api.ts";
 import { codeOnly, itemOf, uncommented } from "./rust-source.ts";
 
 /**

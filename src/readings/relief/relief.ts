@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { computeMass } from "../../economy/mass.ts";
-import { LOCKFILES } from "../../lifecycle/lockfiles.ts";
+import { LOCKFILES } from "../../core/index.ts";
 import { districtsOf, groupFiles, type ReliefFolded } from "./groups.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 
@@ -220,7 +220,7 @@ export async function readRelief(rootGiven: string, signal?: AbortSignal, run?: 
   let model;
   try {
     model = loadSpecModel(root);
-    mass = computeMass(root, { model });
+    mass = computeMass(root, { model, cohesion: false });
   } catch (error) {
     return unread(`mass could not be read: ${(error as Error).message}`);
   }

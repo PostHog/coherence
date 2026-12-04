@@ -12,9 +12,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { budget } from "../enforcement/test-budgets.ts";
-import { cli } from "../lifecycle/cli-fixture.ts";
-import { checkPlugin } from "./check.ts";
-import { ejectedSource, ejectPlugin, EjectError, PACKAGE_SPECIFIER, PLUGIN_SOURCES } from "./eject.ts";
+import { cli } from "../cli-fixture.ts";
+import { checkPlugin } from "./check/check.ts";
+import { ejectedSource, ejectPlugin, EjectError, PACKAGE_SPECIFIER, PLUGIN_SOURCES } from "./sdk/eject.ts";
 import { readPlugins } from "./registry.ts";
 
 const fixtures: string[] = [];
@@ -167,7 +167,7 @@ test("eject's guard reads every import with the parser: a dynamic import, a requ
   for (const text of ["const m = await import('../../src/adapters/adapter.ts');\n", 'const m = require("../../src/adapters/adapter.ts");\n', 'export * from "../python/python.ts";\n', "import type { A } from '../../src/adapters/adapter.ts';\n"]) {
     assert.throws(() => ejectedSource("index.ts", text), (e: unknown) => e instanceof EjectError && /index\.ts imports \.\.\/.* which leaves the plugin's folder/.test(e.message), text);
   }
-  assert.equal(ejectedSource("index.ts", "import { a } from '../../src/plugins/api.ts';\nconst b = await import('./b.ts');\n"), `import { a } from "${PACKAGE_SPECIFIER}";\nconst b = await import('./b.ts');\n`);
+  assert.equal(ejectedSource("index.ts", "import { a } from '../../src/plugins/sdk/api.ts';\nconst b = await import('./b.ts');\n"), `import { a } from "${PACKAGE_SPECIFIER}";\nconst b = await import('./b.ts');\n`);
 });
 
 test("plugin check holds a plugin that both extends a language and proves via forms to both: the language's duties, then one duty per form, in that order", async () => {

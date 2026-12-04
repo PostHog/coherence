@@ -11,15 +11,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { performRun } from "../enforcement/run.ts";
 import type { RunEntry } from "../enforcement/record.ts";
 import { instrumentFor } from "../adapters/index.ts";
 import { detectEntranceCandidates } from "../adapters/entrance-candidates.ts";
 import { countingFs } from "../lifecycle/fs-count-fixture.ts";
-import { loadProjectLexicons } from "../lifecycle/project.ts";
+import { loadProjectLexicons } from "../lexicon/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
-import { checkPlugin } from "./check.ts";
+import { checkPlugin } from "./check/check.ts";
 import { entranceRules, forProject, pluginWellKnown } from "./languages.ts";
 import { BUNDLED_DIR } from "./registry.ts";
 import { generatedApiReferences } from "../../plugins/convex/convex-reach.ts";

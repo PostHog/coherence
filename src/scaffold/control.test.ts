@@ -10,11 +10,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { ADOPTER_ENTRANCES, APPLE, adopterFiles } from "../spec/covers-fixture.ts";
 import { parseSpec } from "../spec/grammar.ts";
 import { gapProject } from "../readings/scope/gaps-fixture.ts";
-import { lastReading, readAndRecord, readGapBaseline, STRUCTURE_DIR, structureState } from "../readings/scope/gaps.ts";
+import { lastReading, readAndRecord, readGapBaseline, structureState } from "../readings/scope/gaps.ts";
+import { STRUCTURE_DIR } from "../structure/refresh.ts";
 import { routedProject } from "../readings/scope/routed-fixture.ts";
 import type { ShellState } from "../readings/scope/model.ts";
 import { flowOf } from "../readings/scope/structure-flow.ts";

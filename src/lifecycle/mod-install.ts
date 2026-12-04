@@ -27,7 +27,7 @@
 
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { spawnSync } from "./work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { gitPlaceOf } from "../adapters/project-config.ts";
 import { LOCAL_SETTINGS_FILE, SETTINGS_FILE } from "./project.ts";
 import { HOST_FOLDER } from "./hosts.ts";

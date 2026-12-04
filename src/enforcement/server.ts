@@ -46,7 +46,7 @@
  * before.
  */
 
-import { countWork, spawn } from "../lifecycle/work-meter.ts";
+import { countWork, spawn } from "../core/index.ts";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingHttpHeaders, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
@@ -57,9 +57,9 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { Definition, Ladder, LanguageAdapter, Occasion, Refutation, ReferenceSite, ResolveHint, Resolved, Visibility } from "../adapters/adapter.ts";
 import { instrumentFor } from "../adapters/index.ts";
-import { readEnforcementConfig } from "./config.ts";
-import { codeFingerprint } from "./code-fingerprint.ts";
-import { CLI_BESIDE, cliArgs } from "../lifecycle/own-cli.ts";
+import { readEnforcementConfig } from "../records/index.ts";
+import { codeFingerprint } from "../records/index.ts";
+import { CLI_BESIDE, cliArgs } from "../core/index.ts";
 
 export const RUN_DIR = join(".coherence", "run");
 export const DEFAULT_IDLE_MS = 5 * 60 * 1000;
@@ -107,7 +107,7 @@ export function serverFingerprint(root: string): string {
 }
 
 // The fingerprint lives beside the parses keyed by it; the server reports it and replaces a server running other code.
-export { CODE_SALT_ENV, codeFingerprint } from "./code-fingerprint.ts";
+export { CODE_SALT_ENV, codeFingerprint } from "../records/index.ts";
 
 /* ---------------------------------------------------------------- paths */
 

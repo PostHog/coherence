@@ -14,9 +14,10 @@ import { loadSpecModel } from "./model.ts";
 import { formatReport } from "./report.ts";
 import { gradeRecord } from "../enforcement/run.ts";
 import { applicableShapes, loadSeed } from "./seed.ts";
-import { journalVerbs, type Io } from "../journal/cli.ts";
+import { journalVerbs } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { appendRefutation, appendRun, type RunEntry, type RunRecord } from "../enforcement/record.ts";
-import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../enforcement/run-index.ts";
+import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../records/index.ts";
 
 // Every fixture folder this file makes is removed when the file is done; the leak guard fails a file that leaves one.
 const madeFolders: string[] = [];

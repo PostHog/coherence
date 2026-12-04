@@ -12,7 +12,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { readEnforcementConfig } from "./config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { runTotalityBatch } from "./totality.ts";
 
 const made: string[] = [];

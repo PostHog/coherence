@@ -15,8 +15,8 @@
 
 import { posix } from "node:path";
 import type * as TS from "typescript";
-import type { EntranceCandidate, EntranceSyntax } from "../../src/plugins/api.ts";
-import { typescriptCompiler } from "../../src/plugins/api.ts";
+import type { EntranceCandidate, EntranceSyntax } from "../../src/plugins/sdk/api.ts";
+import { typescriptCompiler } from "../../src/plugins/sdk/api.ts";
 import { moduleExtension, parse } from "./convex-api.ts";
 
 /** The builders whose functions any client of the deployment can call; the internal* builders' only the deployment's own code can. */

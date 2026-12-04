@@ -36,6 +36,7 @@ For the full setup, adopting one folder of a monorepo, and platform requirements
 - Machine-checkable **specs** keep the documentation of your architecture in agreement with the code it describes
 - Perturbation-based **test validation**, called refutation, ensures your agents didn’t write fake tests
 - **Chokepoints** use your language server to ensure that security-sensitive surfaces are precisely documented and monitored. If an agent bypasses your defined security checks, it's warned immediately.
+- **Component boundaries** enforce declared layers (`## layers`, `layer:`), exposed surfaces (`exposes:`), and acyclic component imports (static and dynamic) at edit time, stop time, and in CI, with a shrink-only baseline for legacy codebases
 - **Mirrors** catch duplicated definitions, hand-typed lists, and retired imports before an edit lands—pointing agents to the existing export, replacement import, or type to derive from
 - Agent **decisions and practices** are stored alongside project code, distilling millions of tokens of context into easy-to-read summaries, preventing re-litigation and re-discovery of settled directions
 - A web UI for **understanding your project and its history as it evolves**: a 3D view of its components and how much each changes, with agents' reads and edits lit as they happen, and a view of how components connect and where work enters
@@ -82,5 +83,6 @@ Eject any implementation and make it your own. Or plug in your own language, fra
 - [How Coherence works](docs/how-coherence-works.md): one page with a diagram and the words you will hear, for a person new to it
 - [A tour of Coherence](docs/tour.md): each part in depth, with screenshots
 - [Setup](docs/setup.md): full setup, monorepos, platforms
+- [Recomposing Coherence](docs/recomposition.md): published package subpath exports, composable hook contributors, and standalone `--json` CLI verbs
 - [Telemetry](docs/telemetry.md): off until you opt in, and exactly what is sent if you do
 - [Contributing](CONTRIBUTING.md): working on Coherence itself, tests, releases

@@ -16,10 +16,11 @@
  * It adds context and never blocks or denies, on any host.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { fileStemOf } from "../../journal/session-token.ts";
-import { globPattern } from "../../enforcement/config.ts";
+import { fileStemOf, writeAtomically, type Advice, type AdviceBoundaries, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Home } from "../../core/index.ts";
+export type { Advice, AdviceBoundaries, AdviceClass, AdviceIndex, AdviceRule, AdviceTuning, AdviceUniverse, AdviceUniverseKind, Home };
+import { globPattern } from "../../records/index.ts";
 import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
 import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
 import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, splitImport } from "./import-scan.ts";
@@ -32,80 +33,13 @@ const INDEX_FILE = "advice.json";
 const SESSIONS_DIR = "advised";
 export const ADVICE_VERSION = 2;
 
-/** One named home the index keeps. */
-export interface Home {
-  name: string;
-  file: string;
-  line: number;
-  exported: boolean;
-}
-
-export type AdviceRule = Home &
-  ({ kind: "regex"; pattern: string; flags: string } | { kind: "set"; members: string[] }) & {
-    copies: string[];
-  };
-
-export type AdviceUniverseKind = "union" | "enum" | "keys";
-
-/** A declared derivation source (exported string union, string enum, or registry object's keys) that a runtime hand list would duplicate. */
-export interface AdviceUniverse {
-  kind: AdviceUniverseKind;
-  name: string;
-  file: string;
-  line: number;
-  members: string[];
-  /** Direct type-only project imports of `file` (for `keys` universes), so an upstream source file is never flagged against a downstream `Record<SourceType, ...>`. */
-  typeDeps?: string[];
-}
-
-export interface AdviceIndex {
-  version: number;
-  commit: string;
-  at: string;
-  /** Whether the project writes an import's extension (`./a.ts`) or leaves it off (`./a`). */
-  importExtension: boolean;
-  /** Folders whose files are tests by the project's rule: files the advice never speaks in. */
-  testFolders: string[];
-  /** The example apps' folders as regular expressions: files the advice never speaks in. The config's own entries are the tuning's, read at the hook. */
-  quiet: string[];
-  constants: (Home & { value: string; copies: string[] })[];
-  /** `ordered`: an array (not a Set), whose order a copy must keep to be the same list. `unnamed`: an inline array/Set already repeated verbatim in 2+ production files of the same package with no named site yet; `copyLines` maps each file in `copies` to its line number. */
-  lists: (Home & { members: string[]; copies: string[]; ordered?: boolean; unnamed?: true; copyLines?: Record<string, number> })[];
-  rules: AdviceRule[];
-  parsers: (Home & { type: string; fields: string[]; copies: string[] })[];
-  /** Scoped git-mined migration arrows whose source is still importable: PreToolUse warns when a write resurrects `from`. */
-  migrations?: MigrationArrow[];
-  /** Declared derivation sources (exported string unions, string enums, and registry object keys) so first-time hand lists are steered to derive instead of enumerating. */
-  universes?: AdviceUniverse[];
-  /** A test that already holds a copy equal across a boundary: the precedent a file that cannot import is pointed to. */
-  precedent?: string;
-  /** For each home's file, the project files it imports, directly or not: a file among them importing the home back would make a cycle. */
-  reaches?: Record<string, string[]>;
-  /** Each project file's own imports of project files, types left out: what importing a home brings into the file that imports it. */
-  importsOf?: Record<string, string[]>;
-  /** The files a package's bin or scripts run directly: a script that runs when imported, so never a home to import from. */
-  runs?: string[];
-  /** The project's programs, each by the files it starts from: a package's mains, bins, exports and scripts; a build config's entries; a worker's main. */
-  programs?: string[][];
-  /** The modules that are mostly facts by their text (constants and types, no class, a function at most): where a fact copied from a module of code belongs. */
-  factLike?: string[];
-  /** The modules that hold facts and nothing else (imports, types, constants bound to literals): where a moved fact belongs. */
-  factModules?: string[];
-  /** The folders holding a package.json of their own below the root: a home in another package is not one this file can import by a relative path. */
-  packageDirs?: string[];
-}
-
 function indexPath(root: string): string {
   return join(root, ADVICE_DIR, INDEX_FILE);
 }
 
 /** Keep the index for the hooks. */
 export function recordAdviceIndex(root: string, index: AdviceIndex): void {
-  const path = indexPath(root);
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(index));
-  renameSync(temporary, path);
+  writeAtomically(indexPath(root), JSON.stringify(index));
 }
 
 /** The kept index, read once per process and again only when its file changed; undefined when none is kept, it cannot be read, or it is of another version. */
@@ -186,15 +120,6 @@ function loadedOf(index: AdviceIndex, root?: string): Loaded {
 }
 
 /* ------------------------------------------------------------- the tuning */
-
-export interface AdviceTuning {
-  files: readonly { key: string; entry: string; test: (file: string) => boolean }[];
-  /** A list is named when every member is (both `restatements.values` and `restatements.advice.values`). */
-  values: readonly { key: string; entry: string; test: (value: string) => boolean }[];
-  /** Patterns from `restatements.advice.values` alone: silences migration arrows without letting count-level `restatements.values` mute them. */
-  adviceValues: readonly { key: string; entry: string; test: (value: string) => boolean }[];
-  off: readonly AdviceClass[];
-}
 
 export const ADVICE_CLASSES: readonly AdviceClass[] = ["constant", "list", "rule", "parser", "migration", "universe"];
 export const ADVICE_TUNING_KEYS = ["quiet", "values", "off"] as const;
@@ -478,20 +403,6 @@ export function withOverlay(root: string, session: string | undefined, loaded: L
 
 /* ------------------------------------------------------------- the lookup */
 
-export type AdviceClass = "constant" | "list" | "rule" | "parser" | "migration" | "universe";
-
-export interface Advice {
-  /** The family: one class and one home, the unit a session is told once. */
-  family: string;
-  cls: AdviceClass;
-  home: Home;
-  /** The value the copy restates: a constant's, a list's members; none for a rule or a parser. */
-  values: string[];
-  text: string;
-  /** The write binds the home's own name: a move as often as a copy, which the write alone cannot tell, so it is said at the stop, and only if the home still defines the name. */
-  second?: true;
-}
-
 /** Whether a text binds a name at its top level: delegates to the file's language plugin when `file` is given. */
 export function definesName(text: string, name: string, file?: string): boolean {
   const found = file === undefined ? undefined : adviceSyntaxForFile(file);
@@ -631,6 +542,79 @@ function doesReach(loaded: Loaded, from: string, target: string): boolean {
 
 const APART = new Set(["plugins", "bench", "mods"]);
 
+/** Check whether importing `home.file` from `from` would violate declared layers, create a component cycle, or bypass an exposed surface. */
+function boundaryReuse(loaded: Loaded, from: string, home: Home): string | undefined {
+  const b = loaded.index.boundaries;
+  if (b === undefined || b.components.length < 2) return undefined;
+  const ownerOf = (file: string) => {
+    let best: AdviceBoundaries["components"][number] | undefined;
+    for (const c of b.components) {
+      const inside = c.folder === "." || file === c.folder || file.startsWith(c.folder + "/");
+      if (!inside) continue;
+      if (best === undefined || c.folder.length > best.folder.length) best = c;
+    }
+    return best;
+  };
+  const fromComp = ownerOf(from);
+  const homeComp = ownerOf(home.file);
+  if (fromComp === undefined || homeComp === undefined || fromComp.folder === homeComp.folder) return undefined;
+
+  // 1. Declared layer direction: never advise importing upward or outside allowed layers.
+  let allowedDownward = false;
+  if (fromComp.layer !== undefined && homeComp.layer !== undefined && fromComp.layer !== homeComp.layer) {
+    const allowed = b.layers?.[fromComp.layer];
+    if (allowed !== undefined) {
+      if (!allowed.includes(homeComp.layer)) {
+        const target = allowed.length === 0 ? "a shared lower module with no upward imports" : `a shared lower layer (${allowed.join(", ")})`;
+        return `${home.file} lives in ${homeComp.folder} (layer ${homeComp.layer}), which ${fromComp.folder} (layer ${fromComp.layer}) may not import: promote \`${home.name}\` to ${target} and import it in both.`;
+      }
+      allowedDownward = true;
+    }
+  }
+
+  // 2. Component-level cycle: does homeComp already reach fromComp via layer-legal edges? (Skip when importing strictly downward along declared layers.)
+  const compAdj = b.componentImports;
+  if (!allowedDownward && compAdj !== undefined) {
+    const layerByFolder = new Map<string, string | undefined>(b.components.map((c) => [c.folder, c.layer]));
+    const isDisallowed = (a: string, c: string): boolean => {
+      const al = layerByFolder.get(a);
+      const cl = layerByFolder.get(c);
+      if (al === undefined || cl === undefined || al === cl) return false;
+      const allowed = b.layers?.[al];
+      return allowed !== undefined && !allowed.includes(cl);
+    };
+    const visited = new Set<string>([homeComp.folder]);
+    const queue = [homeComp.folder];
+    let reaches = false;
+    while (queue.length > 0 && !reaches) {
+      const cur = queue.shift()!;
+      for (const next of compAdj[cur] ?? []) {
+        if (isDisallowed(cur, next)) continue;
+        if (next === fromComp.folder) {
+          reaches = true;
+          break;
+        }
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    if (reaches) {
+      return `${homeComp.folder} already relies on ${fromComp.folder}, so importing ${home.file} would make a component cycle: promote \`${home.name}\` to a shared lower layer and import it in both.`;
+    }
+  }
+
+  // 3. Exposed surface: never advise reaching past homeComp's exposes: surface.
+  if (homeComp.exposes !== undefined && homeComp.exposes.length > 0) {
+    const exposed = new Set(homeComp.exposes.map((p) => (homeComp.folder === "." ? p : `${homeComp.folder}/${p}`)));
+    if (!exposed.has(home.file)) {
+      return `${home.file} is internal to ${homeComp.folder} (exposes: ${homeComp.exposes.join(", ")}): re-export \`${home.name}\` through ${homeComp.folder}'s exposed surface or promote it to a shared lower layer.`;
+    }
+  }
+  return undefined;
+}
+
 function reuse(loaded: Loaded, from: string, home: Home, syntax: MirrorAdviceSyntax, whole = ""): string {
   const fromLang = languageOfFile(from);
   const homeLang = languageOfFile(home.file);
@@ -639,6 +623,8 @@ function reuse(loaded: Loaded, from: string, home: Home, syntax: MirrorAdviceSyn
   }
   const top = (f: string): string => f.split("/")[0] ?? "";
   if (APART.has(top(home.file)) && !APART.has(top(from))) return `Keep it in the core: name it in ${from}, and hold ${home.file}'s \`${home.name}\` equal to it by a test${loaded.index.precedent === undefined ? "" : `, as ${loaded.index.precedent} does`}.`;
+  const boundary = boundaryReuse(loaded, from, home);
+  if (boundary !== undefined) return boundary;
   const back = APART.has(top(from)) && top(from) !== top(home.file) ? undefined : reversed(loaded, from, home, whole);
   if (back !== undefined) return back;
   if (doesReach(loaded, home.file, from)) return `${home.file} imports ${from}, so importing back would make a cycle: move \`${home.name}\` to a module both can import, and import it in both.`;
@@ -957,6 +943,50 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
 /** Backwards-compatible entry point for callers passing a Loaded index directly. */
 export function adviceFor(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
   return adviceForCore(loaded, file, text, existing, priorImports);
+}
+
+/** Result of a standalone write-time advice lookup for one file. */
+export interface FileAdviceResult {
+  file: string;
+  advice: Advice[];
+  indexPresent: boolean;
+  /** Present when coherence.config.json held an invalid restatements tuning block. */
+  error?: string;
+}
+
+/**
+ * Evaluate write-time advice for one project-relative file against the kept
+ * `.coherence/mirrors/advice.json` index (and any configured custom Mirrors
+ * provider). Runs in milliseconds in-process and never loads the full mirror
+ * reading or tree-sitter parsers.
+ */
+export function adviseFile(
+  root: string,
+  file: string,
+  text: string,
+  options?: { existing?: string; priorImports?: string },
+): FileAdviceResult {
+  const kept = loadAdvice(root);
+  if (kept === undefined) return { file, advice: [], indexPresent: false };
+  const tuning = tuningAt(root);
+  if (typeof tuning === "string") return { file, advice: [], indexPresent: true, error: tuning };
+  return forProject(root, () => {
+    const loaded: Loaded = { ...kept, tuning };
+    const custom = hasCustomMirrorsPlugin(root) ? customAdviceProvider(root) : undefined;
+    const advice =
+      custom !== undefined
+        ? custom.advise?.({
+            root,
+            file,
+            text,
+            ...(options?.existing === undefined ? {} : { existing: options.existing }),
+            ...(options?.priorImports === undefined ? {} : { priorImports: options.priorImports }),
+            index: loaded.index,
+            tuning,
+          }) ?? []
+        : adviceForCore(loaded, file, text, options?.existing ?? "", options?.priorImports);
+    return { file, advice, indexPresent: true };
+  });
 }
 
 /** Provider-shaped advice entry point for `MirrorsProvider.advise` (exported via `@posthog/coherence/plugin`). */

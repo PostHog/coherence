@@ -34,36 +34,14 @@
  */
 
 import { basename, posix } from "node:path";
+import type { EqualsChainSite, ParserSite, Shape, ValueSite } from "../../core/pure.ts";
+export type { EqualsChainSite, ParserSite, Shape, ValueSite };
 import { MANIFEST } from "../../plugins/plugin.ts";
 import { regexWords, setKey, wordsIn } from "./predicates.ts";
 import { RARITY_MIN, type Rarity } from "./rarity.ts";
 import { DERIVED, DOC_FORMS, type Exclusion, type Finding, type Restatement, type RestatementKind, type RestatementSite, type SetRef } from "./model.ts";
 import { adviceSyntaxForFile, isBuildConfigFile } from "./import-scan.ts";
 
-
-/** One place a literal value is written. */
-export interface ValueSite {
-  file: string;
-  line: number;
-  /** The variable the literal initializes, when it initializes one. */
-  bound?: string;
-  exported: boolean;
-  /** Written as a regular expression's source. */
-  regex?: boolean;
-  /** Flags on a regular expression literal, when `regex` is true. */
-  flags?: string;
-  /** Bound to a constant at the module's top level: a name another file could import. */
-  topLevel?: boolean;
-}
-
-/** A `||`-joined chain of `===` string-literal comparisons on one receiver (e.g. `e === "A" || e === "B"`). */
-export interface EqualsChainSite {
-  file: string;
-  line: number;
-  members: string[];
-  text: string;
-  bound?: string;
-}
 
 /** A module-scope string array or Set that an `===` chain may restate. */
 export interface NamedSetSite {
@@ -86,17 +64,6 @@ export interface ImportFact {
 export interface DeclaredPair {
   list: string;
   partner: string;
-}
-
-/** A type's fields as its declarations write them: an interface, or a type alias of an object type. */
-export interface Shape {
-  fields: string[];
-  /** The fields written with `?`. */
-  optional: string[];
-  /** An index signature: the type is a set keyed by its members, not a record of fields. */
-  indexed: boolean;
-  /** The named types it extends or intersects, whose fields it has too. */
-  bases: string[];
 }
 
 /** The config's restatements key, each entry matched: a glob as a file test, a pattern as a value test. */
@@ -153,15 +120,6 @@ export interface RestatementInput {
 }
 
 /** A function that reads text into a named type: the type, and the fields its guard checks. */
-export interface ParserSite {
-  file: string;
-  line: number;
-  name: string;
-  exported: boolean;
-  type: string;
-  fields: string[];
-}
-
 /**
  * HTTP's own vocabulary, which RFC 9110 and the registries define, not the
  * project: the header names and the status codes' reason phrases, compared

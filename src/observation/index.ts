@@ -4,12 +4,11 @@
  * and the adapter; this owns the mapping and the store.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
+import { spawnSync } from "../core/index.ts";
 import { realpathSync } from "node:fs";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
-import { DECLARED_NOT_READ, primaryOnly } from "../readings/scope/languages-read.ts";
-import type { EnforcementConfig } from "../enforcement/config.ts";
-import { workBinding } from "../journal/work.ts";
+import { DECLARED_NOT_READ, primaryOnly } from "../plugins/languages-read.ts";
+import { workBinding, type EnforcementConfig } from "../records/index.ts";
 import type { SpecModel } from "../spec/model.ts";
 import type { Capture } from "./capture.ts";
 import { readInterfaceMap, type InterfaceMap } from "./interfaces.ts";

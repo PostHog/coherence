@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { LANGUAGE_DUTIES, SYNTAX_SLOT_VERIFICATION } from "./check.ts";
+import { LANGUAGE_DUTIES, SYNTAX_SLOT_VERIFICATION } from "./check/check.ts";
 import { parsedOf, syntaxOf } from "./languages.ts";
 import { ADAPTER_METHODS, INTERFACE_FACTS, MANIFEST_KEYS, PLUGIN_API, SYNTAX_SLOTS, TREE_SITTER_KEYS, type PluginManifest } from "./plugin.ts";
 import { BUNDLED_DIR, readManifest } from "./registry.ts";

@@ -8,11 +8,11 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cliName, HOOK_EVENTS, REFUSE_EXIT } from "./hook.ts";
 import { budget } from "../enforcement/test-budgets.ts";
-import { PACKAGE_NAME } from "./project.ts";
+import { PACKAGE_NAME } from "../core/index.ts";
 import { ANTIGRAVITY_WRITER_MATCHER, CLAUDE_WRITER_MATCHER } from "./host-tools.ts";
 import { ANTIGRAVITY_EVENTS } from "./hook-events.ts";
 import { modInstalled, ownModLinked } from "./mod-install.ts";
-import { cli as inProcess } from "./cli-fixture.ts";
+import { cli as inProcess } from "../cli-fixture.ts";
 import { driftOf, EARLIER_SEARCH, earlierHookLines, formatCheck, formatStatus, formatUninstall, IGNORE_TEXT, install, LOCATED_PREFIX, locatedPrefix, searchesCheckoutFirst, locate, MISSING_CONTEXT, mergeHooks, NO_NODE, NOT_INSTALLED, status, stripHooks, uninstall } from "./install.ts";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts");
@@ -70,7 +70,7 @@ test("mergeHooks adds one Coherence entry per event, keeps everything else, and 
   const crowded = mergeHooks({ hooks: { Stop: foreign.map((command) => ({ hooks: [{ type: "command", command }] })) } }, { command: "npx coherence", host: "claude" });
   const stop = (crowded["hooks"] as Record<string, { hooks: { command: string }[] }[]>)["Stop"]!;
   assert.deepEqual(stop.map((e) => e.hooks[0]!.command), [...foreign, "npx coherence hook Stop"], "no foreign hook is deleted");
-  for (const command of ["npx coherence hook Stop", '"${CLAUDE_PROJECT_DIR:-.}/node_modules/.bin/coherence" hook Stop', "node src/cli.ts hook Stop", 'node "${CLAUDE_PROJECT_DIR:-.}/src/cli.ts" hook Stop', "coherence hook Stop", `${LOCATED_PREFIX} hook Stop`]) {
+  for (const command of ["npx coherence hook Stop", '"${CLAUDE_PROJECT_DIR:-.}/node_modules/.bin/coherence" hook Stop', "node src/cli.ts hook Stop", 'node "${CLAUDE_PROJECT_DIR:-.}/src/cli.ts" hook Stop', 'node "${CLAUDE_PROJECT_DIR:-.}/src/lifecycle/self-hook.ts" hook Stop', "coherence hook Stop", `${LOCATED_PREFIX} hook Stop`]) {
     const merged = mergeHooks({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } }, { command: "npx coherence", host: "claude" });
     assert.deepEqual((merged["hooks"] as Record<string, { hooks: { command: string }[] }[]>)["Stop"]!.map((e) => e.hooks[0]!.command), ["npx coherence hook Stop"], `${command} is ours and is replaced`);
   }
@@ -707,9 +707,10 @@ test("Coherence's own repository runs its own source, in its main checkout and i
   const parent = await mkdtemp(join(tmpdir(), "coherence-own-"));
   const main = join(parent, "coherence");
   try {
-    await mkdir(join(main, "src"), { recursive: true });
+    await mkdir(join(main, "src", "lifecycle"), { recursive: true });
     await writeFile(join(main, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "9.9.9" }));
-    // A stand-in for the repository's cli that says which file ran.
+    // Copy the zero-dep self-hook wrapper and provide a stand-in cli that prints which file ran.
+    await writeFile(join(main, "src", "lifecycle", "self-hook.ts"), await readFile(resolve(dirname(CLI), "lifecycle", "self-hook.ts"), "utf8"));
     await writeFile(join(main, "src", "cli.ts"), "console.log(process.argv[1]);\n");
     const installed = await cli(main, "hooks", "install", "--host", "claude");
     assert.equal(installed.status, 0, String(installed.stderr));
@@ -726,6 +727,13 @@ test("Coherence's own repository runs its own source, in its main checkout and i
       assert.equal(ran.status, 0, ran.stderr);
       assert.equal(realpathSync(ran.stdout.trim()), realpathSync(join(tree, "src", "cli.ts")), `${tree}: the tree's own cli runs`);
     }
+    // Checking out an older branch without src/lifecycle/self-hook.ts falls back to src/cli.ts without wedging hooks.
+    await rm(join(worktree, "src", "lifecycle", "self-hook.ts"));
+    const wtSettings = JSON.parse(await readFile(join(worktree, ".claude", "settings.json"), "utf8")) as { hooks: Record<string, { hooks: { command: string }[] }[]> };
+    const wtCmd = wtSettings.hooks["SessionStart"]!.at(-1)!.hooks[0]!.command;
+    const fallbackRun = spawnSync("sh", ["-c", wtCmd], { cwd: worktree, env: hostEnv("claude", worktree), input: "{}", encoding: "utf8" });
+    assert.equal(fallbackRun.status, 0, fallbackRun.stderr);
+    assert.equal(realpathSync(fallbackRun.stdout.trim()), realpathSync(join(worktree, "src", "cli.ts")), "falls back to src/cli.ts when self-hook.ts is absent");
   } finally {
     await rm(parent, { recursive: true, force: true });
   }

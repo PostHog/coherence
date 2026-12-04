@@ -29,7 +29,7 @@ import { isReplaying, mountRelief, replayRelief, stopReplay, touchRelief, type T
 import { replayFrames } from "./home-replay.ts";
 import { landConnections, mountConnections } from "./connections/mount.ts";
 import { applyUpdate, cursorsOf, mergeJournal, mergeRuns, mergeSites, parseStream } from "./updates.ts";
-import { setLanguageData } from "./language-data.ts";
+import { setLanguageData } from "../../structure/pure.ts";
 
 /** The state a snapshot carries inline; undefined in the shell, whose state the warm server serves. */
 function readEmbeddedState(): ShellState | undefined {

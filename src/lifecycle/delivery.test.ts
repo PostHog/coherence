@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cli as run } from "./cli-fixture.ts";
+import { cli as run } from "../cli-fixture.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

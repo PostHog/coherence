@@ -8,7 +8,7 @@
  * chokepoint it was asked about reads not run, never a pass.
  */
 
-import { COHERENCE_ENFORCER, type Definition, type LanguageAdapter, type Ladder, type Occasion, type Refutation, type ReferenceSite, type Resolved, type ResolveHint, type Visibility } from "../adapters/adapter.ts";
+import { COHERENCE_ENFORCER, type Definition, type LanguageAdapter, type Ladder, type Occasion, type Refutation, type ReferenceSite, type Resolved, type ResolveHint, type Visibility } from "../core/pure.ts";
 import type { LoadedPlugin, PluginTag } from "./plugin.ts";
 import { tagOf } from "./plugin.ts";
 import { moduleSyncOf } from "./registry.ts";

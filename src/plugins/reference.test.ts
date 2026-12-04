@@ -9,7 +9,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { checkPlugin, compareReference, compareText, pluginAt } from "./check.ts";
+import { checkPlugin, compareReference, compareText, pluginAt } from "./check/check.ts";
 import { BUNDLED_DIR } from "./registry.ts";
 
 const fixtures: string[] = [];

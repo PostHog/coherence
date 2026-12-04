@@ -8,15 +8,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { EntranceCandidate } from "../../adapters/entrance-candidates.ts";
-import { orientUndeclaredText } from "./undeclared.ts";
-import { coverageLine, coverageOf, groupLine } from "./entrance-coverage.ts";
+import { orientUndeclaredText } from "../../structure/index.ts";
+import { coverageLine, coverageOf, groupLine } from "../../structure/pure.ts";
 import type { InterfaceReading, ShellState, SpecComponent, SpecEntrance } from "./model.ts";
 import { answerStructure } from "../query/query.ts";
 import { flowOf } from "./structure-flow.ts";
 import { makeFixture } from "./check-fixture.ts";
 import { buildScopePage } from "./build.ts";
 import { renderMasthead, renderView } from "./shell.ts";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 
 function entrance(name: string, handler: string, file: string | undefined): SpecEntrance {
   return { name, meaning: name, handler, line: 1, handlerLine: 2, component: "src/server", file } as SpecEntrance;

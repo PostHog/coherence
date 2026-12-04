@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { ATTRIBUTE_LINES, IGNORE_TEXT } from "../lifecycle/state-files.ts";
 import { storeOf } from "../readings/scope/live.ts";
-import { PROSE_STORE_FOLDERS, STORES, STORE_FOLDERS, STORE_NAMES, storeDir, storeOfPath } from "./stores.ts";
+import { PROSE_STORE_FOLDERS, STORES, STORE_FOLDERS, STORE_NAMES, storeDir, storeOfPath } from "../records/index.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -80,12 +80,12 @@ test("every record store is committed, merged by union, followed live, read for 
   // No second list: every module takes a store's folder from the table.
   const found: string[] = [];
   for (const file of [...sources(join(REPO, "src")), ...sources(join(REPO, "plugins")), ...sources(join(REPO, ".github", "scripts"))]) {
-    if (file === join(REPO, "src", "journal", "stores.ts")) continue;
+    if (file === join(REPO, "src", "records", "stores.ts")) continue;
     // The status line imports nothing but node's own, so it spells the journal's folder itself; statusline.test.ts holds it equal to JOURNAL_DIR, which is the table's.
     if (file === join(REPO, "src", "lifecycle", "statusline.ts")) continue;
     for (const naming of secondNamings(readFileSync(file, "utf8"))) found.push(`${relative(REPO, file)}: ${naming}`);
   }
-  assert.deepEqual(found, [], "a module names a record store's folder itself instead of importing it from journal/stores.ts");
+  assert.deepEqual(found, [], "a module names a record store's folder itself instead of importing it from records/stores.ts");
 });
 
 test("a store's folder spelled as a second list is found wherever a module writes it", () => {

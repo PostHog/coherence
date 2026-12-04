@@ -53,7 +53,7 @@ export interface StatusReading {
 }
 
 /**
- * The file stem the hooks give a session (fileStemOf in src/journal/session-token.ts),
+ * The file stem the hooks give a session (fileStemOf in src/core/session-token.ts),
  * spelled here because this module imports nothing but node's own; held equal by its test.
  */
 export function statusFileStem(session: string): string {
@@ -209,7 +209,7 @@ export function readStatus(input: StatusInput): StatusReading | undefined {
   const name = fileName(session);
   for (const dir of folders) {
     for (const t of lines(join(dir, STATUS_SOURCES.hookTimes, name))) {
-      // differs on purpose from src/lifecycle/hook-latency.ts:parseHookTimes: reads only event and ms, the two the status line sums, and imports node alone
+      // differs on purpose from src/core/hook-times.ts:parseHookTimes: reads only event and ms, the two the status line sums, and imports node alone
       const time = t as { event?: unknown; ms?: unknown };
       if (typeof time.event !== "string" || typeof time.ms !== "number" || !STATUS_TOOL_HOOKS.has(time.event)) continue;
       calls += 1;

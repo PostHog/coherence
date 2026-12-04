@@ -25,14 +25,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { userCacheDir } from "../lifecycle/user-dir.ts";
+import { userCacheDir, type Declares } from "../core/index.ts";
+export type { Declares };
 import { userInfo } from "node:os";
 import { createRequire } from "node:module";
-import { Language, Parser, Query, type Node, type QueryMatch, type Tree } from "web-tree-sitter";
+import type { Language, Node, Parser, Query, QueryMatch, Tree } from "web-tree-sitter";
 import type { LoadedPlugin, TreeSitterManifest } from "./plugin.ts";
-
-/** What a declaration declares, as the observation's interface reading names it. */
-export type Declares = "body" | "value" | "type" | "unknown";
 
 /** One imported name, or a whole module, as the plugin's queries read it. */
 export interface TreeImport {
@@ -119,14 +117,23 @@ const PREDICATES = ["not-parent-type?"] as const;
 /** A capture the queries keep for a predicate alone. */
 const ownCapture = (name: string): boolean => name.startsWith("_");
 
+type WebTreeSitter = typeof import("web-tree-sitter");
+let wts: WebTreeSitter | undefined;
 let started: Promise<void> | undefined;
 let ready = false;
 
 /** Start the parser runtime: once per process, before any reading of a language read through a parser. */
 export function startParsers(): Promise<void> {
-  started ??= Parser.init().then(() => {
-    ready = true;
-  });
+  started ??= import("web-tree-sitter")
+    .then(async (mod) => {
+      await mod.Parser.init();
+      wts = mod;
+      ready = true;
+    })
+    .catch((error) => {
+      started = undefined;
+      throw error;
+    });
   return started;
 }
 
@@ -206,7 +213,13 @@ export function treeReaderOf(plugin: LoadedPlugin, root?: string): TreeReader | 
   const key = `${plugin.dir}\u0000${root ?? ""}`;
   let reader = readers.get(key);
   if (reader === undefined) {
-    if (!ready) throw new Error(`plugin ${plugin.name} reads its language through a parser, and the parser runtime is not started: await startParsers() (src/plugins/syntax-trees.ts) before a reading, as the CLI does`);
+    if (!ready) {
+      const error = new Error(`plugin ${plugin.name} reads its language through a parser, and the parser runtime is not started: await startParsers() (src/plugins/syntax-trees.ts) before a reading, as the CLI does`) as Error & { code: string };
+      error.code = "COHERENCE_PARSERS_NOT_STARTED";
+      const log = (globalThis as Record<symbol, unknown>)[Symbol.for("coherence.parser.notStarted")];
+      if (Array.isArray(log)) log.push({ plugin: plugin.name, message: error.message });
+      throw error;
+    }
     let parser = compiled.get(plugin.dir);
     if (parser === undefined) {
       parser = compile(plugin, plugin.manifest.treeSitter);
@@ -328,6 +341,7 @@ export function staleParsesNotice(now: number = Date.now()): string {
 }
 
 function compile(plugin: LoadedPlugin, declared: TreeSitterManifest): Compiled {
+  const { Language, Parser, Query } = wts!;
   // Each file read once, and the fingerprint digests the very bytes compiled, so an edit between two reads files no parse under the wrong one.
   const files = new Map<string, Buffer<ArrayBuffer>>();
   const read = (path: string): Buffer<ArrayBuffer> => {

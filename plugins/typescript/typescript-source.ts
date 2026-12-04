@@ -7,7 +7,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 import { posix, resolve } from "node:path";
-import { isSourceFile, toRelative, type ModuleResolution } from "../../src/plugins/api.ts";
+import { isSourceFile, toRelative, type ModuleResolution } from "../../src/plugins/sdk/api.ts";
 import { specifierCandidates } from "./typescript.ts";
 import { INDEX_EXTENSIONS, TYPESCRIPT_EXTENSIONS } from "./module-extensions.ts";
 

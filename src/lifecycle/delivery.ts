@@ -17,12 +17,11 @@ import { openEscalations } from "../journal/read.ts";
 import { loadOrders } from "../journal/work.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { CONTEXT_BUDGET, HOOK_EVENTS, changedFiles, gapReading, startReading, type GapReading, type HookEvent } from "./hook.ts";
-import { readGapBaseline } from "../readings/scope/gaps.ts";
-import { busiestFolder, undeclaredNow } from "../readings/scope/undeclared.ts";
+import { gapBaselined, readGapBaseline } from "../readings/scope/gaps.ts";
+import { busiestFolder, undeclaredNow } from "../structure/index.ts";
 import type { HostStatus } from "./install.ts";
-import { loadProjectLexicons } from "./project.ts";
-import { attention, type Coverage } from "./lexicon-coverage.ts";
-import { deliveredText } from "./lexicon.ts";
+import { deliveredText, loadProjectLexicons, type Coverage } from "../lexicon/index.ts";
+import { attention } from "../lexicon/work.ts";
 
 export type Reading = "orient" | "peer feed" | "practice" | "regulate";
 
@@ -87,11 +86,11 @@ function gapSignal(root: string, gaps: GapReading): string {
   if (gaps.now === undefined) {
     const last = gaps.last!;
     const baseline = readGapBaseline(root);
-    const open = last.gaps.filter((g) => baseline === undefined || !baseline.entrances.has(`${g.component}\u0000${g.name}`)).length;
+    const open = last.gaps.filter((g) => !gapBaselined(baseline, g)).length;
     return `spec gaps: ${plural(open, "entrance")} with no traced control named from the reading before the latest changes (${last.at.slice(0, 16).replace("T", " ")} UTC), less those the spec now closes${gaps.refreshing ? "; a new reading is under way" : ""}`;
   }
   const baseline = readGapBaseline(root);
-  const open = gaps.now.gaps.filter((g) => baseline === undefined || !baseline.entrances.has(`${g.component}\u0000${g.name}`)).length;
+  const open = gaps.now.gaps.filter((g) => !gapBaselined(baseline, g)).length;
   return `spec gaps: ${plural(open, "entrance")} with no traced control named${baseline === undefined ? "" : `, ${plural(gaps.now.gaps.length - open, "more")} held by the adoption baseline`} (reading of ${gaps.now.at.slice(0, 16).replace("T", " ")} UTC)`;
 }
 

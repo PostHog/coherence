@@ -47,8 +47,40 @@
   },
   "exports": {
     "./plugin": {
-      "types": "./dist/plugins/api.d.ts",
-      "default": "./dist/plugins/api.js"
+      "types": "./dist/plugins/sdk/api.d.ts",
+      "default": "./dist/plugins/sdk/api.js"
+    },
+    "./records": {
+      "types": "./dist/records/index.d.ts",
+      "default": "./dist/records/index.js"
+    },
+    "./records/pure": {
+      "types": "./dist/records/pure.d.ts",
+      "default": "./dist/records/pure.js"
+    },
+    "./lexicon": {
+      "types": "./dist/lexicon/index.d.ts",
+      "default": "./dist/lexicon/index.js"
+    },
+    "./structure": {
+      "types": "./dist/structure/index.d.ts",
+      "default": "./dist/structure/index.js"
+    },
+    "./structure/pure": {
+      "types": "./dist/structure/pure.d.ts",
+      "default": "./dist/structure/pure.js"
+    },
+    "./mirrors": {
+      "types": "./dist/readings/mirrors/index.d.ts",
+      "default": "./dist/readings/mirrors/index.js"
+    },
+    "./boundaries": {
+      "types": "./dist/economy/boundaries.d.ts",
+      "default": "./dist/economy/boundaries.js"
+    },
+    "./hooks": {
+      "types": "./dist/lifecycle/contributors.d.ts",
+      "default": "./dist/lifecycle/contributors.js"
     },
     "./package.json": "./package.json",
     "./dist/*": "./dist/*"
@@ -62,6 +94,7 @@
     "docs/enforcement.md",
     "docs/spec.md",
     "docs/plugins.md",
+    "docs/recomposition.md",
     "docs/setup.md",
     "docs/tour.md",
     "docs/telemetry.md",

@@ -48,23 +48,22 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { execFileSync } from "../../lifecycle/work-meter.ts";
+import { execFileSync } from "../../core/index.ts";
 import { basename, join } from "node:path";
 import { configIgnore, projectFiles } from "../../adapters/project-files.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { loadRuns } from "../../enforcement/record.ts";
-import { isSourceFile } from "../../economy/source.ts";
+import { isSourceFile } from "../../adapters/source.ts";
 import { isBasisFile } from "../../plugins/languages.ts";
 import { loadJournal } from "../../journal/store.ts";
 import { decide } from "../../journal/verbs.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { loadSpecModel, type SpecModel } from "../../spec/model.ts";
 import { loadSpec } from "./build.ts";
-import { boundsOf, withinBounds } from "./component-interfaces.ts";
+import { boundsOf, withinBounds } from "../../structure/index.ts";
 import type { InterfaceReading, ShellState } from "./model.ts";
-import { writeAtomically } from "./shared-structure.ts";
-import { STRUCTURE_DIR, refreshUnderWay } from "./background-refresh.ts";
-export { STRUCTURE_DIR, refreshInBackground, refreshUnderWay, structureRefreshFoundNoServer, structureRefreshSlot } from "./background-refresh.ts";
+import { writeAtomically } from "../../core/index.ts";
+import { STRUCTURE_DIR, refreshUnderWay } from "../../structure/refresh.ts";
 import { flowOf, flowUntrusted, type FlowModel } from "./structure-flow.ts";
 
 /** Where the recorded reading, the refresh marker and the per-session snapshots live: transient, never committed. */
@@ -341,6 +340,11 @@ export interface GapBaseline {
   id: string;
   /** Entrances by component and name, keyed as key(). */
   entrances: Set<string>;
+}
+
+/** Whether a spec gap is held by the adoption baseline, keyed through this module's single key format. */
+export function gapBaselined(baseline: GapBaseline | undefined, gap: Pick<Gap, "component" | "name">): boolean {
+  return baseline !== undefined && baseline.entrances.has(key(gap.component, gap.name));
 }
 
 function parseBaseline(id: string, json: string): Set<string> {

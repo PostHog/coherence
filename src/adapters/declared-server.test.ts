@@ -19,7 +19,7 @@ import { after, before, test } from "node:test";
 import { DeclaredAdapter } from "../../plugins/declared/declared.ts";
 import { locateServer } from "../../plugins/typescript/typescript.ts";
 import { checkChokepoint } from "../enforcement/check.ts";
-import { DEFAULT_TEST_FOLDERS } from "../enforcement/config.ts";
+import { DEFAULT_TEST_FOLDERS } from "../records/index.ts";
 
 const RENDER_BYPASS = `import { SECRET_COLUMNS, seal } from "../store/secrets.js";\nexport function render(row: Record<string, unknown>) { return JSON.stringify({ sealed: seal(row), leaked: SECRET_COLUMNS }); }\n`;
 const RENDER_CLEAN = `import { seal } from "../store/secrets.js";\nexport function render(row: Record<string, unknown>) { return JSON.stringify(seal(row)); }\n`;

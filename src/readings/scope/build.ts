@@ -24,7 +24,7 @@
  */
 
 import { readHowItWorks } from "./how-it-works.ts";
-import { readAllSaid } from "../../lifecycle/hook-said.ts";
+import { readAllSaid } from "../../records/index.ts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -33,21 +33,21 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { instrumentFor } from "../../adapters/index.ts";
 import { languageDataTable } from "../../plugins/languages.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import type { LoadedPlugin } from "../../plugins/plugin.ts";
 import { loadRuns } from "../../enforcement/record.ts";
 import { loadJournal } from "../../journal/store.ts";
 import { keptDeclines, tuningAt, tuningProposals } from "../mirrors/advice.ts";
 import { lastMirrorsScope } from "../mirrors/recorded.ts";
 import { WORK_DIR, foldOrders, loadWork as loadWorkRecords, workDir } from "../../journal/work.ts";
-import { COHERENCE_LEXICON, projectLexiconPath } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON, parseLexiconDocument as parseLexicon, projectLexiconPath } from "../../lexicon/index.ts";
 import { loadSpecModel, projectPractices, type SpecModel } from "../../spec/model.ts";
 import { KERNEL_PREFIX } from "../../spec/practices.ts";
 import { pageCoverage } from "./coverage-reading.ts";
 import type { ReliefReading } from "../relief/relief.ts";
 import type { ReliefLayout } from "./relief/layout.ts";
 import { windowJournal, windowRuns } from "./derive.ts";
-import { parseLexicon, type CoverageUnread, type Lexicon, type LexiconCoverage, type InterfaceReading, type Ladder, type PracticesData, type LadderRung, type Layer, type ShellState, type SpecData, type StructurePreview, type WorkData } from "./model.ts";
+import type { CoverageUnread, Lexicon, LexiconCoverage, InterfaceReading, Ladder, PracticesData, LadderRung, Layer, ShellState, SpecData, StructurePreview, WorkData } from "./model.ts";
 import { DEFAULT_VIEW, VIEWS } from "./shell.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));

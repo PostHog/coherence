@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { HOST_FOLDER } from "../lifecycle/hosts.ts";
+import { HOST_FOLDER } from "../core/index.ts";
 import { entranceName } from "../scaffold/entrances.ts";
 import { NEXT_ROUTE_METHODS, REMIX_ROUTE_EXPORTS } from "./entrance-candidates.ts";
 import { CONCATENATED, OWN_KEYS, SETUP_KEYS, TEST_KEYS } from "./project-config.ts";
@@ -66,7 +66,7 @@ test("the config's key groups, the hosts' folders and the route exports are each
   assert.deepEqual(sorted(keysIn(perSetup)), sorted(SETUP_KEYS), "the per-setup sentence names exactly the setup keys");
 
   // A test setup is read through the setup keys alone.
-  const reader = readFileSync(join(REPO, "src", "enforcement", "config.ts"), "utf8");
+  const reader = readFileSync(join(REPO, "src", "records", "config.ts"), "utf8");
   const setupReader = reader.slice(reader.indexOf("function testSetupOf"), reader.indexOf("export function readEnforcementConfig"));
   const read = new Set([...setupReader.matchAll(/record\["([A-Za-z]+)"\]/g)].map((m) => m[1]!));
   assert.deepEqual(sorted(read), sorted(SETUP_KEYS), "testSetupOf reads every setup key and no other");
@@ -89,6 +89,6 @@ test("the config's key groups, the hosts' folders and the route exports are each
     const at = relative(REPO, file);
     const code = readFileSync(file, "utf8");
     if (at !== "src/adapters/entrance-candidates.ts") assert.doesNotMatch(code, new RegExp(methods), `${at} writes the route methods out by hand`);
-    if (at !== "src/lifecycle/hosts.ts") for (const folder of Object.values(HOST_FOLDER)) assert.doesNotMatch(code, new RegExp(`["']\\${folder}["'/]`), `${at} names ${folder} by hand`);
+    if (at !== "src/core/hosts.ts") for (const folder of Object.values(HOST_FOLDER)) assert.doesNotMatch(code, new RegExp(`["']\\${folder}["'/]`), `${at} names ${folder} by hand`);
   }
 });

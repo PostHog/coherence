@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { journalVerbs, type Io } from "../journal/cli.ts";
+import { journalVerbs } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { specBlock } from "./hook.ts";
 import { HOOK_TIMES_DIR, hookTimes, recordHookTime } from "./hook-latency.ts";
 

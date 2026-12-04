@@ -13,7 +13,7 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { posix, resolve } from "node:path";
-import type { ModuleResolution } from "../../src/plugins/api.ts";
+import type { ModuleResolution } from "../../src/plugins/sdk/api.ts";
 
 /** Whether a Go identifier is exported: its first character is an upper-case letter. */
 export function exported(name: string): boolean {

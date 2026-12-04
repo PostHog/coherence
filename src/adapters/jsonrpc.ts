@@ -9,7 +9,7 @@
  * and are otherwise ignored.
  */
 
-import { countWork, spawn, type ChildProcess } from "../lifecycle/work-meter.ts";
+import { countWork, spawn, type ChildProcess } from "../core/index.ts";
 
 interface Pending {
   resolve: (value: unknown) => void;

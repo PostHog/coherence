@@ -3,8 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { CANDIDATE_RULES, groupLine, RULE_PLURALS } from "./entrance-coverage.ts";
-import { rulesText } from "./undeclared.ts";
+import { CANDIDATE_RULES, groupLine, RULE_PLURALS } from "../../structure/pure.ts";
+import { rulesText } from "../../structure/index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..", "..");
@@ -22,7 +22,7 @@ test("every detection rule says its own plural, and a count of entrances by rule
   for (const { rule, plural } of rules) byRule.set(rule, (byRule.get(rule) ?? new Set()).add(plural));
   for (const [rule, plurals] of byRule) assert.equal(plurals.size, 1, `${rule} has one plural`);
   // No module keeps a table of plurals of its own.
-  const source = readFileSync(join(HERE, "entrance-coverage.ts"), "utf8");
+  const source = readFileSync(resolve(HERE, "..", "..", "structure", "entrance-coverage.ts"), "utf8");
   assert.doesNotMatch(source, /RULE_PLURALS[^=]*=\s*\{/, "RULE_PLURALS is derived from the rules, not written out");
 });
 

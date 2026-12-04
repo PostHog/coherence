@@ -56,7 +56,7 @@ import {
   type ServerLocation,
   type StagedSite,
   type Visibility,
-} from "../../src/plugins/api.ts";
+} from "../../src/plugins/sdk/api.ts";
 import { exported, importPathOf, packageClause } from "./go-source.ts";
 import manifest from "./plugin.json" with { type: "json" };
 

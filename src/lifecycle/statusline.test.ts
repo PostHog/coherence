@@ -10,7 +10,7 @@ import { DEFAULT_LATENCY_BUDGET, HOOK_TIMES_DIR } from "./hook-latency.ts";
 import { PRACTICES_DIR } from "./practice-delivery.ts";
 import { serverPaths } from "../enforcement/server.ts";
 import { readStatus, STATUS_DEFAULT_BUDGET, STATUS_SOURCES, STATUS_TOOL_HOOKS, statusShard, statusText } from "./statusline.ts";
-import { SHARD_SUFFIX } from "../journal/stores.ts";
+import { SHARD_SUFFIX } from "../records/index.ts";
 import { TOOL_HOOKS } from "./hook-events.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -111,7 +111,7 @@ test("the status line links the live Scope page while its warm server answers, n
 });
 
 test("the status line names a session's files as the hooks do", async () => {
-  const { fileStemOf } = await import("../journal/session-token.ts");
+  const { fileStemOf } = await import("../core/index.ts");
   const { statusFileStem } = await import("./statusline.ts");
   for (const session of ["11c93d87-0407-4ce7-9a27-189f3a835bb6", "agent:a1/b", "..", ".", "", ".hidden", "x".repeat(200)]) assert.equal(statusFileStem(session), fileStemOf(session), JSON.stringify(session));
 });

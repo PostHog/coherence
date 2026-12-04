@@ -19,7 +19,7 @@ import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import { parseSpec } from "../spec/grammar.ts";
 import { checkChokepoint } from "./check.ts";
 import { formatRun } from "./cli.ts";
-import { readEnforcementConfig } from "./config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { performRun } from "./run.ts";
 import { answer } from "../readings/query/query.ts";
 import { DEFAULTS, scopeState } from "../readings/scope/build.ts";

@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { TypeScriptAdapter, locateServer } from "../../plugins/typescript/typescript.ts";
 import { checkChokepoint, classifySite } from "./check.ts";
-import { readEnforcementConfig } from "./config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { budget } from "./test-budgets.ts";
 
 const JSCONFIG = `{ "compilerOptions": { "allowJs": true, "checkJs": false, "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext", "noEmit": true }, "include": ["src/**/*.mjs"] }`;

@@ -1,6 +1,7 @@
 # Economy
 
 The context closure of a change, the read traces that record what sessions actually loaded, calibrate over the two with an automatic outcome label, and mass: total and unreached, unreached first.
+layer: engines
 
 ## invariants
 - reach by either enforcement: Unreached mass counts a file reached when an invariant's chokepoint or its totality oracle reaches it, and says plainly which totality oracles could not be asked.
@@ -91,4 +92,26 @@ The context closure of a change, the read traces that record what sessions actua
   via: an import that resolves to a module joins, of its files, those that declare the name it imports, and every one when it imports the module whole or no file declares the name
   because: four plugins picked one file of a module four ways, and every one missed a file the importer used: the blind Swift plugins reached Row.swift or Secrets.swift for an import of Store whose names live in both (d-cb7829df, c-38a1baae)
   refuted: made an import of a module join the module's first file alone, as Go's and two blind Swift plugins' rules did (src/economy/source.ts importsOf) -> "an import that resolves to a module joins, of its files, those that declare the name it imports, and every one when it imports the module whole or no file declares the name" went red in syntax-trees.test.ts on its own assertion (a name joins the file that declares it, and no other); restored from a copy, byte for byte, green batched and alone (2026-10-26)
+  kinds: none
+- component cycles detected without config: Component-level import cycles are reported as boundary findings by default even when no file-level cycle and no ## layers declaration exists.
+  over: every component pair with mutual cross-component imports across distinct files
+  via: detects component-level cycles even with zero file-level cycle and zero layer config
+  because: file-level cycle checks miss component cycles where A/one imports B/two and B/three imports A/four; catching component cycles by default stops architectural mud before any layer rules are declared
+  crossing: project-source -> reading
+  refuted: skipped findComponentCycles in analyzeBoundaries when no ## layers are declared -> "detects component-level cycles even with zero file-level cycle and zero layer config" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
+  kinds: none
+- boundary baseline only shrinks: A recorded boundary baseline freezes pre-existing findings in the journal, catches any new violating import immediately, and can only shrink on subsequent baseline records unless retracted.
+  over: every sequence of boundary baseline decisions in the journal
+  via: shrink-only journal baseline freezes existing findings, catches new ones, and shrinks on cleanup
+  because: brownfield repositories adopt boundaries by freezing legacy coupling; a baseline that widened silently would let agents grow coupling without failing checks
+  crossing: record -> reading
+  refuted: let readBoundaryBaseline and recordBoundaryBaseline replace rather than intersect prior baseline keys so a new finding widens the baseline -> "shrink-only journal baseline freezes existing findings, catches new ones, and shrinks on cleanup" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
+  kinds: none
+- write-time boundary steering warns before landing and refuses at subagent stop: PreToolUse names component cycles, upward layer imports, and internal surface reach-ins before the write lands, and SubagentStop refuses when an unbaselined boundary violation remains in changed files.
+  over: every PreToolUse write and SubagentStop check against declared layers, exposed surfaces, and component reliance
+  via: PreToolUse warns before bad import lands, and SubagentStop refuses until fixed
+  because: steering at the moment an import line is written costs seconds to fix, while refusing at SubagentStop ensures a subagent cannot leave unbaselined coupling behind
+  crossing: project-source -> reading
+  refuted: suppressed boundaryBeforeWrite in PreToolUse so bad imports are not warned before landing -> "PreToolUse warns before bad import lands, and SubagentStop refuses until fixed" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
+  refuted: removed boundary.owed from SubagentStop refusal condition so unbaselined boundary violations do not refuse -> "PreToolUse warns before bad import lands, and SubagentStop refuses until fixed" went red in boundaries.test.ts; restored byte for byte (cmp), green (2026-12-03)
   kinds: none

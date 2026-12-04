@@ -16,31 +16,27 @@ import { sessionText } from "../journal/shard-fixture.ts";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { test } from "node:test";
 import { budget } from "../enforcement/test-budgets.ts";
 import { fileURLToPath } from "node:url";
 import { runHook, type HookEvent, type HookInput } from "./hook.ts";
-import { closeWork, countWork, lastHookWork, openWork, projectSized as projectSizedLine, type Work } from "./work-meter.ts";
+import { closeWork, countWork, lastHookWork, openWork, projectSized as projectSizedLine, userCacheDir, type Work } from "../core/index.ts";
 import { sizedProject, type SizedProject } from "./size-fixture.ts";
 import { countingFs, type FsCount } from "./fs-count-fixture.ts";
 import { countingGit } from "../adapters/git-count-fixture.ts";
-import { lexiconCoverage } from "./lexicon-coverage.ts";
-import { loadLexicon } from "./lexicon.ts";
-import { COHERENCE_LEXICON } from "./project.ts";
-import { cacheDir } from "./kept-parse.ts";
-import { currentReading, treeKeys } from "./vocabulary-state.ts";
-import { loadProjectLexicons } from "./project.ts";
-import { pendingCandidates } from "./lexicon-cli.ts";
+import { COHERENCE_LEXICON, loadLexicon, loadProjectLexicons } from "../lexicon/index.ts";
+import { currentReading, lexiconCoverage, pendingCandidates, treeKeys } from "../lexicon/work.ts";
+import { cacheDir } from "../records/index.ts";
 import { appendRun, entryKey, latestByEnforcement, loadRuns, parseLine, type RunRecord } from "../enforcement/record.ts";
-import { latestSeeing, RunIndexUnavailable } from "../enforcement/run-index.ts";
+import { latestSeeing, RunIndexUnavailable } from "../records/index.ts";
 import { chokepointIndex } from "../spec/model.ts";
 import { peerFeed, writeCursor } from "../journal/feed.ts";
 import { appendRecord } from "../journal/store.ts";
 import type { JournalRecord } from "../journal/record.ts";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
-import { SHARD_SUFFIX } from "../journal/stores.ts";
+import { SHARD_SUFFIX } from "../records/index.ts";
 
 const SESSION = "sized";
 
@@ -118,7 +114,8 @@ function family(key: string): string {
     .replace(/note-\d+/g, "note-N")
     .replace(/part-\d+/g, "part-N")
     .replace(/\/h\d+\.jsonl/g, "/hN.jsonl")
-    .replace(new RegExp(SHARD_SUFFIX.source, "g"), ".<token>.$1");
+    .replace(new RegExp(SHARD_SUFFIX.source, "g"), ".<token>.$1")
+    .replace(/\.\d+\.[0-9a-f]+\.tmp\b/g, ".<pid>.<rand>.tmp");
 }
 
 /** A call's work as weights by family: what the budget is judged on. */
@@ -181,6 +178,9 @@ async function atBothSizes<T>(body: (project: SizedProject) => Promise<T>): Prom
       // The session's start: its full reading keeps the vocabulary an edit reads, its baseline and its feed cursor.
       const start = await runHook("SessionStart", { session_id: SESSION, cwd: project.root }, project.root, {});
       start.commit?.();
+      // Start each size's tool-use measurements with an empty kept-parse store so a shard folder populated by 1× or by 10×'s SessionStart does not turn a cold ENOENT lstat into a warm hit only at 10×.
+      const xdgCache = process.env["XDG_CACHE_HOME"];
+      if (xdgCache !== undefined && basename(xdgCache).startsWith("cg-cache-")) rmSync(join(userCacheDir(), "parses"), { recursive: true, force: true });
       out.push(await body(project));
     } finally {
       rmSync(project.top, { recursive: true, force: true });

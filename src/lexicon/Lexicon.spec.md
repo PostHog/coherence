@@ -1,0 +1,13 @@
+# Lexicon
+
+The vocabulary engine: parsing and strict document validation, rejected-name checking, corpus vocabulary coverage and kept incremental index, nomination, inflection, well-known names, recency ranking, and proposal/apply maintenance.
+layer: engines
+exposes: index.ts, work.ts
+
+## invariants
+- lexicon engine stays inside layer engines: Every production module under src/lexicon/ imports only within the layer bounds declared by Coherence.spec.md and component specs (never a hand list) and never imports ./index.ts or ./work.ts; neither exposed surface exports collectFiles or readCorpus at runtime (even via export *) or carries dead value re-exports unused outside src/lexicon/; a no-write PreToolUse hook loads no heavy lexicon module and hook-command.ts loads no lexicon module; COHERENCE_LEXICON and WELL_KNOWN_FILE resolve to existing files on disk; closureOf refuses missing cache-key entries; and every relative src/ import in bench/**/*.ts resolves on disk.
+  over: every production module under src/lexicon/, the runtime exports of src/lexicon/index.ts and src/lexicon/work.ts, a no-write PreToolUse hook's loaded module set, COHERENCE_LEXICON, WELL_KNOWN_FILE, closureOf in code-fingerprint.ts, and every relative src/ import under bench/
+  via: src/lexicon/ stays inside layer engines, keeps collectFiles and heavy modules off the light hook path, carries no dead surface exports, resolves its shipped data files, refuses missing fingerprint entries, and breaks no bench imports
+  because: extracting src/lexicon/ out of src/lifecycle/ must preserve hook startup latency by keeping heavy corpus/coverage/maintenance modules behind work.ts, avoid dead surface exports, prevent export * from bypassing the collectFiles/readCorpus chokepoint, rely on declared layers instead of a hand-listed allowlist, and catch moved cache-key entries and out-of-typecheck bench imports loudly rather than silently
+  refuted: used export * from ./check.ts in src/lexicon/work.ts, leaking collectFiles at runtime -> "src/lexicon/ stays inside layer engines, keeps collectFiles and heavy modules off the light hook path, carries no dead surface exports, resolves its shipped data files, refuses missing fingerprint entries, and breaks no bench imports" went red in lexicon-boundary.test.ts on its own runtime export assertion (src/lexicon/work.ts must not export the protected collectFiles symbol); restored, green batched and alone (2026-12-04). Earlier: re-exported collectFiles from ./check.ts in src/lexicon/index.ts -> went red in lexicon-boundary.test.ts; restored, green (2026-12-03)
+  kinds: none
