@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -753,6 +753,64 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       });
       assert.equal(advised.length, 1);
       assert.ok(advised[0]!.text.includes("promote `RETRY_HEADER`"), `expected promote guidance, got: ${advised[0]!.text}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("SubagentStop fails closed when the baseline file is corrupt or missing, and inline decisions cannot widen it", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const A = B;\n',
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
+      },
+      true,
+    );
+    try {
+      const raw = analyzeBoundaries(dir, { raw: true });
+      recordBoundaryBaseline(dir, raw, { session: "s-fail-closed", agent: "tester" });
+      const baselinePath = join(dir, BASELINE_FILE);
+      const original = readFileSync(baselinePath, "utf8");
+
+      // Corrupt baseline file: SubagentStop must fail closed (exit 2) with Boundaries: error output.
+      writeFileSync(baselinePath, "{x");
+      const corrupt = await runHook("SubagentStop", { cwd: dir, session_id: "s-corrupt", agent_type: "subagent" }, dir);
+      assert.equal(corrupt.exit, 2, `corrupt baseline must refuse at SubagentStop: ${corrupt.stderr}`);
+      assert.ok(corrupt.stderr.includes("Boundaries:"), `expected Boundaries section, got: ${corrupt.stderr}`);
+      assert.ok(!corrupt.stderr.includes("retract it and take the baseline again"), `error must not instruct retracting baseline: ${corrupt.stderr}`);
+
+      // Deleted baseline file: SubagentStop must still fail closed (exit 2).
+      rmSync(baselinePath);
+      const missing = await runHook("SubagentStop", { cwd: dir, session_id: "s-missing", agent_type: "subagent" }, dir);
+      assert.equal(missing.exit, 2, `missing baseline must refuse at SubagentStop: ${missing.stderr}`);
+      assert.ok(missing.stderr.includes("Boundaries:"), `expected Boundaries section, got: ${missing.stderr}`);
+      assert.ok(!missing.stderr.includes("retract it and take the baseline again"), `error must not instruct retracting baseline: ${missing.stderr}`);
+
+      // Restore valid baseline file, then try widening with an inline decision: must throw and refuse at SubagentStop.
+      writeFileSync(baselinePath, original);
+      assert.equal(readBoundaryBaseline(dir)?.keys.size, 2);
+      decide(
+        [
+          'boundaries baseline {"version":1,"keys":["k1","k2","k3"]}',
+          "--over",
+          "none",
+          "--because",
+          "attempt inline widening",
+          "--session",
+          "s-widen",
+          "--agent",
+          "tester",
+        ],
+        { cwd: dir, now: () => new Date() },
+      );
+      assert.throws(() => readBoundaryBaseline(dir), /widened/);
+      const widened = await runHook("SubagentStop", { cwd: dir, session_id: "s-widen", agent_type: "subagent" }, dir);
+      assert.equal(widened.exit, 2, `widened inline baseline must refuse at SubagentStop: ${widened.stderr}`);
+      assert.ok(widened.stderr.includes("widened"), `expected widening error, got: ${widened.stderr}`);
+      assert.ok(!widened.stderr.includes("retract it and take the baseline again"), `error must not instruct retracting baseline: ${widened.stderr}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -356,7 +356,7 @@ function parseBaselineJson(id: string, json: string): Set<string> {
   try {
     value = JSON.parse(json);
   } catch {
-    throw new Error(`boundaries baseline ${id} is unreadable; retract it and take the baseline again`);
+    throw new Error(`boundaries baseline ${id} is unreadable; restore the verified baseline instead of replacing it`);
   }
   const keys = new Set<string>();
   const record = (value ?? {}) as Record<string, unknown>;
@@ -372,12 +372,12 @@ function readBaselineFile(root: string, id: string, relFile: string, expectedHas
   try {
     text = readFileSync(full, "utf8");
   } catch {
-    throw new Error(`boundaries baseline ${id} references missing ${relFile}; retract it and take the baseline again`);
+    throw new Error(`boundaries baseline ${id} references missing ${relFile}; restore ${relFile} from version control rather than replacing the baseline`);
   }
   const keys = parseBaselineJson(id, text);
   const sorted = [...keys].sort();
   if (sorted.length !== expectedCount || baselineKeysHash(sorted) !== expectedHash) {
-    throw new Error(`boundaries baseline ${id} does not match ${relFile} (expected ${expectedCount} keys, sha256:${expectedHash}); retract it and take the baseline again`);
+    throw new Error(`boundaries baseline ${id} does not match ${relFile} (expected ${expectedCount} keys, sha256:${expectedHash}); restore ${relFile} from version control rather than editing it`);
   }
   return keys;
 }
@@ -396,7 +396,7 @@ export function readBoundaryBaseline(root: string): BoundaryBaseline | undefined
     if (fileMatch !== null) {
       const count = Number(fileMatch[3]!);
       if (lastCount !== undefined && count > lastCount) {
-        throw new Error(`boundaries baseline ${r.id} widened from ${lastCount} to ${count} keys; retract it and take the baseline again`);
+        throw new Error(`boundaries baseline ${r.id} widened from ${lastCount} to ${count} keys; baselines only shrink — revert the widening decision`);
       }
       latestFile = { id: r.id, hash: fileMatch[2]!, count, file: fileMatch[4]! };
       lastCount = count;
@@ -406,10 +406,19 @@ export function readBoundaryBaseline(root: string): BoundaryBaseline | undefined
     const inlineMatch = BOUNDARY_BASELINE_CHOSE.exec(r.chose);
     if (inlineMatch !== null) {
       const next = parseBaselineJson(r.id, inlineMatch[1]!);
-      inlineEffective = {
-        id: r.id,
-        keys: inlineEffective === undefined ? next : new Set([...inlineEffective.keys].filter((k) => next.has(k))),
-      };
+      if (lastCount !== undefined && next.size > lastCount) {
+        throw new Error(`boundaries baseline ${r.id} widened from ${lastCount} to ${next.size} keys; baselines only shrink — revert the widening decision`);
+      }
+      if (lastKind === "file" && latestFile !== undefined) {
+        const priorFileKeys = readBaselineFile(root, latestFile.id, latestFile.file, latestFile.hash, latestFile.count);
+        const base = inlineEffective === undefined ? priorFileKeys : new Set([...priorFileKeys].filter((k) => inlineEffective!.keys.has(k)));
+        inlineEffective = { id: r.id, keys: new Set([...base].filter((k) => next.has(k))) };
+      } else {
+        inlineEffective = {
+          id: r.id,
+          keys: inlineEffective === undefined ? next : new Set([...inlineEffective.keys].filter((k) => next.has(k))),
+        };
+      }
       lastCount = inlineEffective.keys.size;
       lastKind = "inline";
     }

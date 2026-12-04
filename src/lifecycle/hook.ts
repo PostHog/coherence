@@ -672,8 +672,17 @@ async function boundaryAfterWrite(root: string, written: readonly string[]): Pro
 
 /** Boundary check at Stop / SubagentStop over changed files; recomputes exact boundaries and refreshes the cache. */
 async function boundaryStopText(root: string, changed: readonly string[], walls: readonly Unable[], model?: SpecModel): Promise<{ text: string; owed: number }> {
-  if (changed.length === 0) return { text: "", owed: 0 };
   if (model !== undefined && model.components.length < 2) return { text: "", owed: 0 };
+  if (changed.length === 0) {
+    try {
+      const { readBoundaryBaseline } = await import("../economy/boundaries.ts");
+      readBoundaryBaseline(root);
+      return { text: "", owed: 0 };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { text: `  [error] ${detail}`, owed: 1 };
+    }
+  }
   try {
     const { analyzeBoundaries } = await import("../economy/boundaries.ts");
     const { importsOf } = await import("../economy/source.ts");
@@ -721,8 +730,9 @@ async function boundaryStopText(root: string, changed: readonly string[], walls:
       }
     }
     return { text: lines.join("\n"), owed };
-  } catch {
-    return { text: "", owed: 0 };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { text: `  [error] ${detail}`, owed: 1 };
   }
 }
 
@@ -1990,7 +2000,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const spec = specStopText(root, changed.files, walls);
         const lexicon = await lexiconStopText(report, walls);
         const heldModel = specModelOrNull(root);
-        const boundary = await boundaryStopText(root, changed.files, walls, "error" in heldModel ? undefined : heldModel);
+        const boundary = "error" in heldModel ? { text: "", owed: 0 } : await boundaryStopText(root, changed.files, walls, heldModel);
         const workText = workStopText(root, input);
         const { baselinePath, deliverCandidates, priorBaseline } = await import("./lexicon-cli.ts");
         const { currentReading } = await import("./vocabulary-state.ts");
