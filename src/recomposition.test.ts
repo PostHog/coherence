@@ -14,7 +14,10 @@ import {
   DEFAULT_CONTRIBUTORS,
   boundariesContributor,
   createHookRunner,
+  lexiconCheckContributor,
   mirrorsAdviceContributor,
+  runHook,
+  specAtEditContributor,
   type HookContributor,
 } from "./lifecycle/contributors.ts";
 import { recordAdviceIndex, type AdviceIndex } from "./readings/mirrors/advice.ts";
@@ -68,7 +71,7 @@ function captureIo(cwd: string) {
 }
 
 function ensureBuiltDist(): void {
-  const sentinel = join(REPO_DIR, "dist", "economy", "boundaries.d.ts");
+  const sentinel = join(REPO_DIR, "dist", "lifecycle", "contributors.d.ts");
   const inputs = [
     join(REPO_DIR, "package.json"),
     join(REPO_DIR, "tsconfig.exports.json"),
@@ -111,7 +114,7 @@ test("every package subpath export ships matching built .js and .d.ts with valid
   const objectExports = Object.entries(pkg.exports).filter(
     (entry): entry is [string, { types?: string; default?: string }] => typeof entry[1] === "object" && entry[1] !== null,
   );
-  assert.ok(objectExports.length >= 8, `expected at least 8 subpath exports, got ${objectExports.length}`);
+  assert.ok(objectExports.length >= 9, `expected at least 9 subpath exports, got ${objectExports.length}`);
 
   const visitedDts = new Set<string>();
   const checkDtsClosure = (dtsPath: string): void => {
@@ -140,6 +143,7 @@ test("every package subpath export ships matching built .js and .d.ts with valid
     "./structure/pure": ["coverageOf", "languagesRead"],
     "./mirrors": ["readMirrors", "adviseFile", "loadAdvice", "sessionAdvice"],
     "./boundaries": ["analyzeBoundaries", "checkBoundaryWrites", "boundariesCommand"],
+    "./hooks": ["createHookRunner", "runHook", "boundariesContributor", "mirrorsAdviceContributor", "lexiconCheckContributor", "specAtEditContributor", "DEFAULT_CONTRIBUTORS"],
   };
 
   for (const [subpath, target] of objectExports) {
@@ -309,7 +313,17 @@ test("createHookRunner runs only its registered contributors, isolates a throwin
     },
   };
   const run = createHookRunner([boundariesContributor, mirrorsAdviceContributor, custom]);
-  assert.equal(DEFAULT_CONTRIBUTORS.length, 4);
+  assert.ok(DEFAULT_CONTRIBUTORS.length >= 15, `DEFAULT_CONTRIBUTORS should hold the full built-in lifecycle (${DEFAULT_CONTRIBUTORS.length})`);
+  for (const builtin of [boundariesContributor, mirrorsAdviceContributor, lexiconCheckContributor, specAtEditContributor]) {
+    assert.ok(DEFAULT_CONTRIBUTORS.includes(builtin), `DEFAULT_CONTRIBUTORS must include ${builtin.id}`);
+  }
+
+  // Production runHook (default contributors) and createHookRunner(DEFAULT_CONTRIBUTORS) run the exact same pipeline.
+  const prodDefault = await runHook("SubagentStop", { cwd: root, session_id: "sess-parity" }, root);
+  const explicitDefault = await createHookRunner(DEFAULT_CONTRIBUTORS)("SubagentStop", { cwd: root, session_id: "sess-parity" }, root);
+  assert.equal(prodDefault.exit, explicitDefault.exit);
+  assert.equal(prodDefault.stdout, explicitDefault.stdout);
+  assert.equal(prodDefault.stderr, explicitDefault.stderr);
 
   // SessionStart seeds boundary cache & emits layer summary, but NOT full lexicon orient.
   const startRes = await run("SessionStart", { cwd: root, session_id: "sess-1" }, root);
@@ -407,6 +421,11 @@ test("createHookRunner runs only its registered contributors, isolates a throwin
   const gitFailRes = await boundariesOnly("Stop", { cwd: brokenGit, session_id: "sess-git" }, brokenGit);
   assert.equal(gitFailRes.exit, 0, "git failure is advisory, never a refusal");
   assert.match(gitFailRes.stdout, /Changed files: not known/, "boundariesContributor must report git failure instead of silent clean");
+  // Committing the Stop remembers what was said so a second identical Stop stays silent (Stop deduplication).
+  gitFailRes.commit?.();
+  const gitFailRepeat = await boundariesOnly("Stop", { cwd: brokenGit, session_id: "sess-git" }, brokenGit);
+  assert.equal(gitFailRepeat.exit, 0);
+  assert.equal(gitFailRepeat.stdout, "", "second identical Stop is deduplicated by unsaid/rememberSaid");
 });
 
 test("standalone --json CLI verbs return structured JSON and mirrors advice never loads web-tree-sitter", async () => {

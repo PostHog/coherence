@@ -16,12 +16,13 @@ Every decomposed surface ships compiled ES modules (`.js`) alongside TypeScript 
 | `@posthog/coherence/structure/pure` | Browser / Node | Zero-`node:*` entrance coverage derivations and language-read helpers |
 | `@posthog/coherence/mirrors` | Node | Full mirror reading (`readMirrors`), threshold policy, and write-time advice (`adviseFile`, `sessionAdvice`) |
 | `@posthog/coherence/boundaries` | Node | Component cycle, layer, exposed surface, gravity well, and split-cluster analysis |
+| `@posthog/coherence/hooks` | Node | Unified production hook pipeline (`runHook`, `DEFAULT_CONTRIBUTORS`, `createHookRunner`, and standalone contributors) |
 
-Pure subpaths (`*/pure`) import no `node:*` built-ins and are safe to bundle for browser views. Internal utilities (`src/core/`) and the experimental hook contributor pipeline (`src/lifecycle/contributors.ts`) are intentionally held back from `package.json` `exports` until their consumer surface stabilizes and production `runHook` executes through `DEFAULT_CONTRIBUTORS`.
+Pure subpaths (`*/pure`) import no `node:*` built-ins and are safe to bundle for browser views. Internal utilities (`src/core/`) are intentionally held back from `package.json` `exports` until their consumer surface stabilizes.
 
-## 2. Composable hook pipeline (internal `src/lifecycle/contributors.ts`)
+## 2. Composable hook pipeline (`@posthog/coherence/hooks`)
 
-Inside the repository (and ready for publication once `runHook` executes through `DEFAULT_CONTRIBUTORS`), a custom agent host can compose a focused subset of hook checks or register its own contributors:
+Production `runHook` executes `DEFAULT_CONTRIBUTORS` through one shared contributor pipeline. An adopter or custom agent host can compose a focused subset of checks or append project-specific contributors alongside `DEFAULT_CONTRIBUTORS` without forking `hook.ts`:
 
 ```ts
 import {
@@ -29,7 +30,7 @@ import {
   createHookRunner,
   mirrorsAdviceContributor,
   type HookContributor,
-} from "./src/lifecycle/contributors.ts";
+} from "@posthog/coherence/hooks";
 
 const customCheck: HookContributor = {
   id: "custom-note",

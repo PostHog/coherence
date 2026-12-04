@@ -78,6 +78,10 @@
       "types": "./dist/economy/boundaries.d.ts",
       "default": "./dist/economy/boundaries.js"
     },
+    "./hooks": {
+      "types": "./dist/lifecycle/contributors.d.ts",
+      "default": "./dist/lifecycle/contributors.js"
+    },
     "./package.json": "./package.json",
     "./dist/*": "./dist/*"
   },

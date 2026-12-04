@@ -12,7 +12,8 @@
     "src/structure/index.ts",
     "src/structure/pure.ts",
     "src/readings/mirrors/index.ts",
-    "src/economy/boundaries.ts"
+    "src/economy/boundaries.ts",
+    "src/lifecycle/contributors.ts"
   ],
   "exclude": []
 }
