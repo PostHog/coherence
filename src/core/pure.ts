@@ -24,7 +24,6 @@ export {
   type Naming,
   type ToolEvent,
 } from "./host-tools.ts";
-export { registerDefectObserver, notifyDefectRecorded, type DefectObserver } from "./defect-observer.ts";
 export { readOwners, ScaffoldError } from "./scaffold-helpers.ts";
 export type {
   ImportTarget,

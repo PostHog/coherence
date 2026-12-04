@@ -316,7 +316,7 @@ test("a module written for pluginApi 1 that exports its syntax is refused by nam
   await assert.rejects(moduleOf(plugin), named);
 });
 
-test("the bundled plugins reach the core only through the plugin interface, src/plugins/api.ts, which @posthog/coherence/plugin is", () => {
+test("the bundled plugins reach the core only through the plugin interface, src/plugins/sdk/api.ts, which @posthog/coherence/plugin is", () => {
   const reaching: string[] = [];
   // Every specifier as the parser reads it (moduleSpecifiers): a static import, an export from, a dynamic import() and a require() alike.
   for (const name of readdirSync(PLUGINS, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)) {
@@ -338,16 +338,19 @@ test("a project's plugin reads the plugin interface of the Coherence that runs, 
   // The project installed another copy of the package, whose registry no plugin filled: what a global install, a checkout or another workspace's copy runs beside.
   const root = project({
     "coherence.config.json": JSON.stringify({ language: ["zz"], plugins: { zz: "./plugins/zz" } }),
-    "plugins/zz/plugin.json": JSON.stringify({ name: "zz", version: "0.1.0", pluginApi: 2, provides: { language: "zz" }, module: "./index.ts", extensions: [".zz"], syntax: { notice: "notice.ts#zzNotice" } }),
+    "plugins/zz/plugin.json": JSON.stringify({ name: "zz", version: "0.1.0", pluginApi: 2, provides: { language: "zz" }, module: "./index.ts", extensions: [".zz"], syntax: { notice: "notice.ts#zzNotice", lists: "legacy.ts#zzLists" } }),
     "plugins/zz/index.ts": 'import { languageOfFile } from "@posthog/coherence/plugin";\nexport default { adapter: () => { throw new Error("not asked"); }, languageOf: (file) => languageOfFile(file) };\n',
     "plugins/zz/notice.ts": 'import { languageOfFile } from "@posthog/coherence/dist/plugins/sdk/api.js";\nexport const zzNotice = () => (languageOfFile("app/accounts.zz") === "zz" ? "zz is read" : "");\n',
+    "plugins/zz/legacy.ts": 'import { languageOfFile } from "@posthog/coherence/dist/plugins/api.js";\nexport const zzLists = () => (languageOfFile("app/accounts.zz") === "zz" ? { line: 1, kind: "array", members: ["ok"], unread: [] } : undefined);\n',
     "node_modules/@posthog/coherence/package.json": JSON.stringify({ name: "@posthog/coherence", version: "0.0.1", type: "module", exports: { "./plugin": "./dist/plugins/sdk/api.js", "./dist/*": "./dist/*" } }),
     "node_modules/@posthog/coherence/dist/plugins/sdk/api.js": 'export const languageOfFile = () => undefined;\nexport const copy = "the project\'s";\n',
+    "node_modules/@posthog/coherence/dist/plugins/api.js": 'export const languageOfFile = () => undefined;\nexport const copy = "the project\'s";\n',
     "tools/copy.ts": 'export { copy } from "@posthog/coherence/plugin";\n',
   });
   const config = readEnforcementConfig(root);
   const plugin = config.plugins.find((p) => p.name === "zz")!;
   assert.equal(syntaxOf("zz", "notice")?.(root), "zz is read", "a syntax slot, loaded by require, reads the registry that holds zz");
+  assert.deepEqual(syntaxOf("zz", "lists")?.("", "X"), { line: 1, kind: "array", members: ["ok"], unread: [] }, "the legacy dist/plugins/api.js specifier also redirects to the running Coherence");
   type Probe = { languageOf: (file: string) => string | undefined };
   assert.equal((moduleSyncOf(plugin) as unknown as Probe).languageOf("app/accounts.zz"), "zz", "the module loaded by require reads it");
   assert.equal(((await moduleOf(plugin)) as unknown as Probe).languageOf("app/accounts.zz"), "zz", "the module loaded by import reads it");

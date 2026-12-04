@@ -7,16 +7,20 @@
 
 /**
  * Where a specifier leads: one project-relative file, or a module of several
- * (a package or target), its folder and every file of it, project-relative.
+ * (a Go package, a SwiftPM target), its folder and every file of it,
+ * project-relative. A plugin says which; which of a module's files an import
+ * reaches is the core's to say, the same for every language (importsOf).
  */
 export type ImportTarget = string | { module: string; files: string[] };
 
 /**
  * What the scan reads of one language's source, derived from one parse through
- * its plugin's parser.
+ * its plugin's parser (languages.ts parsedOf): a language whose plugin names no
+ * parser declares nothing, imports nothing and resolves no specifier here,
+ * never reads as another language.
  */
 export interface SourceSyntax {
-  /** resolveModule for the language: the file a specifier names, or the module of several files it names. */
+  /** resolveModule for the language: the file a specifier names, or the module of several files it names (a Go package, a SwiftPM target). */
   resolveModule(root: string, from: string, specifier: string, vanished: ReadonlySet<string>): ImportTarget | undefined;
   /** Hands `add` each name the text imports with the specifier it comes from: undefined for a whole-module import. */
   importsOf(text: string, add: (name: string | undefined, specifier: string) => void): void;
@@ -70,7 +74,7 @@ export interface Exposure {
 
 /** One boundary a source declares, in the source's terms resolved against the tree. */
 export interface BoundaryModule {
-  /** The module as the source names it. */
+  /** The module as the source names it (tach: the dotted path). */
   id: string;
   /** Where it was declared, for the intent and the notes. */
   declaredAt: string;
@@ -89,14 +93,15 @@ export interface BoundaryModule {
 
 /**
  * A tool whose declaration file a draft reads, as the language plugin that
- * knows the tool supplies it (its boundaries slot).
+ * knows the tool supplies it (its boundaries slot): tach's is the Python
+ * plugin's.
  */
 export interface BoundarySource {
   /** The source's name, as scaffold import takes it. */
   name: string;
   /** The declaration file, found at or above the project root. */
   file: string;
-  /** The command that checks what the file declares, as a drafted bullet's over: line names it. */
+  /** The command that checks what the file declares, as a drafted bullet's over: line names it ("tach check"). */
   checker: string;
   /** The file read into one record per module; a malformed file is refused with its line. */
   read(projectRoot: string, file: string): BoundaryModule[];

@@ -63,8 +63,6 @@ export {
   matcherCovers,
   writersUnmatched,
   writtenTexts,
-  registerDefectObserver,
-  notifyDefectRecorded,
   readOwners,
   ScaffoldError,
   type Io,
@@ -72,7 +70,6 @@ export {
   type Host,
   type Naming,
   type ToolEvent,
-  type DefectObserver,
   type ImportTarget,
   type SourceSyntax,
   type Verdict,
@@ -130,6 +127,7 @@ export {
   type MirrorsContext,
 } from "./pure.ts";
 export { HOOK_TIMES_DIR, parseHookTimes, type HookTime } from "./hook-times.ts";
+export { registerDefectObserver, notifyDefectRecorded, type DefectObserver } from "./defect-observer.ts";
 export { JournalError, parseFlags, required, onePositional, type FlagShape, type Parsed } from "./args.ts";
 export { SESSION_TOKEN, sessionRefusal, fileStemOf } from "./session-token.ts";
 export { userCacheDir, userConfigDir, type HomeSources } from "./user-dir.ts";

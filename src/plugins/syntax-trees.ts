@@ -32,7 +32,6 @@ import { createRequire } from "node:module";
 import type { Language, Node, Parser, Query, QueryMatch, Tree } from "web-tree-sitter";
 import type { LoadedPlugin, TreeSitterManifest } from "./plugin.ts";
 
-/** What a declaration declares, as the observation's interface reading names it. */
 /** One imported name, or a whole module, as the plugin's queries read it. */
 export interface TreeImport {
   /** The name brought in; undefined for a whole-module import. */

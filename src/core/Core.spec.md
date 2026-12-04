@@ -1,6 +1,6 @@
 # Core
 
-Shared zero-domain runtime utilities and pure cross-layer data types beneath every other layer: spawn metering, flag parsing, command IO, session tokens, config and package names, agent-host metadata and tool declarations, hook-time record parsing, defect observer registration, pure plugin/Mirrors/boundary/enforcement types, path identity, process caches, user directories, self-CLI and package-root paths, lockfiles, atomic file writes, and detached background slots.
+Shared runtime utilities and pure cross-layer data types beneath every other layer: spawn metering, flag parsing, command IO, session tokens, config and package names, agent-host metadata and tool declarations, hook-time record parsing, defect observer registration, pure plugin/Mirrors/boundary/enforcement types, scaffold boundary helpers, path identity, process caches, user directories, self-CLI and package-root paths, lockfiles, atomic file writes, and detached background slots.
 layer: core
 exposes: index.ts, pure.ts
 
@@ -10,7 +10,7 @@ exposes: index.ts, pure.ts
   chokepoint: openWork
   because: exposes: index.ts requires outside callers to import through src/core/index.ts, while chokepoint enforcement rejects barrel re-exports of protected symbols; routing openWorkScope through openWork in index.ts keeps both the single exposed surface and the full chokepoint chain into runHook intact with no internal backdoor
   kinds: none
-- core pure surface carries no node imports: src/core/pure.ts and its transitive closure import zero node:* built-ins so browser bundles can read pure constants and types without pulling in work-meter.ts; every module in src/core/ imports only node:* or sibling files inside src/core/ and never imports ./index.ts; and src/core/index.ts imports ./work-meter.ts first so child_process metering installs before any other module loads.
+- core pure surface carries no node imports: src/core/pure.ts and its transitive closure bundle cleanly with esbuild for the browser platform with zero node:* imports, zero Node globals (process, Buffer), and zero mutable observer state; every module in src/core/ imports only node:* or sibling files inside src/core/ and never imports ./index.ts; and src/core/index.ts imports ./work-meter.ts first so child_process metering installs before any other module loads.
   over: every module under src/core/ and the transitive import closure of src/core/pure.ts
   via: src/core/pure.ts carries no node:* imports, every core module stays inside Layer 0, and work-meter loads first
   because: a single barrel that eagerly loads work-meter.ts would break browser bundles the first time client code reads CONFIG_NAME or LOCKFILES, and an internal cycle back into ./index.ts would break work-meter's patch-first evaluation order

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
 import { notifyDefectRecorded, PACKAGE_ROOT, registerDefectObserver, writeAtomically } from "./index.ts";
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -20,11 +21,11 @@ function specifiersOf(text: string): string[] {
   return out;
 }
 
-test("src/core/pure.ts carries no node:* imports, every core module stays inside Layer 0, and work-meter loads first", () => {
+test("src/core/pure.ts carries no node:* imports, every core module stays inside Layer 0, and work-meter loads first", async () => {
   const coreFiles = readdirSync(CORE_DIR).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).sort();
   assert.ok(coreFiles.includes("pure.ts") && coreFiles.includes("index.ts") && coreFiles.includes("work-meter.ts"));
 
-  // 1. Transitive closure of pure.ts contains zero node:* imports (safe for browser bundles).
+  // 1. Transitive closure of pure.ts contains zero node:* imports and bundles cleanly for the browser with esbuild.
   const visited = new Set<string>();
   const pureNodeImports: string[] = [];
   const walkPure = (file: string): void => {
@@ -38,6 +39,23 @@ test("src/core/pure.ts carries no node:* imports, every core module stays inside
   };
   walkPure(join(CORE_DIR, "pure.ts"));
   assert.deepEqual(pureNodeImports, [], "pure.ts and its closure must carry zero node:* or external imports");
+  assert.ok(!visited.has(join(CORE_DIR, "defect-observer.ts")), "stateful defect-observer.ts stays off the stateless pure.ts surface");
+
+  const bundled = await esbuild
+    .build({
+      entryPoints: [join(CORE_DIR, "pure.ts")],
+      bundle: true,
+      platform: "browser",
+      format: "esm",
+      write: false,
+      metafile: true,
+    })
+    .finally(() => esbuild.stop());
+  const inputs = Object.keys(bundled.metafile.inputs).map((p) => relative(SRC_DIR, resolve(p)).replace(/\\/g, "/"));
+  assert.ok(inputs.length > 0 && inputs.every((p) => p.startsWith("core/")), `browser bundle of pure.ts must stay inside src/core/: ${inputs.join(", ")}`);
+  const bundleCode = bundled.outputFiles.map((f) => f.text).join("\n");
+  assert.doesNotMatch(bundleCode, /\b(?:process|Buffer)\s*\./, "browser bundle of pure.ts must not reference Node-only globals (process, Buffer)");
+  assert.doesNotMatch(bundleCode, /\brequire\s*\(/, "browser bundle of pure.ts must not contain require() calls");
 
   // 2. Every module in src/core/ imports only node:* or sibling files inside src/core/, and never imports ./index.ts.
   const badCoreImports: string[] = [];

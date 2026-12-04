@@ -22,7 +22,7 @@ const OWN_PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..")
 const read = (path: string): unknown => JSON.parse(readFileSync(join(OWN_PACKAGE, path), "utf8"));
 
 /** What mods/coherence/hooks/writers.ts holds: generated from host-tools.ts. */
-export const WRITERS_FILE = `// Generated from src/lifecycle/host-tools.ts (WRITERS.claude); src/lifecycle/mod-install.test.ts holds it equal. Do not edit by hand.\nexport const WRITER_TOOLS: readonly string[] = ${JSON.stringify(Object.keys(WRITERS.claude))}\n`;
+export const WRITERS_FILE = `// Generated from src/core/host-tools.ts (WRITERS.claude); src/lifecycle/mod-install.test.ts holds it equal. Do not edit by hand.\nexport const WRITER_TOOLS: readonly string[] = ${JSON.stringify(Object.keys(WRITERS.claude))}\n`;
 
 test("the repository's marketplace lists the mod at the package's version, and the mod's writer tools are host-tools.ts's", () => {
   const path = join(OWN_PACKAGE, MOD_FOLDER, "hooks", "writers.ts");
