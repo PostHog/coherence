@@ -9,7 +9,7 @@ Every decomposed surface ships compiled ES modules (`.js`) alongside TypeScript 
 | Subpath | Runtime | Purpose |
 | --- | --- | --- |
 | `@posthog/coherence/plugin` | Node | Language and mirror plugin interface (`PLUGIN_API`, adapter helpers, mirror extractors) |
-| `@posthog/coherence/records` | Node | Read-only journal, work order, run, config, peer, and trace loaders |
+| `@posthog/coherence/records` | Node | Journal, work order, run, config, peer, and trace loaders (plus derived-file write helpers) |
 | `@posthog/coherence/records/pure` | Browser / Node | Zero-`node:*` record shapes, defect folding, and run views |
 | `@posthog/coherence/lexicon` | Node | Lexicon loading, compact rendering, recency ordering, and schema parsing |
 | `@posthog/coherence/structure` | Node | Component interface analysis, entrance ranking, and undeclared entrance scans |

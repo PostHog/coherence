@@ -1,5 +1,5 @@
 /**
- * Pluggable hook middleware pipeline (`@posthog/coherence/hooks`).
+ * Pluggable hook middleware pipeline (internal `src/lifecycle/contributors.ts`).
  *
  * Lets an external agent host or adopter compose a subset of Coherence's
  * lifecycle checks (for example, component boundaries + Mirrors write-time
