@@ -16,7 +16,7 @@ Everything Coherence does as of branch `promo` (2026-09-24), grouped by what the
 - **Vocabulary baseline and changes** — remembers a session's starting vocabulary and reports the undefined terms and at-risk senses the session introduced. `coherence lexicon baseline` / `changes`
 - **Lexicon readiness** — checks that a named set of terms is defined before work that depends on them starts. `coherence lexicon ready`
 - **Similarity suggestions** — optional offline embedding model (runs locally on Apple Silicon) that suggests aliases and near-duplicates; it never decides. `coherence lexicon similar` / `model`
-- **Well-known names** — names like Python or GitHub, the names the project vouches for, and the project's own name are never asked to be defined. `src/lifecycle/well-known.json`
+- **Well-known names** — names like Python or GitHub, the names the project vouches for, and the project's own name are never asked to be defined. `src/lexicon/well-known.json`
 - **Retired lexicon file migration** — a project still using the old file name is refused with a one-line migration. `src/lifecycle/project.ts`
 
 ## Specs & components

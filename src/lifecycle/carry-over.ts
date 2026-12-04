@@ -13,10 +13,11 @@
  * told what was settled where it is about to work.
  */
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Conjecture, Decision, JournalRecord } from "../journal/record.ts";
 import { isTerminal, type WorkOrder } from "../journal/work.ts";
+import { fileStemOf, writeAtomically } from "../core/index.ts";
 
 /** How far back a start looks for decisions. */
 export const RECENT_DAYS = 7;
@@ -106,7 +107,7 @@ interface Told {
 }
 
 function toldFile(root: string, session: string): string {
-  return join(root, TOLD_DIR, `${session.replace(/[^\w.-]/g, "_")}.json`);
+  return join(root, TOLD_DIR, `${fileStemOf(session)}.json`);
 }
 
 function readTold(root: string, session: string): Told | undefined {
@@ -120,11 +121,7 @@ function readTold(root: string, session: string): Told | undefined {
 
 function writeTold(root: string, session: string, told: Told): void {
   try {
-    mkdirSync(join(root, TOLD_DIR), { recursive: true });
-    const file = toldFile(root, session);
-    const temp = `${file}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify(told));
-    renameSync(temp, file);
+    writeAtomically(toldFile(root, session), JSON.stringify(told));
   } catch {
     // Telling a decision twice, or not before an edit, is the cost of a store that would not write; nothing waits on it.
   }

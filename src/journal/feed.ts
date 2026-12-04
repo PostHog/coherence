@@ -37,9 +37,9 @@
  * once the block that names them was handed to the host.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SESSION_TOKEN } from "./work.ts";
+import { SESSION_TOKEN, writeAtomically } from "../core/index.ts";
 import { cursorAfter, formatCursor, parseCursor, recordsAfter, subjectLine, type Cursor } from "./read.ts";
 import type { JournalRecord } from "./record.ts";
 import { journalFileKeys, loadJournal, loadJournalFiles, type Loaded } from "./store.ts";
@@ -155,10 +155,7 @@ function readSeen(root: string, session: string): Record<string, string> | undef
 
 function writeSeen(root: string, session: string, keys: ReadonlyMap<string, string>): void {
   try {
-    mkdirSync(join(root, FEED_DIR), { recursive: true });
-    const aside = `${seenFile(root, session)}.${process.pid}.tmp`;
-    writeFileSync(aside, JSON.stringify(Object.fromEntries(keys)));
-    renameSync(aside, seenFile(root, session));
+    writeAtomically(seenFile(root, session), JSON.stringify(Object.fromEntries(keys)));
   } catch {
     // Without the memo the next look reads every file again: slower, never a record lost.
   }

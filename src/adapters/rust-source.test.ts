@@ -14,7 +14,7 @@ import { after, test } from "node:test";
 import { computeMass, formatMass } from "../economy/mass.ts";
 import { declarationsOf, importsOf } from "../economy/source.ts";
 import { declares } from "../observation/interfaces.ts";
-import { isTypeDeclaration } from "../readings/scope/component-interfaces.ts";
+import { isTypeDeclaration } from "../structure/index.ts";
 import { parsedOf } from "../plugins/languages.ts";
 import { rustListOf } from "../../plugins/rust/rust-lists.ts";
 import { uncommented, useLeaves } from "../../plugins/rust/rust-source.ts";

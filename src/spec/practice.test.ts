@@ -14,7 +14,8 @@ import { after, describe, test } from "node:test";
 import { commandMatches, firedBy, globMatches, parsePractices, type ToolUse } from "./practice.ts";
 import { loadSpecModel, projectPractices } from "./model.ts";
 import { COHERENCE_ROOT, kernelPractices } from "./practices.ts";
-import { journalVerbs, type Io } from "../journal/cli.ts";
+import { journalVerbs } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { appendRecord, loadJournal } from "../journal/store.ts";
 import type { Enactment } from "../journal/record.ts";
 import { runHook } from "../lifecycle/hook.ts";
@@ -192,6 +193,26 @@ test("a defect trigger fires on a command that records, classifies or closes a d
   const messages = loadSpecModel(root, { runs: false }).problems.map((x) => x.message);
   assert.ok(messages.some((m) => /its trigger defect knob-seized names a class no lexicon declares/.test(m)), messages.join("\n"));
   assert.ok(!messages.some((m) => /defect duplicated-fact names a class/.test(m)), "a family Coherence's lexicon declares is no problem");
+});
+
+test("a revise trigger parses, versions, renders and fires only when ToolUse marks revising", () => {
+  const practice = (when: string) => parsePractices(practiceText("d-0000abcd").replace("command turn-knob | edit src/widget/**/*.ts adding knob", when), "W.practice.md");
+  const parsed = practice("revise | explicit");
+  assert.deepEqual(parsed.problems, []);
+  const p = parsed.practices[0]!;
+  assert.deepEqual(p.triggers, [{ kind: "revise" }, { kind: "explicit" }]);
+  assert.notEqual(p.version, practice("explicit").practices[0]!.version, "revise is part of the practice version");
+  assert.equal(firedBy(p, { command: "git commit -m fix", writes: [], added: "" }), undefined, "does not fire unless revising is true");
+  assert.equal(firedBy(p, { command: "git commit -m fix", writes: [], added: "", revising: false }), undefined);
+  assert.equal(firedBy(p, { command: "git commit -m fix", writes: [], added: "", revising: true }), "revise");
+  assert.equal(
+    firedBy(p, { command: "git commit -m fix", writes: [], added: "", revising: true, reviseReason: "revise (staged branch revision without closure)" }),
+    "revise (staged branch revision without closure)",
+  );
+  assert.match(practice("bogus").problems.map((x) => x.message).join("\n"), /revise/);
+  const closeDefect = kernelPractices().find((k) => k.id === "coherence:src/journal/close a defect");
+  assert.ok(closeDefect !== undefined, "close a defect is a kernel practice");
+  assert.ok(closeDefect.triggers.some((t) => t.kind === "revise"), "close a defect carries when: revise for every adopter");
 });
 
 test("a practice file stands only beside its folder's spec, with the spec's stem", () => {

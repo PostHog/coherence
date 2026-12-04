@@ -6,7 +6,8 @@
  * its view.
  */
 
-import { defectStates, type DefectState } from "../../journal/defect-states.ts";
+import { defectStates, entryKey, isDeferredEntry, pointsAt, type DefectState, type EnforcementVerdict, type PointingKind } from "../../records/pure.ts";
+export { entryKey };
 import type { JournalRecord as StoredRecord } from "../../journal/record.ts";
 import { slug } from "./html.ts";
 import type {
@@ -112,6 +113,7 @@ const ID_PREFIXES: [string, string][] = [
   ["component-", "components"],
   ["invariant-", "components"],
   ["reliance-", "components"],
+  ["mirror-", "mirrors"],
   ["practice-", "practices"],
   ["run-", "runs"],
   ["journal-", "journal"],
@@ -151,15 +153,12 @@ export function componentOfHash(state: ShellState, id: string): SpecComponent | 
 
 /* ---------------------------------------------------------------- runs */
 
-export function entryKey(component: string, name: string, form: string): string {
-  return `${component} ${name} ${form}`;
-}
-
 /** The latest entry per enforcement across every run, oldest record first so the last write wins. */
 export function latestByEnforcement(records: readonly RunRecord[]): Map<string, LatestEntry> {
   const latest = new Map<string, LatestEntry>();
   for (const record of records) {
     for (const entry of record.invariants) {
+      if (isDeferredEntry(entry)) continue;
       latest.set(entryKey(entry.component, entry.name, entry.form), { ...entry, at: record.at, commit: record.commit, session: record.session });
     }
   }
@@ -408,7 +407,7 @@ export interface StructureEdge {
   chokepoints: StructureChokepoint[];
   grade: Grade | undefined;
   enforcer: string | undefined;
-  verdict: "pass" | "fail" | "not run" | "unverified";
+  verdict: EnforcementVerdict;
   state: SpecInvariant["state"];
   bypassCount: number;
   proposed: boolean;
@@ -701,19 +700,9 @@ export const GLYPH: Record<JournalKind, string> = {
 
 export const JOURNAL_KINDS: readonly JournalKind[] = Object.keys(GLYPH) as JournalKind[];
 
-/** Records that point at an earlier record carry its id in `of`. */
-export function pointsAt(record: JournalRecord): string | null {
-  switch (record.kind) {
-    case "retraction":
-    case "resolution":
-    case "dismissal":
-    case "close":
-    case "acknowledgement":
-      return record.of;
-    default:
-      return null;
-  }
-}
+// The page's records that carry an earlier record's id in `of` are of exactly the kinds pointsAt (kinds.ts) reads it from.
+type CarryingOf = Extract<JournalRecord, { of: string }>["kind"];
+export const POINTING_COMPLETE: [Exclude<CarryingOf, PointingKind> | Exclude<PointingKind, CarryingOf>] extends [never] ? true : never = true;
 
 /** The ids a record cites; empty for a record that cites nothing or was written before citations. */
 export function citesOf(record: { cites?: string[] | undefined }): readonly string[] {

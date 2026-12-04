@@ -21,7 +21,7 @@ import {
   type ReferenceSite,
   type Refutation,
   type ResolveHint,
-} from "../../src/plugins/api.ts";
+} from "../../src/plugins/sdk/api.ts";
 import { convexBuilder, convexModule, exportedNames, generatedObjectFor, moduleExports } from "./convex-api.ts";
 import { ApiReader } from "./convex-reach.ts";
 

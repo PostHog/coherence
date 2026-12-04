@@ -24,9 +24,10 @@
  * gone is said too, never skipped.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { readProjectText } from "./work-meter.ts";
+import { fileStemOf, readProjectText, writeAtomically, type Literal } from "../core/index.ts";
+export type { Literal };
 import { languageOfFile } from "../adapters/language-files.ts";
 import { syntaxOf } from "../plugins/languages.ts";
 import { escapeRegExp } from "../enforcement/totality.ts";
@@ -158,15 +159,6 @@ function stringValue(segment: string): string | undefined {
   if (quoted[1] === "`" && body.includes("${")) return undefined;
   if (new RegExp(`(?<!\\\\)${quoted[1] === "`" ? "`" : quoted[1]}`).test(body)) return undefined;
   return body.replace(/\\(.)/g, "$1");
-}
-
-/** A literal's members as the alarm reads them: an array's strings (a tuple by its first), an object's keys; what it cannot read, as written. */
-export interface Literal {
-  /** The line of the declaration, 1-based. */
-  line: number;
-  kind: "array" | "object";
-  members: string[];
-  unread: string[];
 }
 
 function arrayMember(segment: string): string | undefined {
@@ -345,10 +337,7 @@ export function readMirrorIndex(root: string): MirrorIndex | undefined {
 
 function writeJson(path: string, value: unknown): void {
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(value));
-    renameSync(temporary, path);
+    writeAtomically(path, JSON.stringify(value));
   } catch {
     // An index that cannot be kept is built again at the next edit that needs it; nothing is lost but time.
   }
@@ -480,7 +469,7 @@ function readMirror(root: string, mirror: IndexedMirror, edited: ReadonlySet<str
 }
 
 function saidPath(root: string, session: string): string {
-  return join(root, MIRRORS_DIR, "said", `${session.replace(/[^\w.-]/g, "_")}.json`);
+  return join(root, MIRRORS_DIR, "said", `${fileStemOf(session)}.json`);
 }
 
 function readSaid(root: string, session: string | undefined): Record<string, string> {
@@ -510,6 +499,7 @@ export function mirrorAlarm(root: string, written: readonly string[], session: s
     try {
       index = keepMirrorIndex(root);
     } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED") throw error;
       return { text: `Mirror: the declared mirrors could not be read, so this edit was not checked against them (${error instanceof Error ? error.message : String(error)}).`, commit: () => {} };
     }
   }

@@ -4,7 +4,7 @@
  * answers with; its verifier proves "holds" and refuses "breaks".
  */
 
-import type { LanguageAdapter } from "../../../adapters/adapter.ts";
+import type { LanguageAdapter } from "../../../core/pure.ts";
 import type { PluginModule } from "../../plugin.ts";
 
 const sample: PluginModule = {

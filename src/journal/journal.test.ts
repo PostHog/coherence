@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cli } from "../lifecycle/cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { journalVerbs, type Io } from "./cli.ts";
 import { INSTRUMENT_IS_WRONG, type JournalRecord } from "./record.ts";
 import { onlyFile, sessionText } from "./shard-fixture.ts";
@@ -77,8 +77,7 @@ const WHO = ["--session", "s1", "--agent", "alpha"];
 
 test("the work states are the five the lexicon declares for the work order, and none is a rejected name", async () => {
   const { WORK_STATES } = await import("./record.ts");
-  const { loadLexicon, rejectedNames } = await import("../lifecycle/lexicon.ts");
-  const { COHERENCE_LEXICON } = await import("../lifecycle/project.ts");
+  const { COHERENCE_LEXICON, loadLexicon, rejectedNames } = await import("../lexicon/index.ts");
   const raw = JSON.parse(readFileSync(COHERENCE_LEXICON, "utf8")) as { concepts: { name: string; definition: string; detail?: { states?: { list?: string[] } } }[] };
   const order = raw.concepts.find((c) => c.name === "work order");
   assert.ok(order !== undefined, "the lexicon declares the work order");

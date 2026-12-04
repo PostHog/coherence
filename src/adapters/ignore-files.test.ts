@@ -17,10 +17,9 @@ import { after, before, test } from "node:test";
 import { boundedProjectFiles, underIgnored, walkBounds, walkedProjectFiles } from "./project-files.ts";
 import { boundedWorkspaceConfig } from "../../plugins/python/python.ts";
 import { sourceFiles } from "../economy/source.ts";
-import { collectFiles, corpusFiles } from "../lifecycle/check.ts";
-import { loadLexicon } from "../lifecycle/lexicon.ts";
-import { lexiconCoverage } from "../lifecycle/lexicon-coverage.ts";
-import { COHERENCE_LEXICON } from "../lifecycle/project.ts";
+import { collectFiles } from "../lexicon/check.ts";
+import { COHERENCE_LEXICON, loadLexicon } from "../lexicon/index.ts";
+import { corpusFiles, lexiconCoverage } from "../lexicon/work.ts";
 import { loadSpecModel } from "../spec/model.ts";
 
 // Bare names (a file at the root and below it, a file only below it, a folder) and paths (a file in a folder, a file at a nested path).

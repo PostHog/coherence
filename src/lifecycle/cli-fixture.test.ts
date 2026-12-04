@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 
 const made: string[] = [];
 after(() => {

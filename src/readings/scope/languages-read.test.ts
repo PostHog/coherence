@@ -23,27 +23,27 @@ import { test } from "node:test";
 import { computeMass, formatMass } from "../../economy/mass.ts";
 import { formatObservationSummary } from "../../observation/observed.ts";
 import { buildObservation } from "../../observation/observe.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { answerStructure } from "../query/query.ts";
-import { readComponentInterfaces } from "./component-interfaces.ts";
+import { readComponentInterfaces } from "../../structure/index.ts";
 import { structureState } from "./gaps.ts";
 import { mixedProject } from "./mixed-fixture.ts";
 import { renderEntrances } from "../../scaffold/entrances.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 import type { LanguageAdapter } from "../../adapters/adapter.ts";
 import { adapterFor } from "../../adapters/index.ts";
-import { languagesRead, languagesReadLine, primaryOnly, type LanguagesRead } from "./languages-read.ts";
+import { languagesRead, languagesReadLine, primaryOnly, type LanguagesRead } from "../../structure/pure.ts";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 /** The folders whose code reads the project's files for a reading. */
-const READINGS = ["readings", "economy", "scaffold", "observation"];
+const READINGS = ["readings", "structure", "economy", "scaffold", "observation"];
 
 /** Taking the config's primary language: `config.language`, `readEnforcementConfig(root).language`, `config.languages[0]`. */
 const PRIMARY = /\b\w*[Cc]onfig\w*(?:\([^)]*\))?\.language\b(?!s)|\.languages\[0\]/;
 
 /** The one file that takes it for every reading: primaryOnly, which hands the statement of what was left unread back with it. */
-const PRIMARY_ONLY = "readings/scope/languages-read.ts";
+const PRIMARY_ONLY = "plugins/languages-read.ts";
 
 /** The files allowed to take it, and why each reads no language's files the reading would leave out. */
 const ALLOWED: Record<string, string> = {

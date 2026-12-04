@@ -1,6 +1,7 @@
 # Relief
 
 The reading Scope's Structure view draws beyond the spec: each component's files with their lines and reach, the folders with no spec inside a component that holds others as districts, the landings on HEAD's first-parent line, the commits and diffs a reader can compare, and the agent activity the read traces record.
+layer: composers
 
 ## invariants
 - a diff names only commits: The relief's diff takes as either end only a name of 4 to 40 or 64 hex digits (an abbreviated or full SHA-1 or SHA-256 id), or the working tree as the later end, and refuses any other name before any git runs; a name it takes is looked up among objects alone, never among refs, and git's diff is given the full id of the one commit whose id it begins, so a branch or tag named in hex digits, a name beginning no commit's id, and one beginning several are refused.

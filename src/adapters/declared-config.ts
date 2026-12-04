@@ -9,20 +9,8 @@
 
 import { isLanguage } from "./index.ts";
 import { languageOfFile } from "./language-files.ts";
-
-/** One language the config declares. */
-export interface DeclaredLanguage {
-  /** Its name, as the config's `language` and a test setup's `language` name it; never a built-in's. */
-  name: string;
-  /** The file extensions it owns, each with its dot (".swift"); no built-in owns one. */
-  extensions: string[];
-  /** The language server's argv, speaking the protocol over stdio; a relative program path is the project's. */
-  server: string[];
-  /** How a `via` becomes the test runner's filter: `{name}` is the via. */
-  testFilter?: string;
-  /** The unsaved document a refutation stages: it must reference the protected thing (see REFUTE_PLACEHOLDERS). */
-  refute?: string;
-}
+import { CONFIG_NAME, CONFIG_NAME_FORM, type DeclaredLanguage } from "../core/pure.ts";
+export type { DeclaredLanguage };
 
 /** What a `refute` template may name, and what each becomes. */
 export const REFUTE_PLACEHOLDERS: Readonly<Record<string, string>> = {
@@ -32,7 +20,6 @@ export const REFUTE_PLACEHOLDERS: Readonly<Record<string, string>> = {
   "{path}": "the protected thing's file, relative to the project root",
 };
 
-const NAME = /^[a-z][a-z0-9-]*$/;
 const EXTENSION = /^\.[A-Za-z0-9][A-Za-z0-9.+-]*$/;
 
 /**
@@ -47,7 +34,7 @@ export function readDeclaredLanguages(raw: unknown, path: string): DeclaredLangu
   for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
     const where = `${path}: languages.${name}`;
     if (isLanguage(name)) throw new Error(`${where} is a built-in language; a declared language takes another name`);
-    if (!NAME.test(name)) throw new Error(`${where}: a declared language's name is lowercase letters, digits and hyphens, starting with a letter`);
+    if (!CONFIG_NAME.test(name)) throw new Error(`${where}: a declared language's name is ${CONFIG_NAME_FORM}`);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${where} is an object with extensions and server`);
     const entry = value as Record<string, unknown>;
     const extensions = entry["extensions"];

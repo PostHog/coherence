@@ -34,7 +34,7 @@ function run(cwd: string, program: string, args: readonly string[], allowed: rea
 function packed(scratch: string): string {
   const copy = join(scratch, "checkout");
   mkdirSync(copy);
-  for (const name of ["src", "plugins", "docs", "package.json", "tsconfig.json", "tsconfig.build.json", "tsconfig.plugin-types.json", "README.md", "LICENSE"]) {
+  for (const name of ["src", "plugins", "docs", "package.json", "tsconfig.json", "tsconfig.build.json", "tsconfig.plugin-types.json", "tsconfig.exports.json", "README.md", "LICENSE"]) {
     if (existsSync(join(CHECKOUT, name))) cpSync(join(CHECKOUT, name), join(copy, name), { recursive: true });
   }
   symlinkSync(join(CHECKOUT, "node_modules"), join(copy, "node_modules"));
@@ -86,8 +86,16 @@ test("the bundled plugins load from an installed package: every adapter module a
     for (const named of manifest.treeSitter === undefined ? [] : [manifest.treeSitter.parser, manifest.treeSitter.queries]) assert.ok(existsSync(join(bundled, name, named)), `${name}'s ${named} is in the package`);
   }
 
-  // Loaded from node_modules: each language's slots and adapter, and the declared plugin's adapter.
+  // Loaded from node_modules: each language's slots and adapter, the declared plugin's adapter, and the plugin SDK export (+ legacy dist/plugins/api.js shim).
+  assert.ok(existsSync(join(installed, "dist", "plugins", "sdk", "api.d.ts")), "package ships dist/plugins/sdk/api.d.ts");
+  assert.ok(existsSync(join(installed, "dist", "plugins", "api.d.ts")), "package ships backwards-compatible dist/plugins/api.d.ts shim");
   const probe = `
+    const [sdkExport, sdkDist, legacyDist] = await Promise.all([
+      import("@posthog/coherence/plugin"),
+      import("@posthog/coherence/dist/plugins/sdk/api.js"),
+      import("@posthog/coherence/dist/plugins/api.js"),
+    ]);
+    if (sdkExport.PLUGIN_API !== sdkDist.PLUGIN_API || sdkExport.PLUGIN_API !== legacyDist.PLUGIN_API) throw new Error("plugin SDK export and dist shims disagree");
     const languages = await import("@posthog/coherence/dist/plugins/languages.js");
     await (await import("@posthog/coherence/dist/plugins/syntax-trees.js")).startParsers();
     const out = { languages: [...languages.LANGUAGES], files: {}, slots: {}, parsed: {}, adapters: {} };

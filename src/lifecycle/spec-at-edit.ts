@@ -19,14 +19,14 @@
  * a file whose problems are gone is forgotten, so a problem that returns is
  * said again.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import { parseSpec } from "../spec/grammar.ts";
 import { modelFileKind } from "../spec/model.ts";
 import { parsePractices } from "../spec/practice.ts";
 import { loadSeed } from "../spec/seed.ts";
-import { readProjectText } from "./work-meter.ts";
+import { fileStemOf, readProjectText, writeAtomically } from "../core/index.ts";
 
 /** Where what an edit said of each written spec is kept, per session; transient state, ignored with the rest of .coherence. */
 export const SPEC_SAID_DIR = join(".coherence", "spec-said");
@@ -39,7 +39,7 @@ export interface EditProblem {
 }
 
 function saidPath(root: string, session: string): string {
-  return join(root, SPEC_SAID_DIR, `${session.replace(/[^\w.-]/g, "_")}.json`);
+  return join(root, SPEC_SAID_DIR, `${fileStemOf(session)}.json`);
 }
 
 function readSaid(root: string, session: string | undefined): Record<string, string> {
@@ -54,10 +54,7 @@ function readSaid(root: string, session: string | undefined): Record<string, str
 function writeSaid(root: string, session: string, said: Record<string, string>): void {
   const path = saidPath(root, session);
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify(said));
-    renameSync(temporary, path);
+    writeAtomically(path, JSON.stringify(said));
   } catch {
     // State that cannot be kept only means the file is named again at its next edit: louder, never silent.
   }

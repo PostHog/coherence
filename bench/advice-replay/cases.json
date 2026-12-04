@@ -1,0 +1,648 @@
+[
+ {
+  "name": "readTimes copies parse(), later parseHookTimes",
+  "file": "src/lifecycle/telemetry.ts",
+  "birth": "d027e38f",
+  "copy": "JSON.parse(line) as Partial<HookTime>",
+  "home": "src/lifecycle/hook-latency.ts",
+  "homeName": "parse"
+ },
+ {
+  "name": "shard pattern in the status line",
+  "file": "src/lifecycle/statusline.ts",
+  "birth": "6a2b5bd8",
+  "copy": "(jsonl|jsonseq)",
+  "home": "src/journal/stores.ts",
+  "sequence": true
+ },
+ {
+  "name": "shard pattern in the status line, through a shell",
+  "file": "src/lifecycle/statusline.ts",
+  "birth": "6a2b5bd8",
+  "copy": "(jsonl|jsonseq)",
+  "home": "src/journal/stores.ts",
+  "shell": true,
+  "sequence": true
+ },
+ {
+  "name": "START_EVENTS as an === chain in hook.ts",
+  "file": "src/lifecycle/hook.ts",
+  "birth": "2d1ea4d5",
+  "copy": "event === \"SubagentStart\"",
+  "home": "src/lifecycle/install.ts",
+  "homeName": "START_EVENTS"
+ },
+ {
+  "name": "ANTIGRAVITY_FLAT_EVENTS beside ANTIGRAVITY_EVENTS",
+  "file": "src/lifecycle/install.ts",
+  "birth": "f023d73e",
+  "copy": "\"PostInvocation\"",
+  "home": "src/lifecycle/hook-events.ts",
+  "homeName": "ANTIGRAVITY_EVENTS",
+  "sequence": true
+ },
+ {
+  "name": ".jsonl in hook-latency.ts against LINE_EXTENSION",
+  "file": "src/lifecycle/hook-latency.ts",
+  "birth": "fe235d4c",
+  "copy": ".jsonl",
+  "home": "src/journal/stores.ts",
+  "homeName": "LINE_EXTENSION"
+ },
+ {
+  "name": ".jsonl in convergence.ts against LINE_EXTENSION",
+  "file": "src/journal/convergence.ts",
+  "birth": "0562b470",
+  "copy": ".jsonl",
+  "home": "src/journal/stores.ts",
+  "homeName": "LINE_EXTENSION"
+ },
+ {
+  "name": "b72f11d2: \"PostToolUse\" in bench/scale/run.ts",
+  "file": "bench/scale/run.ts",
+  "birth": "c3780852",
+  "copy": "const TOOL_HOOKS = new Set([\"PreToolUse\", \"PostToolUse\"]);",
+  "home": "src/lifecycle/hook-events.ts",
+  "homeName": "TOOL_HOOKS"
+ },
+ {
+  "name": "b72f11d2: \"OPTIONS\" in src/adapters/entrance-candidates.ts",
+  "file": "src/adapters/entrance-candidates.ts",
+  "birth": "280235b7",
+  "copy": "const TS_METHODS = new Set([\"GET\", \"POST\", \"PUT\", \"PATCH\", \"DELETE\", \"HEAD\", \"OPTIONS\"]);",
+  "home": "src/lifecycle/hook-events.ts",
+  "homeName": "TOOL_HOOKS"
+ },
+ {
+  "name": "b72f11d2: \"entryDir\" in src/adapters/project-config.ts",
+  "file": "src/adapters/project-config.ts",
+  "birth": "1c8e77bb",
+  "copy": "const OWN_KEYS: ReadonlySet<string> = new Set([\"name\", \"entryDir\", \"lexicon\", \"projects\"]);",
+  "home": "src/lifecycle/hook-events.ts",
+  "homeName": "TOOL_HOOKS"
+ },
+ {
+  "name": "75b08521: \").join(\" in src/journal/read.ts",
+  "file": "src/journal/read.ts",
+  "birth": "0562b470",
+  "copy": "return parts.filter((p) => p !== \"\").join(\", \");",
+  "home": "src/journal/defect-states.ts",
+  "homeName": "CLASS_NAME"
+ },
+ {
+  "name": "86bcf1a2: \"retraction\" in src/journal/record.ts",
+  "file": "src/journal/record.ts",
+  "birth": "6653194a",
+  "copy": "case \"retraction\":",
+  "home": "src/journal/kinds.ts",
+  "homeName": "KINDS"
+ },
+ {
+  "name": "86bcf1a2: \"resolution\" in src/journal/record.ts",
+  "file": "src/journal/record.ts",
+  "birth": "6653194a",
+  "copy": "case \"resolution\":",
+  "home": "src/journal/kinds.ts",
+  "homeName": "KINDS"
+ },
+ {
+  "name": "cd3756eb: `not JSON (${error instanceof Error ? error.messag in src/journal/store.ts",
+  "file": "src/journal/store.ts",
+  "birth": "6653194a",
+  "copy": "return `not JSON (${error instanceof Error ? error.message : String(error)})`;",
+  "home": "src/journal/record.ts",
+  "homeName": "isKind"
+ },
+ {
+  "name": "cd3756eb: \"not a record object\" in src/journal/store.ts",
+  "file": "src/journal/store.ts",
+  "birth": "6653194a",
+  "copy": "if (typeof value !== \"object\" || value === null || Array.isArray(value)) return \"not a record object\";",
+  "home": "src/journal/record.ts",
+  "homeName": "isKind"
+ },
+ {
+  "name": "cd3756eb: \"session\" in src/journal/store.ts",
+  "file": "src/journal/store.ts",
+  "birth": "6653194a",
+  "copy": "for (const field of [\"id\", \"kind\", \"at\", \"session\", \"agent\"]) {",
+  "home": "src/journal/record.ts",
+  "homeName": "isKind"
+ },
+ {
+  "name": "3540221b: \"lexicon\" in src/readings/scope/page.ts",
+  "file": "src/readings/scope/page.ts",
+  "birth": "5896b7a8",
+  "copy": "case \"lexicon\":",
+  "home": "src/readings/scope/model.ts",
+  "homeName": "ComponentsFilter"
+ },
+ {
+  "name": "3540221b: \"components\" in src/readings/scope/page.ts",
+  "file": "src/readings/scope/page.ts",
+  "birth": "0000d7d1",
+  "copy": "case \"components\":",
+  "home": "src/readings/scope/model.ts",
+  "homeName": "ComponentsFilter"
+ },
+ {
+  "name": "04e4e97d: \"apply\" in src/lifecycle/lexicon-coverage.ts",
+  "file": "src/lifecycle/lexicon-coverage.ts",
+  "birth": "5896b7a8",
+  "copy": "/** The same for an applied proposal: the verb, \"apply\", the proposal id. */",
+  "home": "src/lifecycle/lexicon-coverage.ts",
+  "homeName": "APPLY_CHOSE"
+ },
+ {
+  "name": "04e4e97d: \"chose\" in src/lifecycle/lexicon-coverage.ts",
+  "file": "src/lifecycle/lexicon-coverage.ts",
+  "birth": "5896b7a8",
+  "copy": "(REVIEW.test(record[\"chose\"]) || APPLY.test(record[\"chose\"]) || BASELINE_CHOSE.test(record[\"chose\"]))",
+  "home": "src/lifecycle/lexicon-coverage.ts",
+  "homeName": "APPLY_CHOSE"
+ },
+ {
+  "name": "1500b0e9: `${where}: a declared language's name is lowercase in src/adapters/declared-config.ts",
+  "file": "src/adapters/declared-config.ts",
+  "birth": "f61dd4ad",
+  "copy": "if (!NAME.test(name)) throw new Error(`${where}: a declared language's name is lowercase letters, digits and hyphens, starting with a letter`);",
+  "home": "src/enforcement/config-name.ts",
+  "homeName": "CONFIG_NAME"
+ },
+ {
+  "name": "82d82b85: \".test.\" in src/enforcement/code-fingerprint.ts",
+  "file": "src/enforcement/code-fingerprint.ts",
+  "birth": "b0a45222",
+  "copy": "else if (entry.isFile() && CODE_FILE.test(entry.name) && !entry.name.includes(\".test.\")) into.push(path);",
+  "home": "src/enforcement/code-fingerprint.ts",
+  "homeName": "MODULE_FILE"
+ },
+ {
+  "name": "9f05f364: `${session.replace(/[^\\w.-]/g, \"_\")}.pending` in src/lifecycle/antigravity.ts",
+  "file": "src/lifecycle/antigravity.ts",
+  "birth": "f023d73e",
+  "copy": "return join(holder, \".coherence\", \"antigravity\", `${session.replace(/[^\\w.-]/g, \"_\")}.pending`);",
+  "home": "src/journal/session-token.ts",
+  "homeName": "fileStemOf"
+ },
+ {
+  "name": "9f05f364: `${session.replace(/[^\\w.-]/g, \"_\")}.json` in src/lifecycle/carry-over.ts",
+  "file": "src/lifecycle/carry-over.ts",
+  "birth": "ae7479d6",
+  "copy": "return join(root, TOLD_DIR, `${session.replace(/[^\\w.-]/g, \"_\")}.json`);",
+  "home": "src/journal/session-token.ts",
+  "homeName": "fileStemOf"
+ },
+ {
+  "name": "9f05f364: `${session.replace(/[^\\w.-]/g, \"_\")}.jsonl` in src/lifecycle/hook-latency.ts",
+  "file": "src/lifecycle/hook-latency.ts",
+  "birth": "fe235d4c",
+  "copy": "return join(root, HOOK_TIMES_DIR, `${session.replace(/[^\\w.-]/g, \"_\")}.jsonl`);",
+  "home": "src/journal/session-token.ts",
+  "homeName": "fileStemOf"
+ },
+ {
+  "name": "eae5c1d2: `cli${extname(fileURLToPath(import.meta.url))}` in src/enforcement/server.ts",
+  "file": "src/enforcement/server.ts",
+  "birth": "a9eeadbe",
+  "copy": "const CLI = join(CODE_DIR, `cli${extname(fileURLToPath(import.meta.url))}`);",
+  "home": "src/lifecycle/own-cli.ts",
+  "homeName": "CLI_BESIDE"
+ },
+ {
+  "name": "eae5c1d2: \"--disable-warning=ExperimentalWarning\" in src/lifecycle/hook.ts",
+  "file": "src/lifecycle/hook.ts",
+  "birth": "12aaa34e",
+  "copy": "snapshotInBackground(root, session, fingerprint, [process.execPath, \"--disable-warning=ExperimentalWarning\", OWN_CLI, \"economy\", \"--snapshot\", session]);",
+  "home": "src/lifecycle/own-cli.ts",
+  "homeName": "CLI_BESIDE"
+ },
+ {
+  "name": "eae5c1d2: \"--disable-warning=ExperimentalWarning\" in src/lifecycle/hook.ts",
+  "file": "src/lifecycle/hook.ts",
+  "birth": "12aaa34e",
+  "copy": "refreshMirrorsInBackground(root, [process.execPath, \"--disable-warning=ExperimentalWarning\", OWN_CLI, \"query\", \"mirrors\", \"--refresh\"]);",
+  "home": "src/lifecycle/own-cli.ts",
+  "homeName": "CLI_BESIDE"
+ },
+ {
+  "name": "a583abd1: \"Coherence's check at the edit and in CI\" in plugins/go/go.ts",
+  "file": "plugins/go/go.ts",
+  "birth": "93b05002",
+  "copy": "const COHERENCE_ENFORCER = \"Coherence's check at the edit and in CI\";",
+  "home": "src/plugins/api.ts",
+  "homeName": "COHERENCE_ENFORCER"
+ },
+ {
+  "name": "a583abd1: \"Coherence's check at the edit and in CI\" in plugins/python/python.ts",
+  "file": "plugins/python/python.ts",
+  "birth": "f61dd4ad",
+  "copy": "const COHERENCE_ENFORCER = \"Coherence's check at the edit and in CI\";",
+  "home": "src/plugins/api.ts",
+  "homeName": "COHERENCE_ENFORCER"
+ },
+ {
+  "name": "a583abd1: \"Coherence's check at the edit and in CI\" in plugins/rust/rust.ts",
+  "file": "plugins/rust/rust.ts",
+  "birth": "f61dd4ad",
+  "copy": "const COHERENCE_ENFORCER = \"Coherence's check at the edit and in CI\";",
+  "home": "src/plugins/api.ts",
+  "homeName": "COHERENCE_ENFORCER"
+ },
+ {
+  "name": "296b5670: \"bullets in the component's spec\" in src/readings/scope/relief/scene.ts",
+  "file": "src/readings/scope/relief/scene.ts",
+  "birth": "183e295e",
+  "copy": "{ key: \"invariants\", label: \"Invariants\", unit: \"bullets\", how: \"bullets in the component's spec\" },",
+  "home": "src/readings/scope/relief/layout.ts",
+  "homeName": "FOOT_KEYS"
+ },
+ {
+  "name": "296b5670: \"refuted: entries under the component's bullets\" in src/readings/scope/relief/scene.ts",
+  "file": "src/readings/scope/relief/scene.ts",
+  "birth": "183e295e",
+  "copy": "{ key: \"refutations\", label: \"Refutations\", unit: \"refutations\", how: \"refuted: entries under the component's bullets\" },",
+  "home": "src/readings/scope/relief/layout.ts",
+  "homeName": "FOOT_KEYS"
+ },
+ {
+  "name": "296b5670: \"bullets that carry a crossing\" in src/readings/scope/relief/scene.ts",
+  "file": "src/readings/scope/relief/scene.ts",
+  "birth": "183e295e",
+  "copy": "{ key: \"crossings\", label: \"Crossings\", unit: \"crossing bullets\", how: \"bullets that carry a crossing\" },",
+  "home": "src/readings/scope/relief/layout.ts",
+  "homeName": "FOOT_KEYS"
+ },
+ {
+  "name": "4626b905: `session \"${session}\" cannot name a file; use lett in src/economy/trace.ts",
+  "file": "src/economy/trace.ts",
+  "birth": "a13bc4fe",
+  "copy": "if (!SESSION_TOKEN.test(session)) throw new Error(`session \"${session}\" cannot name a file; use letters, digits, dot, dash, or underscore`);",
+  "home": "src/journal/session-token.ts",
+  "homeName": "SESSION_TOKEN"
+ },
+ {
+  "name": "d50225f7: \").split(\" in plugins/convex/convex-api.ts",
+  "file": "plugins/convex/convex-api.ts",
+  "birth": "4b828c01",
+  "copy": "return { folder, path: below.replace(/\\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, \"\").split(\"/\") };",
+  "home": "src/plugins/api.ts",
+  "homeName": "serverExtensions"
+ },
+ {
+  "repo": "wizard",
+  "name": "28196943: \"nextjs\" in src/run.ts (diff only)",
+  "file": "src/run.ts",
+  "birth": "6cf2133f89fd",
+  "copy": "options: [{ value: 'nextjs', label: 'Next.js' }],",
+  "home": "lib/Constants.ts",
+  "homeName": "Integration",
+  "consolidation": "281969439b58"
+ },
+ {
+  "repo": "twig",
+  "name": "0c51f392: isTwigBranch defined in packages/agent/src/worktree-manager.ts (diff only)",
+  "file": "packages/agent/src/worktree-manager.ts",
+  "birth": "9ed58119dbd7",
+  "copy": "const isTwigBranch =",
+  "home": "packages/agent/src/constants.ts",
+  "homeName": "isTwigBranch",
+  "consolidation": "0c51f392222f"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "42fbd419: \"always\" in packages/browser/src/consent.ts (diff only)",
+  "file": "packages/browser/src/consent.ts",
+  "birth": "fda2932d0c48",
+  "copy": "if (this._config.cookieless_mode === 'always') {",
+  "home": "packages/browser/src/constants.ts",
+  "homeName": "COOKIELESS_ALWAYS",
+  "consolidation": "42fbd4190ac4"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "42fbd419: \"always\" in packages/browser/src/consent.ts (diff only)",
+  "file": "packages/browser/src/consent.ts",
+  "birth": "fda2932d0c48",
+  "copy": "if (this._config.cookieless_mode === 'always') {",
+  "home": "packages/browser/src/constants.ts",
+  "homeName": "COOKIELESS_ON_REJECT",
+  "consolidation": "42fbd4190ac4"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "42fbd419: \"PostHog loadExternalDependency extension not found.\" in packages/browser/src/extensions/conversations/posthog-conversations.ts (diff only)",
+  "file": "packages/browser/src/extensions/conversations/posthog-conversations.ts",
+  "birth": "bb64696cc589",
+  "copy": "this._handleLoadError('PostHog loadExternalDependency extension not found.')",
+  "home": "packages/browser/src/constants.ts",
+  "homeName": "LOAD_EXT_NOT_FOUND",
+  "consolidation": "42fbd4190ac4"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "d36a6ed7: \"product tour shown\" in packages/browser/src/extensions/product-tours/product-tours.tsx (diff only)",
+  "file": "packages/browser/src/extensions/product-tours/product-tours.tsx",
+  "birth": "af665cc98b2f",
+  "copy": "this._captureEvent('product tour shown', {",
+  "home": "packages/browser/src/posthog-product-tours-types.ts",
+  "homeName": "ProductTourEventName",
+  "consolidation": "d36a6ed75c68"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "d36a6ed7: \"product tour shown\" in packages/browser/src/utils/product-tour-event-receiver.ts (diff only)",
+  "file": "packages/browser/src/utils/product-tour-event-receiver.ts",
+  "birth": "f7372c8eb62d",
+  "copy": "return 'product tour shown'",
+  "home": "packages/browser/src/posthog-product-tours-types.ts",
+  "homeName": "ProductTourEventName",
+  "consolidation": "d36a6ed75c68"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "46e3ca60: VisibilityAndClickTracker defined in packages/react/src/components/internal/VisibilityAndClickTrackers.tsx (diff only)",
+  "file": "packages/react/src/components/internal/VisibilityAndClickTrackers.tsx",
+  "birth": "1a1e2cfa7b35",
+  "copy": "export function VisibilityAndClickTracker({",
+  "home": "packages/react/src/components/internal/VisibilityAndClickTracker.tsx",
+  "homeName": "VisibilityAndClickTracker",
+  "consolidation": "46e3ca600ca4"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "9eccbabb: \"lastSeenSurveyDate\" in packages/browser/src/extensions/surveys.tsx (diff only)",
+  "file": "packages/browser/src/extensions/surveys.tsx",
+  "birth": "2e26881a31e9",
+  "copy": "localStorage.setItem('lastSeenSurveyDate', new Date().toISOString())",
+  "home": "packages/browser/src/utils/survey-utils.ts",
+  "homeName": "LAST_SEEN_SURVEY_DATE_KEY",
+  "consolidation": "9eccbabbd219",
+  "bornAs": "src/extensions/surveys.tsx"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "9eccbabb: \"lastSeenSurveyDate\" in packages/browser/src/posthog-surveys.ts (diff only)",
+  "file": "packages/browser/src/posthog-surveys.ts",
+  "birth": "0cee24ba39bb",
+  "copy": "localStorage.removeItem('lastSeenSurveyDate')",
+  "home": "packages/browser/src/utils/survey-utils.ts",
+  "homeName": "LAST_SEEN_SURVEY_DATE_KEY",
+  "consolidation": "9eccbabbd219",
+  "bornAs": "src/posthog-surveys.ts"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "4f37e773: \"survey shown\" in packages/browser/src/utils/survey-event-receiver.ts (diff only)",
+  "file": "packages/browser/src/utils/survey-event-receiver.ts",
+  "birth": "23947fa046cb",
+  "copy": "const SURVEY_SHOWN_EVENT_NAME = 'survey shown'",
+  "home": "packages/browser/src/posthog-surveys-types.ts",
+  "homeName": "SurveyEventName",
+  "consolidation": "4f37e773107b",
+  "bornAs": "src/utils/survey-event-receiver.ts"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "786d31e1: \"right\" in src/extensions/surveys/surveys-utils.tsx (diff only)",
+  "file": "src/extensions/surveys/surveys-utils.tsx",
+  "birth": "d47bbc970a33",
+  "copy": "${positions[appearance?.position || 'right'] || 'right: 30px;'}",
+  "home": "src/posthog-surveys-types.ts",
+  "homeName": "SurveyPosition",
+  "consolidation": "786d31e1fb7a"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "ae20cf64: \"selector\" in src/extensions/surveys.tsx (diff only)",
+  "file": "src/extensions/surveys.tsx",
+  "birth": "2e26881a31e9",
+  "copy": "if (survey.appearance?.widgetType === 'selector' && survey.appearance?.widgetSelector) {",
+  "home": "src/posthog-surveys-types.ts",
+  "homeName": "SurveyWidgetType",
+  "consolidation": "ae20cf64ca23"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "912e97dc: \"gzip-js\" in cypress/support/setup.ts (diff only)",
+  "file": "cypress/support/setup.ts",
+  "birth": "9fef5f642248",
+  "copy": "supportedCompression: ['gzip-js'],",
+  "home": "src/types.ts",
+  "homeName": "Compression",
+  "consolidation": "912e97dcbfb7"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "d47bbc97: \"open\" in src/extensions/surveys.tsx (diff only)",
+  "file": "src/extensions/surveys.tsx",
+  "birth": "e379871603cd",
+  "copy": "const shadow = div.attachShadow({ mode: 'open' })",
+  "home": "src/posthog-surveys-types.ts",
+  "homeName": "SurveyQuestionType",
+  "consolidation": "d47bbc970a33",
+  "bornAs": "src/extensions/surveys.ts"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "12480d75: \"PHSurveyClosed\" in src/extensions/surveys-widget.ts (diff only)",
+  "file": "src/extensions/surveys-widget.ts",
+  "birth": "e7a852757273",
+  "copy": "survey?.addEventListener('PHSurveyClosed', () => (survey.style.display = 'none'))",
+  "home": "src/extensions/surveys.ts",
+  "homeName": "addCancelListeners",
+  "consolidation": "12480d759e0e"
+ },
+ {
+  "repo": "posthog-js",
+  "name": "c8944ad6: \"$enabled_feature_flags\" in src/posthog-featureflags.ts (diff only)",
+  "file": "src/posthog-featureflags.ts",
+  "birth": "932a2e67c112",
+  "copy": "const PERSISTENCE_ENABLED_FEATURE_FLAGS = '$enabled_feature_flags'",
+  "home": "src/posthog-persistence.ts",
+  "homeName": "ENABLED_FEATURE_FLAGS",
+  "consolidation": "c8944ad6b23d"
+ },
+ {
+  "repo": "immich",
+  "name": "1649d873: \"jpeg\" in server/src/cores/storage.core.ts",
+  "file": "server/src/cores/storage.core.ts",
+  "birth": "48bcbee6ed22",
+  "copy": "static getImagePath(asset: ThumbnailPathEntity, type: GeneratedImageType, format: 'jpeg' | 'webp') {",
+  "home": "server/src/enum.ts",
+  "homeName": "RawExtractedFormat",
+  "consolidation": "1649d8736016"
+ },
+ {
+  "repo": "immich",
+  "name": "edde0f93: \"Assets\" in server/src/controllers/asset-media.controller.ts (diff only)",
+  "file": "server/src/controllers/asset-media.controller.ts",
+  "birth": "4376104e3a4d",
+  "copy": "@ApiTags('Assets')",
+  "home": "server/src/enum.ts",
+  "homeName": "ApiTag",
+  "consolidation": "edde0f93aeed"
+ },
+ {
+  "repo": "immich",
+  "name": "edde0f93: \"Assets\" in server/src/controllers/asset.controller.ts (diff only)",
+  "file": "server/src/controllers/asset.controller.ts",
+  "birth": "4376104e3a4d",
+  "copy": "@ApiTags('Assets')",
+  "home": "server/src/enum.ts",
+  "homeName": "ApiTag",
+  "consolidation": "edde0f93aeed"
+ },
+ {
+  "repo": "immich",
+  "name": "0d773af6: \"clip_index\" in server/src/repositories/search.repository.ts (diff only)",
+  "file": "server/src/repositories/search.repository.ts",
+  "birth": "3ce353393aa4",
+  "copy": "await sql.raw(vectorIndexQuery({ vectorExtension, table: 'smart_search', indexName: 'clip_index' })).execute(trx);",
+  "home": "server/src/enum.ts",
+  "homeName": "VectorIndex",
+  "consolidation": "0d773af6c343"
+ },
+ {
+  "repo": "immich",
+  "name": "0b69d1c1: \"createdAt\" in server/src/repositories/album.repository.ts (diff only)",
+  "file": "server/src/repositories/album.repository.ts",
+  "birth": "c35fd6cbdbae",
+  "copy": "'createdAt',",
+  "home": "server/src/database.ts",
+  "homeName": "columns",
+  "consolidation": "0b69d1c14708"
+ },
+ {
+  "repo": "immich",
+  "name": "6a40aa83: columns defined in server/src/repositories/user.repository.ts (diff only)",
+  "file": "server/src/repositories/user.repository.ts",
+  "birth": "3da750117f49",
+  "copy": "const columns = [",
+  "home": "server/src/database.ts",
+  "homeName": "columns",
+  "consolidation": "6a40aa83b723"
+ },
+ {
+  "repo": "immich",
+  "name": "16fd1999: columns defined in server/src/repositories/partner.repository.ts (diff only)",
+  "file": "server/src/repositories/partner.repository.ts",
+  "birth": "097183b31dc3",
+  "copy": "const columns = ['id', 'name', 'email', 'profileImagePath', 'profileChangedAt'] as const;",
+  "home": "server/src/database.ts",
+  "homeName": "columns",
+  "consolidation": "16fd19994b2c"
+ },
+ {
+  "repo": "immich",
+  "name": "2cdbb0a3: \"IMAGE\" in server/src/repositories/user.repository.ts (diff only)",
+  "file": "server/src/repositories/user.repository.ts",
+  "birth": "3da750117f49",
+  "copy": ".filterWhere((eb) => eb.and([eb('assets.type', '=', 'IMAGE'), eb('assets.isVisible', '=', true)]))",
+  "home": "server/src/enum.ts",
+  "homeName": "AssetType",
+  "consolidation": "2cdbb0a37c3e"
+ },
+ {
+  "repo": "immich",
+  "name": "2d7c333c: columns defined in server/src/repositories/api-key.repository.ts (diff only)",
+  "file": "server/src/repositories/api-key.repository.ts",
+  "birth": "930f97996029",
+  "copy": "const columns = ['id', 'name', 'userId', 'createdAt', 'updatedAt', 'permissions'] as const;",
+  "home": "server/src/database.ts",
+  "homeName": "columns",
+  "consolidation": "2d7c333c8ca5"
+ },
+ {
+  "repo": "immich",
+  "name": "5d0a4bb1: \"microservices\" in server/src/app.module.ts (diff only)",
+  "file": "server/src/app.module.ts",
+  "birth": "0be3c4472f6e",
+  "copy": "await this.eventRepository.emit('app.bootstrap', 'microservices');",
+  "home": "server/src/enum.ts",
+  "homeName": "ImmichWorker",
+  "consolidation": "5d0a4bb1a53e"
+ },
+ {
+  "repo": "immich",
+  "name": "5d0a4bb1: \"microservices\" in server/src/interfaces/event.interface.ts (diff only)",
+  "file": "server/src/interfaces/event.interface.ts",
+  "birth": "0be3c4472f6e",
+  "copy": "'app.bootstrap': ['api' | 'microservices'];",
+  "home": "server/src/enum.ts",
+  "homeName": "ImmichWorker",
+  "consolidation": "5d0a4bb1a53e"
+ },
+ {
+  "repo": "immich",
+  "name": "5d0a4bb1: \"microservices\" in server/src/services/job.service.ts (diff only)",
+  "file": "server/src/services/job.service.ts",
+  "birth": "a2d457b01d5a",
+  "copy": "this.isMicroservices = app === 'microservices';",
+  "home": "server/src/enum.ts",
+  "homeName": "ImmichWorker",
+  "consolidation": "5d0a4bb1a53e"
+ },
+ {
+  "repo": "immich",
+  "name": "6c7d51da: \"development\" in server/src/config.ts (diff only)",
+  "file": "server/src/config.ts",
+  "birth": "3b37b70626b9",
+  "copy": "IMMICH_ENV: Joi.string().optional().valid('development', 'testing', 'production').default('production'),",
+  "home": "server/src/enum.ts",
+  "homeName": "ImmichEnvironment",
+  "consolidation": "6c7d51da34ca"
+ },
+ {
+  "repo": "mnemion",
+  "name": "da100769: \"version\" in mnemion-js/entities/Hive/data.ts",
+  "file": "mnemion-js/entities/Hive/data.ts",
+  "birth": "77fbeda4a8c5",
+  "copy": "const KERNEL_SELECTABLE = new Set([\"id\", \"version\", \"created_at\", \"updated_at\", \"archived_at\", \"created_by\", \"updated_by\"]);",
+  "home": "mnemion-js/entities/Hive/kernel-columns.ts",
+  "homeName": "CALLER_EXCLUDED_ON_CREATE",
+  "consolidation": "da100769d4b5",
+  "bornAs": "mnemion-js/src/data.ts"
+ },
+ {
+  "repo": "mnemion",
+  "name": "da100769: \"created_by\" in mnemion-js/entities/Hive/data.ts",
+  "file": "mnemion-js/entities/Hive/data.ts",
+  "birth": "77fbeda4a8c5",
+  "copy": "const KERNEL_COLUMNS = new Set([\"id\", \"created_at\", \"updated_at\", \"archived_at\", \"created_by\", \"updated_by\"]);",
+  "home": "mnemion-js/entities/Hive/kernel-columns.ts",
+  "homeName": "STRUCTURAL_KERNEL_COLUMNS",
+  "consolidation": "da100769d4b5",
+  "bornAs": "mnemion-js/src/data.ts"
+ },
+ {
+  "repo": "mnemion",
+  "name": "ca2edcff: \"user:owner\" in mnemion-js/src/index.ts",
+  "file": "mnemion-js/src/index.ts",
+  "birth": "30584f857a9d",
+  "copy": "const storeId = (env as any).MNEMION_HIVE.idFromName(\"user:owner\");",
+  "home": "mnemion-js/src/constants.ts",
+  "homeName": "HIVE_ID",
+  "consolidation": "ca2edcff288b"
+ },
+ {
+  "repo": "mnemion",
+  "name": "ca2edcff: \"user:owner\" in mnemion-js/src/router.ts",
+  "file": "mnemion-js/src/router.ts",
+  "birth": "30584f857a9d",
+  "copy": "const hiveId = env.MNEMION_HIVE.idFromName(\"user:owner\");",
+  "home": "mnemion-js/src/constants.ts",
+  "homeName": "HIVE_ID",
+  "consolidation": "ca2edcff288b"
+ },
+ {
+  "repo": "mnemion",
+  "name": "ca2edcff: \"owner\" in mnemion-js/src/routes/auth.ts",
+  "file": "mnemion-js/src/routes/auth.ts",
+  "birth": "1ae86caed655",
+  "copy": "userId: \"owner\",",
+  "home": "mnemion-js/src/constants.ts",
+  "homeName": "HIVE_ID",
+  "consolidation": "ca2edcff288b"
+ }
+]

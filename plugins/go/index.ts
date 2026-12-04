@@ -3,7 +3,7 @@
  * whose config names it under plugins and go under language.
  */
 
-import type { PluginModule } from "../../src/plugins/api.ts";
+import type { PluginModule } from "../../src/plugins/sdk/api.ts";
 import { GoAdapter } from "./go.ts";
 
 const go: PluginModule = {

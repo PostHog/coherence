@@ -18,18 +18,18 @@ import { realpathSync } from "node:fs";
 import { basename, relative, resolve, sep } from "node:path";
 import { instrumentFor } from "../adapters/index.ts";
 import { registryOf, type Registry } from "../adapters/project-config.ts";
-import { JournalError, parseFlags } from "../journal/args.ts";
-import type { Io } from "../journal/cli.ts";
+import { JournalError, parseFlags } from "../core/index.ts";
+import type { Io } from "../core/index.ts";
 import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { verdictText } from "../spec/report.ts";
 import { loadSeed, shapeNamed } from "../spec/seed.ts";
 import { governedBy } from "./check.ts";
-import { readEnforcementConfig } from "./config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { latencyLines } from "./latency.ts";
 import { RUNS_DIR, appendRefutation, entryKey, latestByEnforcement, loadRuns, type Form, type RefutationRecord, type RunEntry, type RunRecord } from "./record.ts";
 import { performRun, UnknownInvariants, type EachOutcome, type EntryDetail, type RunOutcome } from "./run.ts";
 import { DEFAULT_IDLE_MS, serve, type ServeOptions } from "./server.ts";
-import { gitState } from "../journal/store.ts";
+import { formatEntryKey, gitState, type EnforcementVerdict } from "../records/index.ts";
 import { formatObservationSummary } from "../observation/observed.ts";
 
 export const REFUTE_USAGE = '  refute <component>/<name> --broke "<what you changed>" [--session <id>] [--agent <name>] [--timeout <seconds>]   run the bullet\'s totality oracle with the break staged; it must fail, and a detector that does not finish in time (default 600 s) refutes nothing';
@@ -120,20 +120,66 @@ function formatEach(each: EachOutcome): string[] {
   return lines;
 }
 
+/** Structured status view matching formatStatus: latest verdict per declared enforcement plus the raw latest-by-key map. */
+export function statusData(root: string, model: SpecModel) {
+  const loaded = loadRuns(root);
+  const latest = latestByEnforcement(loaded.records);
+  const latestRun = loaded.records.length > 0 ? loaded.records[loaded.records.length - 1]! : undefined;
+  const inLatest = new Set(latestRun?.invariants.map((e) => entryKey(e.component, e.name, e.form)) ?? []);
+  const enforcements: {
+    component: string;
+    name: string;
+    form: Form;
+    target: string;
+    verdict: EnforcementVerdict;
+    keptFromPriorRun: boolean;
+    entry: (RunEntry & { at: string }) | null;
+  }[] = [];
+  let defects = 0;
+  for (const component of model.components) {
+    for (const invariant of component.invariants) {
+      for (const enforcement of invariant.enforcements) {
+        const form: Form = enforcement.form;
+        const key = entryKey(component.folder, invariant.name, form);
+        const entry = latest.get(key);
+        const target = enforcement.form === "chokepoint" ? enforcement.chokepoint : enforcement.via;
+        if (entry?.verdict === "fail") defects += 1;
+        enforcements.push({
+          component: component.folder,
+          name: invariant.name,
+          form,
+          target,
+          verdict: entry === undefined ? "unverified" : entry.verdict,
+          keptFromPriorRun: entry !== undefined && !inLatest.has(key),
+          entry: entry ?? null,
+        });
+      }
+    }
+  }
+  return {
+    latest: Object.fromEntries([...latest].map(([k, v]) => [formatEntryKey(k), v])),
+    enforcements,
+    latestRun: latestRun === undefined ? null : { at: latestRun.at, agent: latestRun.agent, session: latestRun.session, commit: latestRun.commit, dirty: latestRun.dirty },
+    defects,
+    runs: loaded.records.length,
+    damaged: loaded.damaged,
+  };
+}
+
 /** The status view: the latest verdict per enforcement in the spec, with the run it came from; a skipped enforcement keeps its prior dated verdict. */
 export function formatStatus(root: string, model: SpecModel): string {
   const loaded = loadRuns(root);
   if (loaded.records.length === 0) return "no run yet: every enforcement is declared, unverified; run: run";
   const latestRun = loaded.records[loaded.records.length - 1]!;
   const latest = latestByEnforcement(loaded.records);
-  const inLatest = new Set(latestRun.invariants.map((e) => `${e.component} ${e.name} ${e.form}`));
+  const inLatest = new Set(latestRun.invariants.map((e) => entryKey(e.component, e.name, e.form)));
   const lines: string[] = [];
   let defects = 0;
   for (const component of model.components) {
     for (const invariant of component.invariants) {
       for (const enforcement of invariant.enforcements) {
         const form: Form = enforcement.form;
-        const key = `${component.folder} ${invariant.name} ${form}`;
+        const key = entryKey(component.folder, invariant.name, form);
         const entry = latest.get(key);
         const what = enforcement.form === "chokepoint" ? `chokepoint ${enforcement.chokepoint}` : `totality oracle "${enforcement.via}"`;
         let text = verdictText(entry);
@@ -228,8 +274,7 @@ export async function runCommand(argv: string[], io: Io): Promise<number> {
   if (parsed.switches.has("status")) {
     const model = loadSpecModel(root);
     if (parsed.switches.has("json")) {
-      const loaded = loadRuns(root);
-      io.out(JSON.stringify({ latest: Object.fromEntries([...latestByEnforcement(loaded.records)].map(([k, v]) => [k.split(" ").join(" / "), v])), runs: loaded.records.length, damaged: loaded.damaged }, null, 2));
+      io.out(JSON.stringify(statusData(root, model), null, 2));
     } else {
       io.out(formatStatus(root, model));
     }

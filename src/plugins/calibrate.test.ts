@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { calibrate, calibrationText } from "./calibrate.ts";
+import { calibrate, calibrationText } from "./check/calibrate.ts";
 import { writeParserPlugin } from "./fixtures/parser-plugin.ts";
 
 const fixtures: string[] = [];

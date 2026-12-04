@@ -27,7 +27,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { STORE_NAMES, storeDir } from "../../src/journal/stores.ts";
+import { STORE_NAMES, storeDir } from "../../src/records/index.ts";
 import { startParsers } from "../../src/plugins/syntax-trees.ts";
 
 // A reading through a language's parser needs its runtime started first, as the CLI starts it.

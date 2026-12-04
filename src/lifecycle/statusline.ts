@@ -13,6 +13,7 @@
  * modules the hooks load would cost more than every reading here together.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,7 +52,16 @@ export interface StatusReading {
   scope?: string;
 }
 
-const fileName = (session: string): string => `${session.replace(/[^\w.-]/g, "_")}.jsonl`;
+/**
+ * The file stem the hooks give a session (fileStemOf in src/core/session-token.ts),
+ * spelled here because this module imports nothing but node's own; held equal by its test.
+ */
+export function statusFileStem(session: string): string {
+  const rewritten = session.replace(/[^\w.-]/g, "_");
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(rewritten) ? rewritten : `h${createHash("sha256").update(session).digest("hex").slice(0, 32)}`;
+}
+
+const fileName = (session: string): string => `${statusFileStem(session)}.jsonl`;
 
 function lines(path: string): unknown[] {
   let text: string;
@@ -84,8 +94,13 @@ function journalOf(dir: string, session: string): unknown[] {
     return [];
   }
   const legacy = fileName(session);
-  const shard = new RegExp(`^${session.replace(/[^\w-]/g, (c) => `\\${c}`)}\\.[0-9a-f]{8}\\.(jsonl|jsonseq)$`);
+  const shard = statusShard(session);
   return names.filter((n) => n === legacy || shard.test(n)).flatMap((n) => lines(join(dir, n)));
+}
+
+/** A shard's whole name for a session: the session, then SHARD_SUFFIX in journal/stores.ts, which this file cannot import; statusline.test.ts holds the two equal. */
+export function statusShard(session: string): RegExp {
+  return new RegExp(`^${session.replace(/[^\w-]/g, (c) => `\\${c}`)}\\.[0-9a-f]{8}\\.(jsonl|jsonseq)$`);
 }
 
 function config(dir: string): Record<string, unknown> | undefined {
@@ -194,6 +209,7 @@ export function readStatus(input: StatusInput): StatusReading | undefined {
   const name = fileName(session);
   for (const dir of folders) {
     for (const t of lines(join(dir, STATUS_SOURCES.hookTimes, name))) {
+      // differs on purpose from src/core/hook-times.ts:parseHookTimes: reads only event and ms, the two the status line sums, and imports node alone
       const time = t as { event?: unknown; ms?: unknown };
       if (typeof time.event !== "string" || typeof time.ms !== "number" || !STATUS_TOOL_HOOKS.has(time.event)) continue;
       calls += 1;

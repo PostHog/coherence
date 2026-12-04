@@ -6,7 +6,7 @@ totality oracle (`over:` and `via:`).
 
 ```sh
 node src/cli.ts run [--session <id> --agent <name>]   # both passes, one run appended
-node src/cli.ts run --status                           # the latest verdict per enforcement
+node src/cli.ts run --status [--json]                  # the latest verdict per enforcement
 node src/cli.ts refute <component>/<name> --broke "…"  # the totality oracle with the break staged; it must fail
 node src/cli.ts serve                                  # the warm language server, foreground
 ```

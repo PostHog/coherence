@@ -1,6 +1,7 @@
 # Plugins
 
 One interface and registry for what a project adds to Coherence: a language adapter (new, or wrapping a built-in), syntax tables for the readings, a verifier that proves bullets through a via form, and a lexicon layer. A plugin is a folder with a plugin.json manifest, read as data, and a module imported only where its code runs. docs/plugins.md is the author's guide.
+layer: substrate
 
 ## invariants
 - a plugin's adapter answers for the language it extends: A plugin that extends a language wraps the adapter that answers for it, the core's own or a providing plugin's, so a chokepoint in that language is graded through the plugin's adapter, and every run entry it grades names the plugin and its version.
@@ -179,9 +180,9 @@ One interface and registry for what a project adds to Coherence: a language adap
   because: an ejected plugin is pinned to the interface it was copied at, and its author must hear what moved under it where the agent reads, rather than find a slot that is no longer read (w-e1e71dde)
   refuted: made the session start name only a plugin older than the oldest interface read, which is refused, so none (hook.ts) -> "a session start names each plugin written for an older pluginApi with what changed since, in one line, and nothing for one on the current interface" went red in languages.test.ts on its own assertion; restored from a copy, green batched and alone (2026-10-22)
   kinds: none
-- the bundled plugins reach the core only through the plugin interface: Every bundled plugin module imports Coherence only through src/plugins/api.ts, the module the package exports as @posthog/coherence/plugin, so an ejected copy reads from the installed package exactly what it read bundled.
+- the bundled plugins reach the core only through the plugin interface: Every bundled plugin module imports Coherence only through src/plugins/sdk/api.ts, the module the package exports as @posthog/coherence/plugin, so an ejected copy reads from the installed package exactly what it read bundled.
   over: every module of every bundled plugin, and the package's plugin export
-  via: the bundled plugins reach the core only through the plugin interface, src/plugins/api.ts, which @posthog/coherence/plugin is
+  via: the bundled plugins reach the core only through the plugin interface, src/plugins/sdk/api.ts, which @posthog/coherence/plugin is
   because: a copy that imported the core's own modules could not resolve them from a project, and the core's layout would become every ejected plugin's interface (w-e1e71dde)
   refuted: made the Rust plugin import spawnSync from the core's work-meter module directly (rust-analyzer.ts) -> "the bundled plugins reach the core only through the plugin interface, src/plugins/api.ts, which @posthog/coherence/plugin is" went red in languages.test.ts on its own assertion; restored from a copy, green batched and alone (2026-10-22)
   refuted: staged a dynamic import('../../src/adapters/adapter.ts') in single quotes in the TypeScript plugin (typescript.ts), which a scan for from "..." misses -> "the bundled plugins reach the core only through the plugin interface, src/plugins/api.ts, which @posthog/coherence/plugin is" went red in languages.test.ts on its own assertion; restored from a copy, byte for byte, green batched and alone (2026-10-22)
@@ -591,8 +592,8 @@ One interface and registry for what a project adds to Coherence: a language adap
   because: the answers agree duty, on a blind reviewer's probe, found TypeScript's interfaces slot listing a renamed re-export the source scan read no import of: the scan read import statements alone, so a barrel file's dependencies were invisible to mass and the closure
   refuted: made the source scan read no re-export, as before (plugins/typescript/typescript-source.ts) -> "a TypeScript re-export is read as an import of the module it re-exports from: by name, renamed, type-only, whole, and whole under a namespace" went red in typescript-reexports.test.ts on its own assertion; restored from a copy, byte for byte, green batched and alone (2026-10-26)
   kinds: none
-- the plugin guide's tables list what the code holds: docs/plugins.md's duty, manifest key, syntax slot, treeSitter key, capture and adapter method tables each list exactly the names the code holds (LANGUAGE_DUTIES, MANIFEST_KEYS, SYNTAX_SLOTS, TREE_SITTER_KEYS, CAPTURES, ADAPTER_METHODS), and MANIFEST_KEYS, TREE_SITTER_KEYS and ADAPTER_METHODS fail to compile when their type gains a member they lack.
-  over: every row of the six tables, against each list
+- the plugin guide's tables list what the code holds: docs/plugins.md's duty, manifest key, syntax slot, treeSitter key, capture and adapter method tables each list exactly the names the code holds (LANGUAGE_DUTIES, MANIFEST_KEYS, SYNTAX_SLOTS, TREE_SITTER_KEYS, CAPTURES, ADAPTER_METHODS), MANIFEST_KEYS, TREE_SITTER_KEYS and ADAPTER_METHODS fail to compile when their type gains a member they lack, and SYNTAX_SLOT_VERIFICATION accounts for every member of SYNTAX_SLOTS (either naming the plugin check duty that exercises it, or stating why it is unexercised).
+  over: every row of the six tables, against each list, and SYNTAX_SLOT_VERIFICATION against SYNTAX_SLOTS and exercising duties
   via: docs/plugins.md's tables list exactly what the code holds: the duties plugin check runs, the manifest's keys, the syntax slots, the treeSitter keys, the captures and the adapter's methods
   because: the guide's manifest table lacked basisFiles and moduleFolders and named provides.language for provides, and its capture table lacked @import, each found the first time the tables were held to the code; mnemion's Swift plugin was written from a guide that had drifted from what the bundled plugins did
   refuted: dropped the server agrees row from the guide's duty table (docs/plugins.md) -> "docs/plugins.md's tables list exactly what the code holds: the duties plugin check runs, the manifest's keys, the syntax slots, the treeSitter keys, the captures and the adapter's methods" went red in plugin-docs.test.ts on its own assertion; restored from a copy, byte for byte, green batched and alone (2026-10-26)

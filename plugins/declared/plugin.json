@@ -1,7 +1,7 @@
 {
   "name": "declared",
-  "version": "1.15.0",
-  "pluginApi": 4,
+  "version": "1.17.0",
+  "pluginApi": 5,
   "title": "Any language with a language server",
   "description": "through the server the config declares for it under `languages`: the chokepoint check alone",
   "provides": {

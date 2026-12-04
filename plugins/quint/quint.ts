@@ -19,7 +19,7 @@
  * which passes through.
  */
 
-import { killTree, spawn } from "../../src/plugins/api.ts";
+import { killTree, spawn } from "../../src/plugins/sdk/api.ts";
 
 /** The quint release the plugin is written against, major and minor. */
 export const QUINT_PIN = "0.33";

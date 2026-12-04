@@ -13,20 +13,23 @@
  */
 
 import { resolve } from "node:path";
-import type { Io } from "../../journal/cli.ts";
+import type { Io } from "../../core/index.ts";
 import { economyFor, queryEconomyCommand, type EconomyOf } from "../../economy/cli.ts";
-import { lexiconCoverage } from "../../lifecycle/lexicon-coverage.ts";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
+import { lexiconCoverage } from "../../lexicon/work.ts";
 import { buildScopePage, projectNameOf } from "../scope/build.ts";
-import { BUDGET_FLAG_NAMES, budgetFlags, languageServerMemory, readComponentInterfaces, readsOwnBounds, type InterfaceBudget } from "../scope/component-interfaces.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
+import { scannedLanguagesRead } from "../../structure/pure.ts";
+import { BUDGET_FLAG_NAMES, budgetFlags, languageServerMemory, readComponentInterfaces, readsOwnBounds, undeclaredNow, type InterfaceBudget } from "../../structure/index.ts";
 import type { LanguageAdapter } from "../../adapters/adapter.ts";
 import type { Language } from "../../adapters/index.ts";
 import { ladderOf } from "../../plugins/languages.ts";
 import { RemoteAdapter, recordedServers } from "../../enforcement/server.ts";
 import type { InterfaceReading } from "../scope/model.ts";
 import { withWarmAdapters } from "../../enforcement/run.ts";
-import { readAndRecord, structureRefreshFoundNoServer } from "../scope/gaps.ts";
-import { keptLine } from "../scope/kept-answers.ts";
+import { currentGaps, gapBaselined, lastGaps, readAndRecord, readGapBaseline } from "../scope/gaps.ts";
+import { structureRefreshFoundNoServer } from "../../structure/refresh.ts";
+import { keptLine } from "../../structure/index.ts";
 import { observedCommand } from "../../observation/observed.ts";
 import { answer, answerLexicon, QUERY_USAGE } from "./query.ts";
 import { practiceAnswer } from "../../lifecycle/practice-delivery.ts";
@@ -102,6 +105,10 @@ export async function queryCommand(argv: string[], io: Io, deps: QueryDependenci
   if (argv[0] === "economy") return queryEconomyCommand(argv.slice(1), io, deps.economy);
   // The mirrors question reads git objects at a revision, never the page state; loaded on demand, so no other question loads the reading.
   if (argv[0] === "mirrors") return (await import("../mirrors/cli.ts")).mirrorsCommand(resolve(io.cwd), argv.slice(1), io);
+  // The gaps question reads the kept Structure reading and adoption baseline directly, supporting --json.
+  if (argv[0] === "gaps") return gapsQueryCommand(resolve(io.cwd), argv.slice(1), io);
+  // The undeclared question detects uncovered entrances directly from the tree, supporting --json.
+  if (argv[0] === "undeclared") return undeclaredQueryCommand(resolve(io.cwd), argv.slice(1), io);
   // The convergence question reads the journal, the spec model, the history and the hook times, never the page state.
   if (argv[0] === "convergence") return convergenceCommand(resolve(io.cwd), argv.slice(1), io);
   let parsed: Parsed;
@@ -233,4 +240,115 @@ export async function warmServerMemory(adapter: LanguageAdapter, measure: (pid?:
   if (!(adapter instanceof RemoteAdapter)) return measure(adapter.serverPid?.());
   const { serverPid } = await adapter.status();
   return serverPid === undefined || serverPid === null ? undefined : measure(serverPid);
+}
+
+/** Parse `--json` and optional `--root <dir>` for standalone `query gaps` / `query undeclared`. */
+function parseSimpleQuery(name: string, argv: readonly string[], defaultRoot: string): { json: boolean; root: string } | string {
+  let json = false;
+  let root = defaultRoot;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--json") json = true;
+    else if (arg === "--root") {
+      const value = argv[++i];
+      if (value === undefined || value === "") return `query ${name}: --root needs a value`;
+      root = resolve(value);
+    } else if (arg.startsWith("--root=")) {
+      const value = arg.slice("--root=".length);
+      if (value === "") return `query ${name}: --root needs a value`;
+      root = resolve(value);
+    } else return `query ${name}: unexpected argument "${arg}"`;
+  }
+  return { json, root };
+}
+
+function gapsQueryCommand(defaultRoot: string, argv: readonly string[], io: Io): number {
+  const parsed = parseSimpleQuery("gaps", argv, defaultRoot);
+  if (typeof parsed === "string") {
+    io.err(`${parsed}\n${QUERY_USAGE}`);
+    return 64;
+  }
+  const fresh = currentGaps(parsed.root);
+  const stale = fresh === undefined ? lastGaps(parsed.root) : undefined;
+  const reading = fresh ?? stale;
+  const status: "fresh" | "stale" | "absent" = fresh !== undefined ? "fresh" : stale !== undefined ? "stale" : "absent";
+  let baseline;
+  try {
+    baseline = readGapBaseline(parsed.root);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (parsed.json) io.out(JSON.stringify({ error: message }, null, 2));
+    else io.err(`query gaps: ${message}`);
+    return 1;
+  }
+  const gaps = (reading?.gaps ?? []).map((g) => ({
+    ...g,
+    baselined: gapBaselined(baseline, g),
+  }));
+  const baselinedCount = gaps.filter((g) => g.baselined).length;
+  const payload = {
+    status,
+    at: reading?.at ?? null,
+    gaps,
+    unbaselinedCount: gaps.length - baselinedCount,
+    baselinedCount,
+    entrances: reading?.entrances.length ?? 0,
+    noControl: reading?.noControl ?? 0,
+    baselineId: baseline?.id ?? null,
+  };
+  if (parsed.json) {
+    io.out(JSON.stringify(payload, null, 2));
+    return 0;
+  }
+  if (status === "absent") {
+    io.out("spec gaps: not read yet; run `query structure` to take a reading");
+    return 0;
+  }
+  const lines = [
+    `spec gaps (${status}, at ${payload.at}): ${payload.unbaselinedCount} unbaselined, ${payload.baselinedCount} baselined (${payload.entrances} declared entrances, ${payload.noControl} control: none)`,
+  ];
+  for (const g of gaps) {
+    lines.push(`  ${g.component}/${g.name}  ${g.handler ?? "no handler"}  trust ${g.trust.join(", ") || "unknown"}${g.baselined ? "  [baselined]" : ""}`);
+  }
+  io.out(lines.join("\n"));
+  return 0;
+}
+
+function undeclaredQueryCommand(defaultRoot: string, argv: readonly string[], io: Io): number {
+  const parsed = parseSimpleQuery("undeclared", argv, defaultRoot);
+  if (typeof parsed === "string") {
+    io.err(`${parsed}\n${QUERY_USAGE}`);
+    return 64;
+  }
+  const state = undeclaredNow(parsed.root);
+  const payload =
+    state === undefined
+      ? {
+          declared: 0,
+          detected: 0,
+          covered: 0,
+          undeclared: [],
+          skipping: null,
+          languages: scannedLanguagesRead(readEnforcementConfig(parsed.root)),
+        }
+      : {
+          declared: state.declared,
+          detected: state.detected,
+          covered: state.covered,
+          undeclared: state.undeclared,
+          skipping: state.skipping ?? null,
+          languages: state.languages,
+        };
+  if (parsed.json) {
+    io.out(JSON.stringify(payload, null, 2));
+    return 0;
+  }
+  const lines = [
+    `undeclared entrances: ${payload.undeclared.length} undeclared (${payload.declared} declared cover ${payload.covered} of ${payload.detected} detected)`,
+  ];
+  for (const c of payload.undeclared) {
+    lines.push(`  ${c.file}:${c.line}  ${c.symbol === "" ? "(the file)" : c.symbol}  ${c.rule}: ${c.why}`);
+  }
+  io.out(lines.join("\n"));
+  return 0;
 }

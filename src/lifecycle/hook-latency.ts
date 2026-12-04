@@ -11,35 +11,26 @@
  */
 
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { join, resolve } from "node:path";
+import { readEnforcementConfig } from "../records/index.ts";
 import { TOOL_HOOKS } from "./hook-events.ts";
+import { fileStemOf, HOOK_TIMES_DIR, PACKAGE_ROOT, parseHookTimes, type HookTime } from "../core/index.ts";
+import { LINE_EXTENSION } from "../records/index.ts";
 
-/** Not .coherence/hooks, which holds the project's own hook voice and is committed; these are regenerated. */
-export const HOOK_TIMES_DIR = join(".coherence", "hook-times");
+export { HOOK_TIMES_DIR, parseHookTimes, type HookTime };
 /** The latency budget when the config declares none: the most seconds a tool hook or a stop may take. */
 export const DEFAULT_LATENCY_BUDGET = 3;
 
 /** How far back orient reads. */
 const ORIENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-export interface HookTime {
-  at: string;
-  event: string;
-  ms: number;
-  /** The Coherence version that answered; absent on records kept before it was written, read as unknown. */
-  version?: string;
-}
-
-const here = dirname(fileURLToPath(import.meta.url));
 let ownVersion: string | null | undefined;
 
 /** This installation's Coherence version, read once from its package.json; null when it cannot be read. */
 export function coherenceVersion(): string | null {
   if (ownVersion !== undefined) return ownVersion;
   try {
-    const pkg = JSON.parse(readFileSync(resolve(here, "..", "..", "package.json"), "utf8")) as { version?: unknown };
+    const pkg = JSON.parse(readFileSync(resolve(PACKAGE_ROOT, "package.json"), "utf8")) as { version?: unknown };
     ownVersion = typeof pkg.version === "string" ? pkg.version : null;
   } catch {
     ownVersion = null;
@@ -48,7 +39,7 @@ export function coherenceVersion(): string | null {
 }
 
 function sessionFile(root: string, session: string): string {
-  return join(root, HOOK_TIMES_DIR, `${session.replace(/[^\w.-]/g, "_")}.jsonl`);
+  return join(root, HOOK_TIMES_DIR, `${fileStemOf(session)}${LINE_EXTENSION}`);
 }
 
 /** The latency budget in seconds: the config's, or the default. */
@@ -69,17 +60,6 @@ export function recordHookTime(root: string, session: string, time: HookTime): v
   } catch {
     // Timing is a reading of the hook, not part of its answer.
   }
-}
-
-export function parseHookTimes(text: string): HookTime[] {
-  return text.split("\n").flatMap((line) => {
-    try {
-      const value = JSON.parse(line) as Partial<HookTime>;
-      return typeof value.at === "string" && typeof value.event === "string" && typeof value.ms === "number" ? [value as HookTime] : [];
-    } catch {
-      return [];
-    }
-  });
 }
 
 export function hookTimes(root: string, session: string): HookTime[] {
@@ -125,7 +105,7 @@ export function hookLatencyOrientText(root: string, now: () => number = Date.now
   const dir = join(root, HOOK_TIMES_DIR);
   let names: string[];
   try {
-    names = readdirSync(dir).filter((n) => n.endsWith(".jsonl"));
+    names = readdirSync(dir).filter((n) => n.endsWith(LINE_EXTENSION));
   } catch {
     return "";
   }

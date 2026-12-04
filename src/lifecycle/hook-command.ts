@@ -6,13 +6,18 @@
  * runs before any Node resolver exists; it builds no path to open.
  */
 
-import { PACKAGE_NAME, SIBLING } from "./project.ts";
+import { PACKAGE_NAME } from "../core/index.ts";
+import { SIBLING } from "./project.ts";
 
-/** Whether a command is Coherence's hook for `event`: this tool's binary or its own src/cli.ts, followed by hook <event> (hook-antigravity <event> for Antigravity), or the 0.x launcher coherence-hook <event>, as install's ownership test reads it. */
+/** Whether a command is Coherence's hook for `event`: this tool's binary, its own src/cli.ts, or its own src/lifecycle/self-hook.ts (including its cli.ts fallback form), followed by hook <event> (hook-antigravity <event> for Antigravity), or the 0.x launcher coherence-hook <event>, as install's ownership test reads it. */
 export function isOwnHook(command: unknown, event: string): boolean {
   if (typeof command !== "string") return false;
-  return isLauncherHook(command, event) ||
-    new RegExp(`(?:^|[\\s"'/$])(?:coherence|src/cli\\.ts)"?\\s+hook(?:-antigravity)?\\s+${event}\\s*$`).test(command);
+  const suffix = `hook(?:-antigravity)?\\s+${event}\\s*$`;
+  return (
+    isLauncherHook(command, event) ||
+    new RegExp(`(?:^|[\\s"'/$])(?:coherence|src/cli\\.ts|src/lifecycle/self-hook\\.ts)"?\\s+${suffix}`).test(command) ||
+    new RegExp(`src/lifecycle/self-hook\\.ts".*src/cli\\.ts"[^)]*\\)"\\s+${suffix}`).test(command)
+  );
 }
 
 /** Whether a command runs the 0.x launcher in a host's settings directory. */

@@ -6,7 +6,7 @@
  * deployment's functions, HTTP routes and crons to TypeScript's rules.
  */
 
-import type { PluginModule } from "../../src/plugins/api.ts";
+import type { PluginModule } from "../../src/plugins/sdk/api.ts";
 import { ConvexAdapter } from "./convex.ts";
 
 const convex: PluginModule = {

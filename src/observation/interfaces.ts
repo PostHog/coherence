@@ -1,7 +1,7 @@
 /**
  * The component interfaces an observation maps onto, with the positions the
  * mapping needs. The definition is Structure's (lexicon: component
- * interface; src/readings/scope/component-interfaces.ts on the Structure
+ * interface; src/structure/component-interfaces.ts on the Structure
  * line): every top-level declaration a non-test source file exports is
  * resolved as `name in file` and asked for its references; each reference
  * site in non-test code of another component adds the symbol to the interface
@@ -15,10 +15,11 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Declares } from "../core/pure.ts";
 import type { LanguageAdapter, Range, SiteForm } from "../adapters/adapter.ts";
 import { configIgnore, projectSites } from "../adapters/project-files.ts";
-import { componentOf, declarationsOf, isTest, sourceFiles } from "../economy/source.ts";
-import type { EnforcementConfig } from "../enforcement/config.ts";
+import { componentOf, declarationsOf, isTest, sourceFiles } from "../adapters/source.ts";
+import type { EnforcementConfig } from "../records/index.ts";
 import type { Language } from "../adapters/index.ts";
 import { parsedOf } from "../plugins/languages.ts";
 import type { SpecModel } from "../spec/model.ts";
@@ -44,7 +45,7 @@ export interface InterfaceSymbol {
    * function, a class, an arrow a constant holds, a Python def), or `unknown`
    * (a constant whose value may hold a function; treated as able to execute).
    */
-  declares: "type" | "value" | "body" | "unknown";
+  declares: Declares;
   sites: InterfaceSite[];
 }
 

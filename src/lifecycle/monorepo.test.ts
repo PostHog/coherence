@@ -19,7 +19,7 @@ import { changedSince } from "../observation/observed.ts";
 import { checkChokepoint } from "../enforcement/check.ts";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import { stopWarmServers } from "../enforcement/server-fixture.ts";
-import { cli as inProcess } from "./cli-fixture.ts";
+import { cli as inProcess } from "../cli-fixture.ts";
 
 const BILLING_SPEC = [
   "# Billing",

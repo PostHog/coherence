@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import { workingChange, type WorkingChange } from "./change.ts";
 import { economyCommand, queryEconomyCommand, type EconomyOf } from "./cli.ts";
 import { formatClosure, predictClosure } from "./closure.ts";

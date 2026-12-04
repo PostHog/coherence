@@ -26,7 +26,7 @@
  * reported as a lack, since every invariant carries its own.
  */
 
-import type { Latest, LatestFor, RefutationState } from "../enforcement/record.ts";
+import type { Latest, LatestFor, RefutationState } from "../records/pure.ts";
 import type { Invariant } from "./grammar.ts";
 
 export type State = "requirement" | "invariant" | "structural defect";

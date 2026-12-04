@@ -24,10 +24,11 @@
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { STATE_DIR } from "../records/index.ts";
 import { DURABLE_FOLDERS, RECORD_STORES } from "./project.ts";
 
 /** Coherence's own folder in a project. */
-export const STATE_DIR = ".coherence";
+export { STATE_DIR };
 
 /** The ignore file inside Coherence's own folder. */
 export const IGNORE_FILE = join(STATE_DIR, ".gitignore");

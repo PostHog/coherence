@@ -14,7 +14,7 @@ import { componentId, componentTree, defectsOfJournal, invariantId, invariantVer
 import { html, type Markup } from "./html.ts";
 import { renderChecklist, renderCrossing, renderDefect, renderEnforcement, renderLacks, renderRefutation, renderReliance } from "./invariant-detail.ts";
 import type { ComponentsFilter, ShellState, SpecComponent, SpecInvariant } from "./model.ts";
-import type { DefectState } from "../../journal/defect-states.ts";
+import type { DefectState } from "../../records/pure.ts";
 
 /** The lists a reader can narrow to, across every component; pressed again, a chip returns to the component's page. */
 const FILTERS: readonly { id: Exclude<ComponentsFilter, "">; label: string }[] = [

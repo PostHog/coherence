@@ -10,9 +10,10 @@
  * writes nothing.
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { STATE_DIR } from "../../../lifecycle/state-files.ts";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { writeAtomically } from "../../../core/index.ts";
+import { STATE_DIR } from "../../../records/index.ts";
 import type { ShellState } from "../model.ts";
 import { placementInputs, reliefData, type ReliefFileLanded } from "./data.ts";
 import { fileOrder, placeComponents, type ReliefLayout, type ReliefPlace } from "./layout.ts";
@@ -67,15 +68,7 @@ export function readLayout(root: string): KeptLayout {
 
 /** Write the layout whole, through a file of its own renamed into place, so a reader never sees half of one; a write that fails leaves no file of its own behind. */
 export function writeLayout(root: string, layout: KeptLayout): void {
-  const path = layoutPath(root), temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-  mkdirSync(dirname(path), { recursive: true });
-  try {
-    writeFileSync(temporary, JSON.stringify(layout));
-    renameSync(temporary, path);
-  } catch (error) {
-    rmSync(temporary, { force: true });
-    throw error;
-  }
+  writeAtomically(layoutPath(root), JSON.stringify(layout));
 }
 
 /** An entry with its fields in one order, so the same layout is always the same text. */

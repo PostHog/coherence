@@ -19,8 +19,8 @@
  */
 
 import { relative } from "node:path";
-import { loadRuns, type RunRecord } from "../enforcement/record.ts";
-import { JournalError, onePositional, parseFlags, required } from "./args.ts";
+import { loadRuns, type RunRecord } from "../records/index.ts";
+import { JournalError, onePositional, parseFlags, required } from "../core/index.ts";
 import { GLYPH, MOVE_STATES, alternation, spoken, anySubjectOf, citedBy, citesOf, isWorkState, subjectOf, kindLabel, type AnyRecord, type JournalRecord, type WorkCompletion, type WorkOrderRecord, type WorkOwner, type WorkMove, type WorkRecord } from "./record.ts";
 import { loadJournal } from "./store.ts";
 import { CITE, attribution, citations, head, vetted, withCommon, type Context, type Written } from "./verbs.ts";

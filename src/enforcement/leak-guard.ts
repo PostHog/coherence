@@ -37,7 +37,7 @@
  * process a test spawns that does not itself load this module.
  */
 
-import { execFileSync, watchSpawns } from "../lifecycle/work-meter.ts";
+import { execFileSync, watchSpawns } from "../core/index.ts";
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

@@ -28,30 +28,8 @@ import { join, posix } from "node:path";
 import type { Language } from "./index.ts";
 import { isTestPath } from "./adapter.ts";
 import { syntaxOf } from "../plugins/languages.ts";
-
-/** One entrance the reading detected in the tree. */
-export interface EntranceCandidate {
-  /** The project-relative file where it was detected. */
-  file: string;
-  /** One-based. */
-  line: number;
-  /**
-   * The name a declared entrance's handler would give it: the exported
-   * symbol, the registered handler's name, or "" when the file itself is the
-   * entrance (a script, a package bin).
-   */
-  symbol: string;
-  /** The rule that detected it, one of the language plugin's entrance rules (its manifest's entrances). */
-  rule: string;
-  /** The name a declared entrance would take, when the plugin knows a better one than its symbol gives: a Rust binary by its target's name. */
-  name?: string;
-  /** Why, in words a reader can check against the file. */
-  why: string;
-  /** Set when the symbol is registered here and declared elsewhere (a route table, a URL pattern): a handler naming it resolves to another file. */
-  registered?: true;
-  /** The declared entrances' handlers and guards its own statement calls or is decorated with, when any. */
-  through?: string[];
-}
+import type { EntranceCandidate, EntranceSyntax } from "../core/pure.ts";
+export type { EntranceCandidate, EntranceSyntax };
 
 export interface DetectOptions {
   language: Language;
@@ -71,34 +49,7 @@ export function escape(name: string): string {
   return name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }
 
-/**
- * What entrance detection knows of one language, each language's in its
- * plugin's module (the `entrances` slot of its manifest's syntax): its rules,
- * and the syntax the shared scans below read by. A language whose plugin
- * fills no such slot detects nothing, never reads as another language.
- */
-export interface EntranceSyntax {
-  /** Set when the reading detects none of the language's entrances yet (Rust): detection answers none for it, package.json's included. */
-  undetected?: true;
-  /** Whether a project file is code the language's rules read. */
-  isCode(file: string): boolean;
-  /** Where a definition that starts at `start` reaches its own line: past a Python definition's decorators, the start itself elsewhere. */
-  definitionAt(lines: readonly string[], start: number): number;
-  /** Whether a line at or left of a statement's indentation still goes on with it: a TypeScript line that closes a bracket or continues a chain. */
-  continues(text: string): boolean;
-  /** Whether the file imports or declares the name, so a call to it is a call to that symbol and not a namesake. */
-  binds(text: string, name: string): boolean;
-  /** Whether a decorator naming a wrapper passes through it, as a call does. */
-  decorates: boolean;
-  /** The entrances the language's rules detect in one code file. */
-  candidates(file: string, text: string, wrappers: readonly string[]): EntranceCandidate[];
-  /** The entrances the language's own manifests name (pyproject's console scripts, Cargo's [[bin]] targets), besides package.json's; `files` lists the project's files inside the bounds, for a language whose manifests lie through the tree. */
-  manifestCandidates(read: (file: string) => string | undefined, exists: (file: string) => boolean, files: readonly string[]): EntranceCandidate[];
-  /** The entrance a code file (one isCode accepts) directly under scripts/ or bin/ (`folder`) is, or undefined when the language does not run it as a script. */
-  script(file: string, folder: string, read: (file: string) => string | undefined, imported: ReadonlySet<string>): EntranceCandidate | undefined;
-  /** Which code files some other one imports: only TypeScript's scripts are told apart by it. */
-  importedAmong(code: readonly string[], read: (file: string) => string | undefined): ReadonlySet<string>;
-}
+
 
 /** The lines of the statement or definition that starts at `start` (zero-based): until the next line at or left of its indentation that begins something new. */
 export function spanOf(lines: readonly string[], start: number, syntax: EntranceSyntax): string {

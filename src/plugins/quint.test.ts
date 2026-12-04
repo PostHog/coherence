@@ -15,10 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { performRun } from "../enforcement/run.ts";
-import { checkPlugin, checkText } from "./check.ts";
+import { checkPlugin, checkText } from "./check/check.ts";
 import { BUNDLED_DIR } from "./registry.ts";
 import { resolveTarget, verifierBudget, verify } from "../../plugins/quint/index.ts";
-import { pluginAt } from "./check.ts";
+import { pluginAt } from "./check/check.ts";
 import { proveVia } from "./verify.ts";
 import { budget } from "../enforcement/test-budgets.ts";
 

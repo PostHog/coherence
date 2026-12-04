@@ -21,7 +21,7 @@ import type { LanguageAdapter } from "../../adapters/adapter.ts";
 import type { Language } from "../../adapters/index.ts";
 import { RpcError } from "../../adapters/jsonrpc.ts";
 import type { BuildOptions } from "./build.ts";
-import { languageServerMemory } from "./component-interfaces.ts";
+import { languageServerMemory } from "../../structure/index.ts";
 import type { InterfaceReading, ShellState } from "./model.ts";
 
 /** What the interface reading asks of a language's adapter: the adapter's own questions, and its server's memory. */

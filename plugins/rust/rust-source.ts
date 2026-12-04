@@ -18,7 +18,7 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { posix, resolve } from "node:path";
-import { parseToml, type ModuleResolution, type TomlTable, type TomlValue } from "../../src/plugins/api.ts";
+import { parseToml, type ModuleResolution, type TomlTable, type TomlValue } from "../../src/plugins/sdk/api.ts";
 
 /** An item: its indentation, under any visibility and qualifier, its keyword, then its name; or a macro_rules! macro. */
 const ITEM = /^(\s*)(?:(pub(?:\s*\([^)]*\))?\s+)?(?:(?:default|const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*(fn|struct|enum|union|trait|type|const|static(?:\s+mut)?|mod)\s+|(macro_rules!)\s*)(?:r#)?([A-Za-z_][A-Za-z0-9_]*)/;

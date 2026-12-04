@@ -23,16 +23,30 @@ import { readFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import type { AdapterBounds, LanguageAdapter, Ladder } from "../adapters/adapter.ts";
-import type { DeclaredLanguage } from "../adapters/declared-config.ts";
-import type { BoundarySource } from "../scaffold/boundaries.ts";
+import type { AdapterBounds, BoundarySource, DeclaredLanguage, Declares, LanguageAdapter, Ladder, SourceSyntax } from "../core/pure.ts";
 import { INTERFACE_FACTS, type CiStep, type EntranceRule, type LoadedPlugin, type MarkedFolder, type ModuleResolution, type PluginManifest, type PluginModule, type SyntaxSlot, type SyntaxTables } from "./plugin.ts";
-import type { InterfaceSymbol } from "../observation/interfaces.ts";
-import type { SourceSyntax } from "../economy/source.ts";
-import type { InterfaceReadings } from "../readings/scope/component-interfaces.ts";
 import { treeReaderOf, type TreeDeclaration, type TreeReader } from "./syntax-trees.ts";
 import { BUNDLED_DIR, moduleSyncOf, readManifest, throughThisCore } from "./registry.ts";
-import { setLanguageData } from "../readings/scope/language-data.ts";
+import { setLanguageData } from "./language-data.ts";
+
+/**
+ * What the component interface reading reads of one language's text without its
+ * server, each derived from one parse through the parser its plugin names
+ * (`parsedOf`), never a plugin's own reader of the text. Kept here rather than
+ * in `plugin.ts` so `@posthog/coherence/plugin` (`api.ts`) does not publish it.
+ */
+export interface InterfaceReadings {
+  /** Whether a declaration line declares a type only (an interface or a type alias). */
+  isTypeDeclaration(line: string): boolean;
+  /** Whether a declaration line is its module's default export. */
+  isDefaultExport(line: string): boolean;
+  /** The import and export lists a file's text holds, each the text its `original as alias` renames are read from. */
+  importLists(text: string): string[];
+  /** The names a file's text exports as a default by name. */
+  defaultNames(text: string): string[];
+  /** The module files a file star-imports or wildcard re-exports, in every spelling the word index keys them by. */
+  wildcardModules(file: string, text: string): string[];
+}
 
 /** The defaults file beside the bundled plugins. */
 const DEFAULTS_FILE = "defaults.json";
@@ -136,6 +150,12 @@ const extendersByRoot = new Map<string, readonly LoadedPlugin[]>();
  */
 const addedByRoot = new Map<string, readonly LoadedPlugin[]>();
 
+/** A project plugin that replaces the bundled Mirrors provider (`provides: { mirrors: true }`), by project root. */
+const mirrorsSwapByRoot = new Map<string, LoadedPlugin | undefined>();
+
+/** Project plugins that wrap the Mirrors provider (`extends: "mirrors"`), by project root, in config order. */
+const mirrorsExtendersByRoot = new Map<string, readonly LoadedPlugin[]>();
+
 /** The plugins that add a language for the project a question is asked for. */
 function addedNow(): readonly LoadedPlugin[] {
   const root = rootNow();
@@ -170,17 +190,24 @@ export function registerProjectPlugins(root: string, plugins: readonly LoadedPlu
   const swaps = new Map<string, LoadedPlugin>();
   const extenders: LoadedPlugin[] = [];
   const added: LoadedPlugin[] = [];
+  let mirrorsSwap: LoadedPlugin | undefined;
+  const mirrorsExtenders: LoadedPlugin[] = [];
   for (const plugin of plugins) {
     const language = plugin.manifest.provides?.language;
     if (language !== undefined && LANGUAGES.includes(language)) {
       if (plugin.source !== "bundled") swaps.set(language, plugin);
     } else if (language !== undefined) added.push(plugin);
+    else if (plugin.manifest.provides?.mirrors === true) {
+      if (plugin.source !== "bundled") mirrorsSwap = plugin;
+    } else if (plugin.manifest.extends === "mirrors") mirrorsExtenders.push(plugin);
     // The registry has already refused one that extends a language neither the core nor a plugin here provides.
     else if (plugin.manifest.extends !== undefined) extenders.push(plugin);
   }
   swapsByRoot.set(key, swaps);
   extendersByRoot.set(key, extenders);
   addedByRoot.set(key, added);
+  mirrorsSwapByRoot.set(key, mirrorsSwap);
+  mirrorsExtendersByRoot.set(key, mirrorsExtenders);
   lastRoot = key;
   setLanguageData(languageDataTable());
 }
@@ -232,6 +259,80 @@ function fieldOf<K extends keyof PluginManifest>(language: string, key: K): Plug
 /** The bundled plugin that reads the languages a config declares. */
 export function declaredProvider(): LoadedPlugin | undefined {
   return bundledPlugins().find((p) => p.manifest.provides?.declaredLanguages === true);
+}
+
+/** The bundled Mirrors provider plugin, if bundled. */
+export function bundledMirrorsProvider(): LoadedPlugin | undefined {
+  return bundledPlugins().find((p) => p.manifest.provides?.mirrors === true);
+}
+
+/** A project's non-bundled Mirrors replacement plugin (`provides: { mirrors: true }`), if configured. */
+export function mirrorsSwapPlugin(root?: string): LoadedPlugin | undefined {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return key === undefined ? undefined : mirrorsSwapByRoot.get(key);
+}
+
+/** A project's Mirrors wrapper plugins (`extends: "mirrors"`), in config order. */
+export function mirrorsExtenderPlugins(root?: string): readonly LoadedPlugin[] {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return (key === undefined ? undefined : mirrorsExtendersByRoot.get(key)) ?? [];
+}
+
+/** Whether the project configured a custom Mirrors provider or extender (false on the default fast path). */
+export function hasCustomMirrorsPlugin(root?: string): boolean {
+  return mirrorsSwapPlugin(root) !== undefined || mirrorsExtenderPlugins(root).length > 0;
+}
+
+/** Every language currently registered for the active project (bundled + project-added). */
+export function activeLanguages(): string[] {
+  return providers().map((p) => p.language);
+}
+
+/**
+ * Absolute paths of every active plugin module that affects Mirrors rules for
+ * `root`: each active language plugin's `syntax.mirrors` and
+ * `syntax.mirrorsAdvice` modules plus the active Mirrors provider and any
+ * `extends: "mirrors"` wrappers.
+ */
+export function mirrorsRuleFiles(root?: string): string[] {
+  const collect = (): string[] => {
+    const out: string[] = [];
+    const addSlot = (plugin: LoadedPlugin | undefined, slot: "mirrors" | "mirrorsAdvice"): void => {
+      const at = plugin?.manifest.syntax?.[slot];
+      if (at === undefined) return;
+      out.push(resolve(plugin!.dir, at.split("#")[0]!));
+    };
+    for (const { language } of providers()) {
+      const swap = swapsNow().get(language);
+      const base = baseProvider(language);
+      addSlot(fills(swap, "mirrors") ? swap : base, "mirrors");
+      addSlot(fills(swap, "mirrorsAdvice") ? swap : base, "mirrorsAdvice");
+      for (const ext of extendersOf(language)) {
+        addSlot(ext, "mirrors");
+        addSlot(ext, "mirrorsAdvice");
+      }
+    }
+    const mirrorsProvider = mirrorsSwapPlugin(root) ?? bundledMirrorsProvider();
+    if (mirrorsProvider?.manifest.module !== undefined) out.push(resolve(mirrorsProvider.dir, mirrorsProvider.manifest.module));
+    for (const ext of mirrorsExtenderPlugins(root)) {
+      if (ext.manifest.module !== undefined) out.push(resolve(ext.dir, ext.manifest.module));
+    }
+    return [...new Set(out)].sort();
+  };
+  return root === undefined ? collect() : forProject(root, collect);
+}
+
+/** Display titles (or names) of languages whose active plugin fills `slot`. */
+export function languageTitlesWithSlot(slot: SyntaxSlot): string[] {
+  const titles: string[] = [];
+  for (const { language } of providers()) {
+    const swap = swapsNow().get(language);
+    const has = fills(swap, slot) || fills(baseProvider(language), slot) || extendersOf(language).some((p) => fills(p, slot));
+    if (!has) continue;
+    const title = fieldOf(language, "title") ?? language;
+    titles.push(title);
+  }
+  return titles;
 }
 
 /** Every language the project reads by a plugin with its provider: the core's, in their order, then each its plugins add, in the config's. */
@@ -463,7 +564,7 @@ export interface ParsedReadings {
   /** The economy's and mass's scan: the names a line declares, the imports a text holds, and where an import leads (the plugin's treeSitter.resolve). */
   source: SourceSyntax;
   /** What a declaration line's keyword says can execute, for the observation's interface reading. */
-  declares: (line: string) => InterfaceSymbol["declares"];
+  declares: (line: string) => Declares;
   /** Whether a file's text declares a name at its top level, for the spec model's check that a handler, guard or mirror exists. */
   topLevel: (text: string, name: string) => boolean;
   /** The component interface reading's and the kept answers' reading of a file: its type declarations, default exports, import lists and wildcard imports. */

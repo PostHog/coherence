@@ -3,7 +3,7 @@
  * `flush` the hooks start detached. See telemetry.ts.
  */
 
-import type { Io } from "../journal/cli.ts";
+import type { Io } from "../core/index.ts";
 import {
   DEFECT_EVENT,
   HOSTS,

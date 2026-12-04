@@ -18,12 +18,21 @@
   (import_clause (named_imports (import_specifier name: (_) @import.name alias: (_) @import.alias)))
   source: (string (string_fragment) @import.from)) @import
 
-; import * as ns from "m", import "m", import x = require("m") -- the whole module; a namespace's name is no rename of a name the module declares
+; import * as ns from "m", import "m", import x = require("m"), import("m") -- the whole module; a namespace's name is no rename of a name the module declares
 (import_statement
   (import_clause (namespace_import))
   source: (string (string_fragment) @import.module)) @import
 (import_statement . source: (string (string_fragment) @import.module)) @import
 (import_statement (import_require_clause source: (string (string_fragment) @import.module))) @import
+((call_expression
+  function: (import)
+  arguments: (arguments (string (string_fragment) @import.module))) @import
+  (#not-parent-type? @import member_expression))
+(call_expression
+  function: (member_expression
+    object: (call_expression
+      function: (import)
+      arguments: (arguments (string (string_fragment) @import.module))) @import))
 
 ; export { a, b as c } from "m" -- a re-export: the file imports each name it re-exports
 (export_statement

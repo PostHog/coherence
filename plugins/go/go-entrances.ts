@@ -6,7 +6,7 @@
  */
 
 import { posix } from "node:path";
-import { handlerName, languageOfFile, throughOf, type EntranceCandidate, type EntranceSyntax } from "../../src/plugins/api.ts";
+import { handlerName, languageOfFile, throughOf, type EntranceCandidate, type EntranceSyntax } from "../../src/plugins/sdk/api.ts";
 import { codeOnly, packageClause, uncommented } from "./go-source.ts";
 
 /** A registration on a ServeMux: `mux.HandleFunc(`, `http.Handle(`, with a string pattern first. */

@@ -73,22 +73,22 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { writeAtomically } from "../readings/scope/shared-structure.ts";
-import { userCacheDir } from "./user-dir.ts";
-import { closeWork, execFile, openWork, readProjectText, spawn } from "./work-meter.ts";
+import { CONFIG_FILE, closeWork, execFile, isCoherenceItself, openWork, readProjectText, real as realSpelling, spawn, userCacheDir, within, writeAtomically } from "../core/index.ts";
 import { promisify } from "node:util";
-import { failingRejected, formatReport, hasFindings, runCheck, type CheckReport } from "./check.ts";
+import { lastNamed, loadProjectLexicons, renderCompactWithin, type CheckReport, type Coverage, type Delivered, type Lexicon } from "../lexicon/index.ts";
+import type { coverageChanges } from "../lexicon/work.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
-import { mayTouch, performRun, withWarmAdapter } from "../enforcement/run.ts";
-import { recordedServers } from "../enforcement/server.ts";
+import type { NoServerAnswer, withWarmAdapter } from "../enforcement/run.ts";
+import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../records/index.ts";
 import { carried, dropCarry, rememberSaid, unsaid } from "./regulate-memory.ts";
-import { HOOK_EVENTS, TOOL_HOOKS, isHookEvent, type HookEvent } from "./hook-events.ts";
+import { HOOK_EVENTS, START_EVENTS, TOOL_HOOKS, isHookEvent, type HookEvent } from "./hook-events.ts";
 import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLine, recordHookTime } from "./hook-latency.ts";
-import { keepSaid, saidIn, toolOf } from "./hook-said.ts";
+import { saidIn, toolOf } from "../records/index.ts";
+import { keepSaid } from "../records/write.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
-import { syntaxOf } from "../plugins/languages.ts";
-import { parserNotice, staleParsesNotice } from "../plugins/syntax-trees.ts";
-import { enforcedLanguageOf, readEnforcementConfig } from "../enforcement/config.ts";
+import { languageOfFile, syntaxOf } from "../plugins/languages.ts";
+import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";
+import { enforcedLanguageOf, readEnforcementConfig } from "../records/index.ts";
 import { viaForm } from "../plugins/verify.ts";
 import { readPlugins } from "../plugins/registry.ts";
 import { changesSince, PLUGIN_API } from "../plugins/plugin.ts";
@@ -97,29 +97,23 @@ import { readConfigFile } from "../adapters/project-config.ts";
 import { keepProjectFiles } from "../adapters/project-files.ts";
 import { returnFeed, leaveReturn, markChildStart, openFeed, peerFeed } from "../journal/feed.ts";
 import { namedLine, openEscalations } from "../journal/read.ts";
-import { deadEndBlock, readDeadEnds } from "../journal/dead-ends.ts";
+import { deadEndBlock, readDeadEnds } from "../spec/dead-ends.ts";
 import { filesRead, lastSnapshot, patchFingerprint, recordReadTrace, recordWriteTrace, sessionPatch, snapshotInBackground, snapshotSession, snapshotTrace, type Snapshot } from "../economy/trace.ts";
 import { chokepointIndex, loadSpecModel, type ChokepointEntry, type SpecModel } from "../spec/model.ts";
 import { loadJournal } from "../journal/store.ts";
 import { citesOf, type AnyRecord, type JournalRecord, type Unable } from "../journal/record.ts";
 import { loadOrders, loadWork, ownedIn, type WorkOrder } from "../journal/work.ts";
-import { renderCompactWithin, type Delivered, type Lexicon } from "./lexicon.ts";
-import { lastNamed } from "./lexicon-recency.ts";
-import { CONFIG_FILE, DURABLE_FOLDERS, hookProject, installedRoot, isCoherenceItself, loadProjectLexicons, real as realSpelling, within, type HookProject } from "./project.ts";
+import { DURABLE_FOLDERS, hookProject, installedRoot, type HookProject } from "./project.ts";
 import { keepStateFiles } from "./state-files.ts";
 
-import { attentionText, lexiconCoverage, type Coverage } from "./lexicon-coverage.ts";
-import { currentReading, editVocabulary, headCommit, keptReading } from "./vocabulary-state.ts";
+import { cacheDir } from "../records/index.ts";
 import { mirrorBlock, refreshMirrorsInBackground } from "../readings/mirrors/recorded.ts";
-import { awaitRefresh, currentGaps, declaredThisSession, lastGaps, orientGapText, readGapBaseline, refreshInBackground, refreshUnderWay, regulateGapText, structureRefreshSlot, saveSessionGaps, sessionGaps, structureFingerprint, unreadGapText, type GapState } from "../readings/scope/gaps.ts";
-import { loadSpec } from "../readings/scope/build.ts";
-import { orientUndeclaredText, rankNow, regulateUndeclaredText, undeclaredNow } from "../readings/scope/undeclared.ts";
-import { baselinePath, coverageChanges, deliverCandidates, heldCandidates, holdCandidates, introducedCandidates, pendingCandidates, priorBaseline, saveBaseline } from "./lexicon-cli.ts";
+import type { GapState } from "../readings/scope/gaps.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
-import { namesWrittenFiles, writtenNames } from "./host-tools.ts";
-import { keepMirrorIndex, mirrorAlarm } from "./mirrors.ts";
-import { specAlarm } from "./spec-at-edit.ts";
+import { namesWrittenFiles, writerNaming, writtenNames, writtenTexts } from "./host-tools.ts";
 import { earlierHookLines, OWN_CLI, versionBlock } from "./version.ts";
+import { cliArgs } from "../core/index.ts";
+import { fileStemOf } from "../core/index.ts";
 
 const run = promisify(execFile);
 
@@ -216,7 +210,7 @@ const GIT_LISTING_LIMIT = 64 * 1024 * 1024;
  */
 /** Where a session keeps the tree key of its last prompt-time coverage reading. */
 function treeKeyPath(root: string, session: string): string {
-  return join(root, ".coherence", "lexicon", "sessions", `${session.replace(/[^\w.-]/g, "_")}.tree`);
+  return join(root, ".coherence", "lexicon", "sessions", `${fileStemOf(session)}.tree`);
 }
 
 /**
@@ -227,6 +221,7 @@ function treeKeyPath(root: string, session: string): string {
  * onto a clean tree changes files the listings never name.
  */
 async function treeKey(root: string): Promise<string | undefined> {
+  const { headCommit } = await import("../lexicon/work.ts");
   const head = headCommit(root);
   if (head === undefined) return undefined;
   const changed = await changedFiles(root);
@@ -242,6 +237,18 @@ async function treeKey(root: string): Promise<string | undefined> {
       }
     })
     .join("\n");
+}
+
+// The tree is keyed before the reading, so a write during it moves the key and the first prompt reads again.
+async function startVocabulary(root: string): Promise<{ reading: Coverage; keepBaseline: (session: string) => void }> {
+  const { currentReading, saveBaseline } = await import("../lexicon/work.ts");
+  const tree = await treeKey(root);
+  const reading = await currentReading(root, await loadProjectLexicons(root));
+  const keepBaseline = (session: string): void => {
+    saveBaseline(root, session, reading);
+    if (tree !== undefined) keepTreeKey(root, session, tree);
+  };
+  return { reading, keepBaseline };
 }
 
 function lastTreeKey(root: string, session: string): string | undefined {
@@ -323,7 +330,7 @@ function agentOf(input: HookInput): string {
 }
 
 /** The walls this session recorded as unable: a debt one of them names is advisory at the stop, never refused. */
-function unableWalls(root: string, input: HookInput): Unable[] {
+export function unableWalls(root: string, input: HookInput): Unable[] {
   const session = sessionOf(input);
   if (session === undefined) return [];
   return loadJournal(root).records.filter((r): r is Unable => r.kind === "unable" && r.session === session);
@@ -501,6 +508,13 @@ export function specBlock(root: string, now: number = Date.now()): string {
   // that only edits keeps a floor as old as its last full run, and says so.
   const quiet = floorQuiet(model.runs, now);
   if (quiet !== undefined) lines.push(quiet);
+  // Advisory: edits whose chokepoint check was deferred while a language server loaded and never ran since.
+  const deferred = model.deferredChecks ?? [];
+  if (deferred.length > 0) {
+    const files = [...new Set(deferred.flatMap((d) => d.files))];
+    const named = files.length === 0 ? `${deferred.length} chokepoint invariant${deferred.length === 1 ? "" : "s"}` : `edits to ${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""}`;
+    lines.push(`Deferred checks (${deferred.length}): ${named} wait on a chokepoint check since ${deferred[0]!.at.slice(0, 16).replace("T", " ")} UTC; run: run --form chokepoint`);
+  }
   // A subsystem collecting defects across classes and rounds after its first guard: the design is wrong, not one guard (journal/dead-ends.ts). Never shortened.
   lines.push(...deadEndBlock(readDeadEnds(root, model.components, new Date(now))));
   // A defect in a class already guarded: the protection was weaker than claimed (journal/defects.ts).
@@ -560,8 +574,10 @@ export function specStopText(root: string, changed: readonly string[] = [], wall
  * recorded unable naming the file or the name; an unknown noun is a
  * nomination the tool cannot prove, so it is reported and never refused.
  */
-export function lexiconStopText(report: CheckReport | undefined, walls: readonly Unable[] = []): { text: string; owed: number } {
-  if (report === undefined || !hasFindings(report)) return { text: "", owed: 0 };
+export async function lexiconStopText(report: CheckReport | undefined, walls: readonly Unable[] = []): Promise<{ text: string; owed: number }> {
+  if (report === undefined) return { text: "", owed: 0 };
+  const { failingRejected, formatReport, hasFindings } = await import("../lexicon/work.ts");
+  if (!hasFindings(report)) return { text: "", owed: 0 };
   const lines = formatReport(report).trimEnd().split("\n");
   const failing = failingRejected(report);
   let owed = 0;
@@ -578,6 +594,235 @@ export function lexiconStopText(report: CheckReport | undefined, walls: readonly
     else out.push(`               ${ADVISORY(wall)}`);
   }
   return { text: out.join("\n") + "\n", owed };
+}
+
+/** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree. */
+export async function boundaryBeforeWrite(root: string, input: HookInput, host: string): Promise<string> {
+  const raw = writtenTexts(input);
+  if (raw.length === 0) return "";
+  try {
+    const { checkBoundaryWrites, formatWriteBoundaryFindings, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    const cache = loadBoundaryCache(root);
+    if (cache === undefined || cache.components.length < 2) return "";
+    const writes = raw.flatMap(({ name, text }) => {
+      const absolute = resolve(host, name);
+      if (!within(root, absolute)) return [];
+      const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+      let existing: string | undefined;
+      try {
+        existing = readFileSync(absolute, "utf8");
+      } catch {
+        existing = undefined;
+      }
+      return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
+    });
+    if (writes.length === 0 || !writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined)) return "";
+    await startParsers();
+    const findings = checkBoundaryWrites(root, writes, cache);
+    return formatWriteBoundaryFindings(findings);
+  } catch (error) {
+    if (isParsersNotStarted(error)) throw error;
+    return "";
+  }
+}
+
+/** Post-write boundary check over the full written files on disk (catches multi-line imports and shell edits); spec/config edits only invalidate the cache. */
+export async function boundaryAfterWrite(root: string, written: readonly string[]): Promise<string> {
+  if (written.length === 0) return "";
+  try {
+    const { checkBoundaryWrites, formatWriteBoundaryFindings, invalidateBoundaryCache, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    if (written.some((f) => f.endsWith(".spec.md") || f === CONFIG_FILE)) {
+      invalidateBoundaryCache(root);
+      return "";
+    }
+    const cache = loadBoundaryCache(root);
+    if (cache === undefined || cache.components.length < 2) return "";
+    // Filter to recognized code files before running git show HEAD:<file> or starting parsers.
+    const codeWritten = written.filter((file) => languageOfFile(file, cache.languages) !== undefined);
+    if (codeWritten.length === 0) return "";
+    const skipHead = cache.baseline.length === 0;
+    const writes = (
+      await Promise.all(
+        codeWritten.map(async (file) => {
+          let text: string;
+          try {
+            text = readFileSync(resolve(root, file), "utf8");
+          } catch {
+            return undefined;
+          }
+          let existing: string | undefined;
+          if (skipHead) {
+            try {
+              existing = (await run("git", ["show", `HEAD:${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT })).stdout;
+            } catch {
+              existing = undefined;
+            }
+          }
+          return { file, text, ...(existing === undefined ? {} : { existing }) };
+        }),
+      )
+    ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
+    if (writes.length === 0) return "";
+    await startParsers();
+    return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
+  } catch (error) {
+    if (isParsersNotStarted(error)) throw error;
+    return "";
+  }
+}
+
+/** Boundary check at Stop / SubagentStop over changed files; recomputes exact boundaries and refreshes the cache. */
+export async function boundaryStopText(root: string, changed: readonly string[], walls: readonly Unable[], model?: SpecModel): Promise<{ text: string; owed: number }> {
+  if (model !== undefined && model.components.length < 2) return { text: "", owed: 0 };
+  if (changed.length === 0) {
+    try {
+      const { readBoundaryBaseline } = await import("../economy/boundaries.ts");
+      readBoundaryBaseline(root);
+      return { text: "", owed: 0 };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { text: `  [error] ${detail}`, owed: 1 };
+    }
+  }
+  try {
+    const { analyzeBoundaries } = await import("../economy/boundaries.ts");
+    const { importsOf } = await import("../economy/source.ts");
+    const { languageOfFile } = await import("../records/index.ts");
+    const report = analyzeBoundaries(root, { model, writeCache: true });
+    if (report.components.length < 2) return { text: "", owed: 0 };
+    const changedSet = new Set(changed);
+    const active = report.findings.filter((f) => !f.baselined && changedSet.has(f.fromFile));
+    if (active.length === 0) return { text: "", owed: 0 };
+
+    // When a project has no recorded boundary baseline yet, pre-existing imports already committed at HEAD stay advisory
+    // so upgrading never refuses an unrelated edit in a legacy file; newly added violating imports still refuse.
+    const headImportsByFile = new Map<string, Set<string> | undefined>();
+    const importedAtHead = async (file: string): Promise<Set<string> | undefined> => {
+      if (headImportsByFile.has(file)) return headImportsByFile.get(file);
+      const lang = languageOfFile(file, report.languages.read);
+      if (lang === undefined) {
+        headImportsByFile.set(file, undefined);
+        return undefined;
+      }
+      try {
+        const res = await run("git", ["show", `HEAD:${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
+        const targets = new Set(importsOf(root, file, res.stdout, lang).map((i) => i.module));
+        headImportsByFile.set(file, targets);
+        return targets;
+      } catch {
+        headImportsByFile.set(file, undefined);
+        return undefined;
+      }
+    };
+
+    const lines: string[] = [];
+    let owed = 0;
+    for (const f of active) {
+      const wall = excusedBy(walls, [f.fromFile, f.toFile, f.key]);
+      const preExisting = report.baseline === undefined && (await importedAtHead(f.fromFile))?.has(f.toFile) === true;
+      lines.push(`  [${f.kind}] ${f.fromFile} -> ${f.toFile}: ${f.detail}`);
+      lines.push(`    ${f.guidance}`);
+      if (wall !== undefined) {
+        lines.push(`    ${ADVISORY(wall)}`);
+      } else if (preExisting) {
+        lines.push("    (advisory: pre-existing at HEAD; run `boundaries baseline` to freeze legacy coupling)");
+      } else {
+        owed += 1;
+      }
+    }
+    return { text: lines.join("\n"), owed };
+  } catch (error) {
+    if (isParsersNotStarted(error)) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    return { text: `  [error] ${detail}`, owed: 1 };
+  }
+}
+
+/** Compact orient line describing declared layers and exposed surfaces when present (reads already-loaded model only). */
+export async function boundaryBlock(root: string): Promise<string> {
+  const held = specModelOrNull(root);
+  if ("error" in held) return "";
+  if ((held.layers?.length ?? 0) === 0 && !held.components.some((c) => (c.exposes?.length ?? 0) > 0)) return "";
+  try {
+    const { boundaryOrientText } = await import("../economy/boundaries.ts");
+    return boundaryOrientText(held);
+  } catch {
+    return "";
+  }
+}
+
+/** Seed the boundary hook cache once when absent so turn-1 PreToolUse has boundary steering. */
+export async function seedBoundaryCache(root: string): Promise<void> {
+  const heldAtStart = specModelOrNull(root);
+  if (!("error" in heldAtStart) && heldAtStart.components.length >= 2) {
+    try {
+      const { loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
+      if (loadBoundaryCache(root) === undefined) refreshBoundaryCache(root, heldAtStart);
+    } catch {
+      // Never fail SessionStart over an advisory cache seed.
+    }
+  }
+}
+
+/** Write-time advice before a writing tool's write lands: its text, and the file's text now, looked up in the kept index; silent when none is kept. */
+export async function adviceBeforeWrite(root: string, session: string | undefined, input: HookInput, host: string): Promise<{ text: string; commit: () => void }> {
+  const none = { text: "", commit: () => {} };
+  const { loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
+  if (session === undefined || loadAdvice(root) === undefined) return none;
+  const writes = writtenTexts(input).flatMap(({ name, text }) => {
+    const absolute = resolve(host, name);
+    if (!within(root, absolute)) return [];
+    const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+    let existing = "";
+    try {
+      existing = readFileSync(absolute, "utf8");
+    } catch {
+      existing = "";
+    }
+    return [{ file, text, existing }];
+  });
+  return sessionAdvice(root, session, writes);
+}
+
+/** Fold the homes these written files define into the session's advice overlay; a no-op when no index is kept. */
+export async function foldAfterWrite(root: string, session: string | undefined, files: readonly string[]): Promise<void> {
+  const { foldWrites, loadAdvice } = await import("../readings/mirrors/advice.ts");
+  if (session === undefined || loadAdvice(root) === undefined) return;
+  const texts = files.flatMap((file) => {
+    try {
+      return [{ file, text: readFileSync(resolve(root, file), "utf8") }];
+    } catch {
+      return [];
+    }
+  });
+  foldWrites(root, session, texts);
+}
+
+/** Write-time advice after a shell command: the project's code files it changed since this session last looked, looked up whole; silent when no index is kept. */
+export async function adviceAfterShell(root: string, session: string | undefined): Promise<{ text: string; commit: () => void }> {
+  const none = { text: "", commit: () => {} };
+  const { changedSince, foldWrites, loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
+  const loaded = loadAdvice(root);
+  if (session === undefined || loaded === undefined) return none;
+  const changed = await changedFiles(root);
+  const files = changedSince(root, session, changed.files);
+  const hasMigrations = (loaded.index.migrations?.length ?? 0) > 0;
+  const writes = await Promise.all(
+    files.map(async (f) => {
+      let priorImports: string | undefined;
+      if (hasMigrations) {
+        try {
+          priorImports = (await run("git", ["show", `HEAD:${f.file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT })).stdout;
+        } catch {
+          priorImports = "";
+        }
+      }
+      return { ...f, existing: f.text, ...(priorImports === undefined ? {} : { priorImports }) };
+    })
+  );
+  const said = sessionAdvice(root, session, writes, undefined, { recheck: true });
+  foldWrites(root, session, files);
+  return said;
 }
 
 /**
@@ -633,7 +878,7 @@ export async function editContext(root: string, input: HookInput, options: HookO
   const files = written.filter((file) => own.has(file));
   if (files.length === 0) return "";
   const session = sessionOf(input);
-  const found = touchedInvariants(root, files);
+  const found = await touchedInvariants(root, files);
   if (!("model" in found) || found.touched.length === 0) return found.said;
   // Without a session no stop could make a check put off, so an edit with none waits on the server as before.
   // With one, an edit that finds no server starts it and waits what is left of the latency budget: tsgo loads inside
@@ -648,9 +893,9 @@ export async function editContext(root: string, input: HookInput, options: HookO
     },
     waitWarmMs: options.editWaitMs ?? editServerWaitMs(root, options.startedAt),
     onNoServer: () => {
-      if (unstarted) return NONE_STARTED;
+      if (unstarted) return { reason: NONE_STARTED, deferred: false };
       deferEditCheck(root, session, files);
-      return SERVER_STARTING;
+      return { reason: SERVER_STARTING_REASON, deferred: true };
     },
   };
   return found.said + (await checkAtEdit(root, input, options, files, found.model, found.touched, putOff));
@@ -661,7 +906,8 @@ export async function editContext(root: string, input: HookInput, options: HookO
  * (chokepointIndex) and, when that cannot answer, from the whole spec model,
  * with what was said about the fallback; only what was said when neither reads.
  */
-function touchedInvariants(root: string, files: readonly string[]): { model: SpecModel; touched: string[]; said: string } | { said: string } {
+async function touchedInvariants(root: string, files: readonly string[]): Promise<{ model: SpecModel; touched: string[]; said: string } | { said: string }> {
+  const { mayTouch } = await import("../enforcement/run.ts");
   // A name in a file of none of the project's languages is prose, never a reference (a notes file that says "write"): only the
   // file's place in the latest run can tie it to an invariant. An unreadable config keeps every text, toward the slow path.
   const code = codeFiles(root);
@@ -678,6 +924,7 @@ function touchedInvariants(root: string, files: readonly string[]): { model: Spe
     return { model: chokepointModel(root, entries.filter((i) => touched.includes(i.name))), touched, said: "" };
   } catch (error) {
     const without = `${error instanceof Error ? error.message : String(error)}; the whole spec model and run store were read instead`;
+    await startParsers();
     const whole = specModelOrNull(root);
     if ("error" in whole) return { said: `Coherence checked this edit without its index: ${without}, and the spec is not readable (${whole.error})\n` };
     const touched = [...new Set(whole.components.flatMap((c) => c.invariants.filter((i) => i.enforcements.some((e) => e.form === "chokepoint") && files.some((file) => mayTouch(i, file, texts.get(file)))).map((i) => i.name)))];
@@ -705,23 +952,18 @@ function chokepointModel(root: string, entries: readonly ChokepointEntry[]): Spe
   return { root, components } as unknown as SpecModel;
 }
 
-/** Why an edit that found no loaded server checked nothing: one is starting, and this turn's stop makes the check. */
-const SERVER_STARTING = "no language server was loaded for this project, so one is starting now; this turn's stop checks this edit";
-
 /** Why an edit or stop that found no loaded server checked nothing when none could be started: no later stop would make the check either. */
 const NONE_STARTED = "no language server was loaded for this project, and none could be started, so nothing checks this edit";
 const NONE_STARTED_AT_STOP = "no language server is loaded for this project, and none could be started, so nothing checks these edits";
 
 /** How long a stop waits for a server an edit started to finish loading: tsgo loads in about 2 s on the projects measured, tsserver on a monorepo in 40 s, which the next stop catches. */
 const STOP_SERVER_WAIT_MS = 10_000;
-const STILL_LOADING = "the language server is still loading; the next stop checks these edits";
-const HANDED_ON = "the language server is still loading; the coordinator's next stop checks these edits";
 
 /** What an edit's check does when no server is loaded: start one when none listens, wait this long for it, then put the check off. */
 interface PutOff {
   /** Whether it started a server: false puts nothing off, since no wait would see one load. */
   start?: (language: string | undefined) => boolean;
-  onNoServer?: (language: string | undefined) => string;
+  onNoServer?: (language: string | undefined) => NoServerAnswer;
   waitWarmMs?: number;
 }
 
@@ -736,7 +978,7 @@ function editServerWaitMs(root: string, startedAt: number | undefined): number {
 
 /** Where a session keeps the files whose edit check waited for a language server to load, one file per path so concurrent hooks never rewrite each other's. */
 function deferredCheckFolder(root: string, session: string): string {
-  return join(root, ".coherence", "lexicon", "sessions", `${session.replace(/[^\w.-]/g, "_")}.deferred`);
+  return join(root, ".coherence", "lexicon", "sessions", `${fileStemOf(session)}.deferred`);
 }
 
 function deferredEntry(root: string, session: string, file: string): string {
@@ -762,7 +1004,7 @@ function deferredFiles(root: string, session: string): string[] {
 
 /** Where a session lists the projects it put an edit check off in: a stop routes by its folder, an edit by its file, so the stop reads this list to drain them all. */
 function deferringFolder(session: string): string {
-  return join(userCacheDir(), "deferred", session.replace(/[^\w.-]/g, "_"));
+  return join(userCacheDir(), "deferred", fileStemOf(session));
 }
 
 function deferringEntry(root: string, session: string): string {
@@ -815,7 +1057,7 @@ async function checkDeferredAtStop(root: string, input: HookInput, options: Hook
   const files = stored.filter((file) => existsSync(join(root, file)));
   undeferEditCheck(root, session, stored.filter((file) => !files.includes(file)));
   if (files.length === 0) return "";
-  const found = touchedInvariants(root, files);
+  const found = await touchedInvariants(root, files);
   if (!("model" in found) || found.touched.length === 0) {
     undeferEditCheck(root, session, files);
     return found.said;
@@ -832,12 +1074,12 @@ async function checkDeferredAtStop(root: string, input: HookInput, options: Hook
       // A check no server will make is dropped, said once, rather than kept for stops that would each wait for nothing.
       if (unstarted) {
         undeferEditCheck(root, session, files);
-        return NONE_STARTED_AT_STOP;
+        return { reason: NONE_STARTED_AT_STOP, deferred: false };
       }
-      if (coordinator === undefined) return STILL_LOADING;
+      if (coordinator === undefined) return { reason: STILL_LOADING_REASON, deferred: true };
       deferEditCheck(root, coordinator, files);
       undeferEditCheck(root, session, files);
-      return HANDED_ON;
+      return { reason: HANDED_ON_REASON, deferred: true };
     },
   };
   const text = found.said + (await checkAtEdit(root, input, options, files, found.model, found.touched, putOff));
@@ -849,11 +1091,13 @@ async function checkAtEdit(root: string, input: HookInput, options: HookOptions,
   const session = sessionOf(input);
   const agent = agentOf(input);
   let wasPutOff = false;
-  const onNoServer = putOff.onNoServer === undefined ? undefined : (language: string | undefined): string => {
+  const onNoServer = putOff.onNoServer === undefined ? undefined : (language: string | undefined): NoServerAnswer => {
     wasPutOff = true;
     return putOff.onNoServer?.(language) ?? "";
   };
   // The edit's check grades nothing: deriving a state reads the whole model and history, and the floor counts only a full run's grades.
+  await startParsers();
+  const { performRun } = await import("../enforcement/run.ts");
   const outcome = await performRun(root, { session: session ?? "unknown-session", agent, form: "chokepoint", invariants: [...touched], model, adapter: options.adapter, refresh: [...files], grade: false, occasion: "edit", onNoServer, waitWarmMs: putOff.waitWarmMs, startServer: putOff.start });
   // A check made answers for every earlier edit of the same files that was put off, so a stop does not report it again.
   if (!wasPutOff && session !== undefined) undeferEditCheck(root, session, files);
@@ -929,6 +1173,7 @@ export function mayHaveGaps(root: string, given?: SpecModel): boolean {
 export async function gapReading(root: string, options: { waitMs?: number } = {}): Promise<GapReading> {
   if (!mayHaveGaps(root)) return { fingerprint: undefined, now: undefined };
   try {
+    const [{ awaitRefresh, currentGaps, lastGaps, structureFingerprint }, { refreshUnderWay }] = await Promise.all([import("../readings/scope/gaps.ts"), import("../structure/refresh.ts")]);
     const model = loadedSpecModel(root);
     const fingerprint = structureFingerprint(root, model);
     const now = currentGaps(root, fingerprint, model) ?? (options.waitMs ? await awaitRefresh(root, fingerprint, options.waitMs) : undefined);
@@ -947,6 +1192,8 @@ export async function gapReading(root: string, options: { waitMs?: number } = {}
 export async function gapBlock(root: string, reading?: GapReading): Promise<string> {
   const gaps = reading ?? (await gapReading(root));
   const cli = await cliName(root);
+  const { orientGapText, readGapBaseline, unreadGapText } = await import("../readings/scope/gaps.ts");
+  const { orientUndeclaredText, undeclaredNow } = await import("../structure/index.ts");
   let text = "";
   if (gaps.fingerprint === undefined) text = "";
   else if (gaps.now !== undefined) text = orientGapText(gaps.now, readGapBaseline(root), cli);
@@ -990,7 +1237,8 @@ export async function startReading(root: string, input: HookInput = {}, report?:
   const journal = loadJournal(root).records;
   // What other sessions settled and left open, which this one did not see happen, rides after the work it owns.
   const carried = carryBlock(journal, loadOrders(root), sessionOf(input), commands);
-  const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
+  const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + (await boundaryBlock(root)) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
+  const { attentionText, lexiconCoverage } = await import("../lexicon/work.ts");
   const reading=report ?? await lexiconCoverage(root);
   // The ranked short list, or nothing: a total nobody can act on trains a reader to skip the line.
   const signal=attentionText(reading, commands);
@@ -1031,9 +1279,12 @@ function pluginRefusalBlock(root: string): string {
   // A plugin written for an older interface still loads; what changed since is said once, so its author knows what to update.
   const stale = plugins.filter((p) => p.manifest.pluginApi < PLUGIN_API);
   if (stale.length > 0) lines.push(`Plugins written for an older pluginApi (this Coherence runs ${PLUGIN_API}): ${stale.map((p) => `${p.name} (${p.manifest.pluginApi}; since: ${changesSince(p.manifest.pluginApi).join("; ")})`).join("; ")}.`);
-  // A plugin's syntax slots run where the readings do, this session's hooks included (d-c18552a9): said once, for the plugins the project brings.
-  const hooked = plugins.filter((p) => p.source !== "bundled" && Object.keys(p.manifest.syntax ?? {}).length > 0);
-  if (hooked.length > 0) lines.push(`Plugin code in this session's hooks: ${hooked.map((p) => `${p.name} (${p.source}: ${Object.keys(p.manifest.syntax ?? {}).join(", ")})`).join("; ")} runs as a reading reads its language, with the project's privileges.`);
+  // A plugin's syntax slots (or custom Mirrors provider) run where the readings do, this session's hooks included (d-c18552a9): said once, for the plugins the project brings.
+  const hooked = plugins.filter((p) => p.source !== "bundled" && (Object.keys(p.manifest.syntax ?? {}).length > 0 || p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors"));
+  if (hooked.length > 0) {
+    const slotsFor = (p: (typeof hooked)[number]): string => [...Object.keys(p.manifest.syntax ?? {}), ...(p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors" ? ["mirrors"] : [])].join(", ");
+    lines.push(`Plugin code in this session's hooks: ${hooked.map((p) => `${p.name} (${p.source}: ${slotsFor(p)})`).join("; ")} runs as a reading reads its language, with the project's privileges.`);
+  }
   return lines.length === 0 ? "" : `${lines.join("\n")}\n\n`;
 }
 
@@ -1088,6 +1339,7 @@ async function vocabularyAtEdit(root: string, changes: ReturnType<typeof coverag
  * stop marks delivered once the line reached the host.
  */
 async function vocabularyAtStop(root: string, reading: Coverage, prior: Record<string, string>): Promise<{ text: string; named: string[] }> {
+  const { coverageChanges, introducedCandidates } = await import("../lexicon/work.ts");
   const cli = await cliName(root);
   const introduced = introducedCandidates(reading, prior).slice(0, 5);
   const risky = coverageChanges(reading, prior).filter((c) => c.state !== "unresolved").slice(0, 3);
@@ -1118,20 +1370,15 @@ export function feedContext(root: string, input: HookInput): { text: string; com
   return { text, commit: text === "" ? () => {} : () => { returns.commit(); peers.commit(); } };
 }
 
-async function checkChanged(root: string, paths: readonly string[]): Promise<CheckReport | undefined> {
+export async function checkChanged(root: string, paths: readonly string[]): Promise<CheckReport | undefined> {
   if (paths.length === 0) return undefined;
   const { coherence, project } = await loadProjectLexicons(root);
+  const { runCheck } = await import("../lexicon/work.ts");
   return runCheck({ root, paths: [...paths], coherence, project });
 }
 
-/**
- * The one door to the warm instrument, as enforcement exports it. The hook
- * holds it as a value so a test can stand a fake in its place; production
- * never passes one and gets the real door.
- */
+/** The one door to the warm instrument, as enforcement exports it; a test stands a fake in its place, and production passes none. */
 export type WarmDoor = typeof withWarmAdapter;
-
-export const WARM_DOOR: WarmDoor = withWarmAdapter;
 
 export interface HookOptions {
   /** The folder the host runs in, which a tool's relative path is written from: the root unless the project is nested below it. */
@@ -1143,7 +1390,7 @@ export interface HookOptions {
    * stale or absent. The command line passes STRUCTURE_REFRESH; absent (a
    * test), nothing is started.
    */
-  refresh?: ((root: string, fingerprint: string) => void) | undefined;
+  refresh?: ((root: string, fingerprint: string) => void | Promise<unknown>) | undefined;
   /** The door to the warm instrument; enforcement's own by default. */
   door?: WarmDoor | undefined;
   /** How long a session start may wait for a nearly done refresh; START_WAIT_MS by default. */
@@ -1194,6 +1441,611 @@ export interface HookOptions {
    * that marks the tool call's row for the user. Absent (the command line), nothing is told.
    */
   onEditCheck?: ((verdict: EditVerdict) => void) | undefined;
+  /**
+   * Optional pluggable hook contributor pipeline. When set, `runHook` runs ONLY
+   * these contributors in order while preserving root confinement
+   * (OUTSIDE_ROOT_EXIT), work metering, hook voice, commit-after-write, Stop
+   * deduplication/carry-over, and SubagentStop refusal (REFUSE_EXIT). Absent
+   * (the default), `runHook` runs `DEFAULT_CONTRIBUTORS`.
+   */
+  contributors?: readonly HookContributor[] | undefined;
+  /** Whole-hook deadline across all contributors in milliseconds (default 50000, inside the 60 s host kill limit; <= 0 disables). */
+  deadlineMs?: number | undefined;
+  /** Optional per-contributor timeout cap in milliseconds (capped by `deadlineMs`; <= 0 disables). */
+  contributorTimeoutMs?: number | undefined;
+}
+
+/** One candidate file write resolved relative to the project root. */
+export interface ContributorWrite {
+  file: string;
+  text: string;
+}
+
+/** Context handed to each matching `HookContributor` during a hook event. */
+export interface ContributorContext {
+  event: HookEvent;
+  root: string;
+  host: string;
+  /** The working directory received on stdin (may be a subdirectory of `root`). */
+  given: string;
+  session: string | undefined;
+  input: HookInput;
+  options: HookOptions;
+  startedAt: number;
+  /** Additional project roots when a stop sits above several nested projects. */
+  extraProjects: readonly string[];
+  writtenFiles: readonly string[];
+  /** Lazily computed candidate file writes for tool events (zero work when unread). */
+  readonly writtenTexts: readonly ContributorWrite[];
+  /** Aborted when this contributor's timeout or the whole-hook deadline elapses so async work can cancel cleanly. */
+  signal: AbortSignal;
+  /** Memoized git working-tree change listing (shared across contributors in one hook invocation). */
+  changed: () => Promise<ChangedFiles>;
+  /** Memoized `unable` records for this session (shared across contributors in one hook invocation). */
+  walls: () => readonly Unable[];
+  /** Memoized CLI invocation spelling for this project. */
+  cli: () => Promise<string>;
+  /** Memoized spec model (or error) shared across contributors in one hook invocation. */
+  model: () => SpecModel | { error: string };
+  /** Drop the cached spec model after a contributor appends a new run or edits specs. */
+  invalidateModel: () => void;
+  /** Whether another contributor with `id` is registered in this hook run. */
+  hasContributor: (id: string) => boolean;
+  /** Claim the single `Changed files: not known (...)` line per hook run so multiple contributors never duplicate it. */
+  reportChangedFailure: (failure: string, note: string) => string | undefined;
+}
+
+/** What a contributor emits for a hook event. */
+export interface ContributorResult {
+  /** Injected into `hookSpecificOutput.additionalContext` (or Stop `systemMessage` shown to the user). */
+  context?: string | undefined;
+  /** Advisory report line (never refuses a stop). */
+  advisory?: string | undefined;
+  /** Refusal reason (exits 2 on `SubagentStop` when `!input.stop_hook_active`, advisory otherwise). */
+  refuse?: string | undefined;
+  /** When true on `Stop` (and `!input.stop_hook_active`), blocks the stop once with `{ decision: "block" }`. */
+  blockStop?: boolean | undefined;
+  /** State advance executed only after stdout has been written to the host (suppressed by `voice.override` unless `commitAlways` is true). */
+  commit?: (() => void) | undefined;
+  /** Run `commit` even when a hook voice override replaces or silences stdout (used by session initialization). */
+  commitAlways?: boolean | undefined;
+}
+
+/** One composable hook participant. */
+export interface HookContributor {
+  readonly id: string;
+  readonly events: readonly HookEvent[];
+  /**
+   * When true, a throw or timeout from this contributor at `SubagentStop` fails
+   * closed (refuses once) so a refusal it carried cannot be dropped silently.
+   * Advisory contributors leave this false/unset so their failures stay advisory
+   * and never refuse a stop (preserving the rule that gaps, undeclared entrances,
+   * economy, latency, and Mirrors advice never refuse).
+   */
+  readonly enforces?: boolean | undefined;
+  /** Optional per-event ordering priority (lower runs earlier; ties keep array order; defaults to 0). */
+  readonly priority?: Partial<Record<HookEvent, number>> | undefined;
+  run(ctx: ContributorContext): Promise<ContributorResult | void> | ContributorResult | void;
+}
+
+/** Function returned by `createHookRunner`. */
+export type HookRunner = (
+  event: HookEvent,
+  input: HookInput,
+  root: string,
+  options?: Omit<HookOptions, "contributors">,
+) => Promise<HookResult>;
+
+const START_EVENT_LIST: readonly HookEvent[] = [...START_EVENTS] as HookEvent[];
+const TOOL_EVENT_LIST: readonly HookEvent[] = [...TOOL_HOOKS] as HookEvent[];
+const STOP_EVENT_LIST: readonly HookEvent[] = ["Stop", "SubagentStop"];
+
+/** Whole-hook deadline across all contributors (50 s, inside the 60 s host hook timeout so Coherence always flushes before SIGKILL). */
+const DEFAULT_HOOK_DEADLINE_MS = 50_000;
+
+/**
+ * Session orientation contributor (`SessionStart` / `SubagentStart`):
+ * loads vocabulary, gap reading, orient text, opens the peer feed, marks
+ * subagent start, and commits session state files, vocabulary baseline,
+ * carry-over decisions, and initial session gaps.
+ */
+const orientContributor: HookContributor = {
+  id: "orient",
+  events: START_EVENT_LIST,
+  async run(ctx) {
+    await startParsers();
+    const vocabulary = await startVocabulary(ctx.root);
+    const reading = vocabulary.reading;
+    // Only a session start waits, and only for a refresh of this tree that is nearly done; a subagent starts at once.
+    let gaps = await gapReading(ctx.root, ctx.event === "SessionStart" ? { waitMs: ctx.options.startWaitMs ?? START_WAIT_MS } : {});
+    // A stale or absent reading starts one in the background (a no-op while one of this tree runs), then orient reads the last one, labeled.
+    if (ctx.event === "SessionStart" && gaps.now === undefined && gaps.fingerprint !== undefined) {
+      await ctx.options.refresh?.(ctx.root, gaps.fingerprint);
+      const { refreshUnderWay } = await import("../structure/refresh.ts");
+      gaps = { ...gaps, refreshing: refreshUnderWay(ctx.root) !== undefined };
+    }
+    const start = await startReading(ctx.root, ctx.input, reading, gaps);
+    const { saveSessionGaps } = await import("../readings/scope/gaps.ts");
+    if (ctx.session !== undefined) openFeed(ctx.root, ctx.session);
+    if (ctx.event === "SubagentStart" && ctx.session !== undefined && !isMainThread(ctx.input)) markChildStart(ctx.root, ctx.session);
+    const session = ctx.session;
+    const commit =
+      session === undefined
+        ? undefined
+        : (): void => {
+            if (ctx.event === "SessionStart") keepStateFiles(ctx.root);
+            vocabulary.keepBaseline(session);
+            keepPlaced(ctx.root, session, start.journal);
+            const found = gaps.now ?? gaps.last;
+            if (found !== undefined) saveSessionGaps(ctx.root, session, found);
+          };
+    return { context: start.text, ...(commit === undefined ? {} : { commit, commitAlways: true }) };
+  },
+};
+
+/**
+ * Stop preparation contributor: overlaps tree-sitter WASM initialization with
+ * git change listing and starts the background structure refresh at `Stop`.
+ */
+const stopPrepContributor: HookContributor = {
+  id: "stop-prep",
+  events: STOP_EVENT_LIST,
+  async run(ctx) {
+    const parsers = startParsers();
+    if (ctx.event === "Stop") {
+      await parsers;
+      await refreshAtStop(ctx.root, ctx.options);
+    }
+    // Kick off git changed-file listing while parsers finish warming.
+    const changed = ctx.changed();
+    await Promise.all([parsers, changed]);
+  },
+};
+
+/** Reports a git changed-file listing failure once at the top of `Stop` / `SubagentStop`. */
+const changedStatusContributor: HookContributor = {
+  id: "changed-status",
+  events: STOP_EVENT_LIST,
+  async run(ctx) {
+    const changed = await ctx.changed();
+    if (changed.failure === undefined) return;
+    const line = ctx.reportChangedFailure(changed.failure, "the lexicon check ran over nothing (and changed-file spec and boundary checks did too)");
+    return line === undefined ? undefined : { advisory: line };
+  },
+};
+
+/** Delivers carried-over `Stop` output into the following `UserPromptSubmit` so the agent reads it. */
+const regulateCarryContributor: HookContributor = {
+  id: "regulate-carry",
+  events: ["UserPromptSubmit"],
+  run(ctx) {
+    if (ctx.session === undefined) return;
+    const fromStop = carried(ctx.root, ctx.session);
+    if (fromStop === undefined) return;
+    const session = ctx.session;
+    const text = `At your last stop (shown to the user, not to you), ${fromStop.replace(/^Regulate \(Stop\):\n/, "regulate said:\n")}`;
+    return { context: text, commit: () => dropCarry(ctx.root, session) };
+  },
+};
+
+/** Records per-session read and write traces on `PostToolUse` for economy readings. */
+const traceContributor: HookContributor = {
+  id: "trace",
+  events: ["PostToolUse"],
+  priority: { PostToolUse: -1 },
+  run(ctx) {
+    if (ctx.session === undefined) return;
+    recordReadTrace(ctx.root, ctx.session, ctx.input);
+    recordWriteTrace(ctx.root, ctx.session, [...ctx.writtenFiles]);
+  },
+};
+
+/** Peer feed delivered on `UserPromptSubmit` and `PostToolUse`; cursor advances only after stdout write. */
+const feedContributor: HookContributor = {
+  id: "feed",
+  events: ["UserPromptSubmit", "PostToolUse"],
+  priority: { PostToolUse: -1 },
+  run(ctx) {
+    const feed = feedContext(ctx.root, ctx.input);
+    return feed.text === "" ? undefined : { context: feed.text, commit: feed.commit };
+  },
+};
+
+/** Chokepoint revelation at `PostToolUse` and deferred-check draining across projects at `Stop` / `SubagentStop`. */
+const editChokepointsContributor: HookContributor = {
+  id: "edit-chokepoints",
+  events: ["PostToolUse", ...STOP_EVENT_LIST],
+  priority: { PostToolUse: -1 },
+  async run(ctx) {
+    if (ctx.event === "PostToolUse") {
+      const edit = await editContext(ctx.root, ctx.input, { ...ctx.options, host: ctx.host, startedAt: ctx.startedAt });
+      return edit === "" ? undefined : { context: edit };
+    }
+    if (ctx.session === undefined) return;
+    const session = ctx.session;
+    const entered = [...new Set([...ctx.extraProjects, ...deferringProjects(session)])].filter((project) => project !== ctx.root);
+    const [hereText = "", ...elsewhereTexts] = await Promise.all([
+      drainDeferred(ctx.root, ctx.input, ctx.options, session),
+      ...entered.map(async (project) => {
+        const made = await drainDeferred(project, ctx.input, ctx.options, session);
+        return made === "" ? "" : `In ${project}:\n${made}`;
+      }),
+    ]);
+    const deferredText = hereText + elsewhereTexts.join("");
+    if (deferredText === "") return;
+    // A check made here may have recorded a run, which specStopText below must read fresh.
+    ctx.invalidateModel();
+    return { advisory: deferredText.trimEnd() };
+  },
+};
+
+/**
+ * Spec-at-edit contributor:
+ * - `PostToolUse`: re-parses written `.spec.md` / `.practice.md` files alone and reports
+ *   problems immediately.
+ */
+export const specAtEditContributor: HookContributor = {
+  id: "spec-at-edit",
+  events: ["PostToolUse"],
+  priority: { PostToolUse: -1 },
+  async run(ctx) {
+    if (ctx.writtenFiles.length === 0) return;
+    const { specAlarm } = await import("./spec-at-edit.ts");
+    const alarm = specAlarm(ctx.root, [...ctx.writtenFiles], ctx.session, await ctx.cli());
+    if (alarm.text === "") {
+      alarm.commit();
+      return;
+    }
+    return { context: alarm.text, commit: alarm.commit };
+  },
+};
+
+/**
+ * Lexicon check contributor:
+ * - `Stop` / `SubagentStop`: checks changed files for rejected names and unknown nouns;
+ *   unexcused rejected names refuse `SubagentStop`.
+ */
+export const lexiconCheckContributor: HookContributor = {
+  id: "lexicon-check",
+  events: STOP_EVENT_LIST,
+  enforces: true,
+  async run(ctx) {
+    const changed = await ctx.changed();
+    if (changed.failure !== undefined) {
+      const line = ctx.reportChangedFailure(changed.failure, "the lexicon check ran over nothing");
+      return line === undefined ? undefined : { advisory: line };
+    }
+    const report = await checkChanged(ctx.root, changed.files);
+    const lexicon = await lexiconStopText(report, ctx.walls());
+    if (lexicon.text === "") return;
+    const formatted = `Lexicon check:\n${lexicon.text}`;
+    return lexicon.owed > 0 ? { refuse: formatted } : { advisory: formatted };
+  },
+};
+
+/** Spec problems and structural defects at `Stop` / `SubagentStop`; unexcused owed items refuse `SubagentStop`. */
+const specStopContributor: HookContributor = {
+  id: "spec-stop",
+  events: STOP_EVENT_LIST,
+  enforces: true,
+  async run(ctx) {
+    const changed = await ctx.changed();
+    const spec = specStopText(ctx.root, changed.files, ctx.walls());
+    if (spec.text === "") return;
+    const formatted = `Spec:\n${spec.text}`;
+    return spec.owed > 0 ? { refuse: formatted } : { advisory: formatted };
+  },
+};
+
+/** Delivers practices whose trigger fires before a tool executes (`PreToolUse`). */
+const practicePreContributor: HookContributor = {
+  id: "practice-pre",
+  events: ["PreToolUse"],
+  priority: { PreToolUse: -3 },
+  async run(ctx) {
+    const cli = await ctx.cli();
+    const practice = await withLazyParsers(() =>
+      practiceContext(ctx.root, ctx.session, toolUseOf(ctx.input, [...ctx.writtenFiles]), cli, agentOf(ctx.input), undefined, ctx.given),
+    );
+    return practice.text === "" ? undefined : { context: practice.text, commit: practice.commit };
+  },
+};
+
+/** Surfaces prior sessions' decisions placed on the files about to be edited (`PreToolUse`). */
+const carryOverContributor: HookContributor = {
+  id: "carry-over",
+  events: ["PreToolUse"],
+  priority: { PreToolUse: -2 },
+  async run(ctx) {
+    const near = decisionsNear(ctx.root, ctx.session, [...ctx.writtenFiles], await ctx.cli());
+    return near.text === "" ? undefined : { context: near.text, commit: near.commit };
+  },
+};
+
+/**
+ * Component boundary contributor:
+ * - `SessionStart`: seeds the boundary hook cache and emits declared layer/surface summary (when `orient` is not present).
+ * - `PreToolUse`: flags incoming imports violating cycles, layers, or `exposes:`.
+ * - `PostToolUse`: re-checks written files on disk and invalidates cache on spec/config edits.
+ * - `Stop` / `SubagentStop`: checks changed files via `analyzeBoundaries` and refuses unbaselined violations on `SubagentStop`.
+ */
+export const boundariesContributor: HookContributor = {
+  id: "boundaries",
+  events: ["SessionStart", ...TOOL_EVENT_LIST, ...STOP_EVENT_LIST],
+  enforces: true,
+  priority: { PostToolUse: -1 },
+  async run(ctx) {
+    if (ctx.event === "SessionStart") {
+      await startParsers();
+      await seedBoundaryCache(ctx.root);
+      if (ctx.hasContributor("orient")) return;
+      const context = await boundaryBlock(ctx.root);
+      return context === "" ? undefined : { context };
+    }
+    if (ctx.event === "PreToolUse") {
+      if (ctx.writtenFiles.length === 0 && ctx.writtenTexts.length === 0) return;
+      const context = await boundaryBeforeWrite(ctx.root, ctx.input, ctx.host);
+      return context === "" ? undefined : { context };
+    }
+    if (ctx.event === "PostToolUse") {
+      if (ctx.writtenFiles.length === 0) return;
+      const context = await boundaryAfterWrite(ctx.root, [...ctx.writtenFiles]);
+      return context === "" ? undefined : { context };
+    }
+    const parsers = startParsers();
+    const changed = await ctx.changed();
+    if (changed.failure !== undefined) {
+      const line = ctx.reportChangedFailure(changed.failure, "the boundary check ran over nothing");
+      return line === undefined ? undefined : { advisory: line };
+    }
+    await parsers;
+    const heldModel = ctx.model();
+    if ("error" in heldModel && ctx.hasContributor("spec-stop")) return;
+    const boundary = await boundaryStopText(ctx.root, changed.files, ctx.walls(), "error" in heldModel ? undefined : heldModel);
+    if (boundary.text === "") return;
+    const formatted = `Boundaries:\n${boundary.text}`;
+    return boundary.owed > 0 ? { refuse: formatted } : { advisory: formatted };
+  },
+};
+
+/** Declared mirror hand-list alarms at `PostToolUse` and watched-file index refresh at start/stop. */
+const mirrorAlarmContributor: HookContributor = {
+  id: "mirror-alarm",
+  events: [...START_EVENT_LIST, "PostToolUse", ...STOP_EVENT_LIST],
+  priority: { PostToolUse: -1 },
+  async run(ctx) {
+    if (ctx.event !== "PostToolUse") {
+      await keepMirrorsFromModel(ctx.root);
+      return;
+    }
+    if (ctx.writtenFiles.length === 0) return;
+    const { mirrorAlarm } = await import("./mirrors.ts");
+    const mirror = await withLazyParsers(() => mirrorAlarm(ctx.root, [...ctx.writtenFiles], ctx.session));
+    if (mirror.text === "") {
+      mirror.commit();
+      return;
+    }
+    return { context: mirror.text, commit: mirror.commit };
+  },
+};
+
+/** Active work-order reminder at `Stop` / `SubagentStop`. */
+const workStopContributor: HookContributor = {
+  id: "work",
+  events: STOP_EVENT_LIST,
+  run(ctx) {
+    const workText = workStopText(ctx.root, ctx.input);
+    return workText === "" ? undefined : { advisory: `Work:\n${workText}` };
+  },
+};
+
+/** Incremental vocabulary coverage on `UserPromptSubmit`, `PostToolUse`, and `Stop` / `SubagentStop`. */
+const vocabularyContributor: HookContributor = {
+  id: "vocabulary",
+  events: ["UserPromptSubmit", "PostToolUse", ...STOP_EVENT_LIST],
+  async run(ctx) {
+    if (ctx.event === "Stop" || ctx.event === "SubagentStop") {
+      if (ctx.session === undefined) return;
+      const session = ctx.session;
+      const { baselinePath, currentReading, deliverCandidates, priorBaseline } = await import("../lexicon/work.ts");
+      const reading = existsSync(baselinePath(ctx.root, session)) ? await currentReading(ctx.root, await loadProjectLexicons(ctx.root)) : undefined;
+      const coverage = reading ? await vocabularyAtStop(ctx.root, reading, priorBaseline(ctx.root, session)) : { text: "", named: [] };
+      const commit = coverage.named.length > 0 ? (): void => deliverCandidates(ctx.root, session, coverage.named) : undefined;
+      if (coverage.text === "" && commit === undefined) return;
+      return { ...(coverage.text === "" ? {} : { advisory: coverage.text }), ...(commit === undefined ? {} : { commit }) };
+    }
+    if (ctx.event === "PostToolUse" && ctx.writtenFiles.length === 0) return;
+    if (ctx.session === undefined) return;
+    const session = ctx.session;
+    const tree = ctx.event === "UserPromptSubmit" ? await treeKey(ctx.root) : undefined;
+    const lexiconWork = await import("../lexicon/work.ts");
+    if (!existsSync(lexiconWork.baselinePath(ctx.root, session))) return;
+    let changes: { term: string; component: string; evidence: string; state: string; reason: string }[] = [];
+    let pending: string[] = [];
+    let keep = (): void => {};
+    let vocabularyNote = "";
+    if (ctx.event === "PostToolUse") {
+      const { coverageChanges, currentReading, editVocabulary, heldCandidates, holdCandidates, keptReading, priorBaseline, saveBaseline } = lexiconWork;
+      const layers = await loadProjectLexicons(ctx.root);
+      const prior = priorBaseline(ctx.root, session);
+      let edited: Awaited<ReturnType<typeof editVocabulary>>;
+      try {
+        edited = await editVocabulary(ctx.root, layers, [...ctx.writtenFiles], heldCandidates(prior));
+      } catch (error) {
+        edited = { unavailable: `its kept vocabulary could not be read (${error instanceof Error ? error.message : String(error)})` };
+      }
+      if ("changes" in edited) {
+        changes = edited.changes.filter((c) => c.state !== "unresolved");
+        holdCandidates(ctx.root, session, edited.changes.filter((c) => c.state === "unresolved").map((c) => c.term));
+        if (changes.length === 0) edited.keep();
+        else keep = edited.keep;
+      } else {
+        const treeMoved = "treeMoved" in edited && edited.treeMoved === true;
+        if (edited.unavailable !== undefined) vocabularyNote = `Lexicon: ${treeMoved ? "read again" : "read in full"} at this edit: ${edited.unavailable}.`;
+        const full = treeMoved ? await currentReading(ctx.root, layers) : await keptReading(ctx.root, layers);
+        const found = coverageChanges(full, prior);
+        changes = found.filter((c) => c.state !== "unresolved");
+        holdCandidates(ctx.root, session, found.filter((c) => c.state === "unresolved").map((c) => c.term));
+        keep = () => saveBaseline(ctx.root, session, full);
+        if (changes.length === 0) keep();
+      }
+    } else {
+      const { coverageChanges, currentReading, introducedCandidates, pendingCandidates, priorBaseline, saveBaseline } = lexiconWork;
+      const held = pendingCandidates(ctx.root, session);
+      pending = held.terms;
+      if (held.unreadable !== undefined) {
+        vocabularyNote = `Lexicon: the terms this session's edits held for the stop could not be read (${held.unreadable}); ${await ctx.cli()} lexicon coverage names what recurs without a definition.`;
+      }
+      if (tree === undefined || tree !== lastTreeKey(ctx.root, session)) {
+        const prior = priorBaseline(ctx.root, session);
+        const full = await currentReading(ctx.root, await loadProjectLexicons(ctx.root));
+        if (tree !== undefined) keepTreeKey(ctx.root, session, tree);
+        keep = () => saveBaseline(ctx.root, session, full);
+        changes = coverageChanges(full, prior);
+        const owed = new Set(introducedCandidates(full, prior));
+        pending = pending.filter((term) => owed.has(term));
+      }
+    }
+    const vocabulary = changes.length || pending.length ? await vocabularyAtEdit(ctx.root, changes, pending, ctx.event === "PostToolUse") : "";
+    const text = [vocabularyNote, vocabulary].filter(Boolean).join("\n");
+    if (text === "") return;
+    const commit =
+      changes.length > 0 || pending.length > 0
+        ? (): void => {
+            if (changes.length > 0) keep();
+            if (pending.length > 0) lexiconWork.deliverCandidates(ctx.root, session, pending);
+          }
+        : undefined;
+    return { context: text, ...(commit === undefined ? {} : { commit }) };
+  },
+};
+
+/** Advisory spec-gap report over changed files at `Stop` / `SubagentStop`. */
+const gapsContributor: HookContributor = {
+  id: "gaps",
+  events: STOP_EVENT_LIST,
+  async run(ctx) {
+    const changed = await ctx.changed();
+    const gapText = await gapStopText(ctx.root, ctx.input, changed.files);
+    return gapText === "" ? undefined : { advisory: gapText };
+  },
+};
+
+/** Advisory undeclared-entrance report over changed files at `Stop` / `SubagentStop`. */
+const undeclaredContributor: HookContributor = {
+  id: "undeclared",
+  events: STOP_EVENT_LIST,
+  async run(ctx) {
+    const changed = await ctx.changed();
+    const undeclaredText = await undeclaredStopText(ctx.root, changed.files);
+    return undeclaredText === "" ? undefined : { advisory: undeclaredText };
+  },
+};
+
+/** Reminds about practices that fired this session without an enactment or closing record at `Stop` / `SubagentStop`. */
+const practiceStopContributor: HookContributor = {
+  id: "practice-stop",
+  events: STOP_EVENT_LIST,
+  async run(ctx) {
+    const heldModel = ctx.model();
+    const practiceText = practiceStopText(ctx.root, ctx.session, await ctx.cli(), agentOf(ctx.input), "error" in heldModel ? undefined : heldModel);
+    return practiceText === "" ? undefined : { advisory: practiceText };
+  },
+};
+
+/** Captures the read/write trace snapshot and emits advisory economy lines at `Stop` / `SubagentStop`. */
+const economyContributor: HookContributor = {
+  id: "economy",
+  events: STOP_EVENT_LIST,
+  async run(ctx) {
+    const patch = ctx.session ? sessionPatch(ctx.root, ctx.session) : [];
+    const fingerprint = ctx.session ? patchFingerprint(ctx.root, patch, filesRead(ctx.root, ctx.session).length) : undefined;
+    if (ctx.session && fingerprint !== undefined) await snapshotAtStop(ctx.root, ctx.session, patch, fingerprint, ctx.options);
+    const snapshot = ctx.session ? lastSnapshot(ctx.root, ctx.session) : undefined;
+    const economyText = economyStopText(snapshot, fingerprint);
+    return economyText === "" ? undefined : { advisory: economyText };
+  },
+};
+
+/** Advisory hook latency budget line at `Stop` / `SubagentStop`. */
+const latencyContributor: HookContributor = {
+  id: "latency",
+  events: STOP_EVENT_LIST,
+  run(ctx) {
+    const latencyText = hookLatencyStopText(ctx.root, ctx.session);
+    return latencyText === "" ? undefined : { advisory: latencyText };
+  },
+};
+
+/**
+ * Mirrors write-time advice contributor (always advisory, zero parser startup):
+ * - `PreToolUse`: looks incoming writes up against `.coherence/mirrors/advice.json`.
+ * - `PostToolUse`: folds written homes into the session overlay (or advises after shell writes).
+ * - `Stop` / `SubagentStop`: summarizes facts written more than once and tuning proposals.
+ */
+export const mirrorsAdviceContributor: HookContributor = {
+  id: "mirrors-advice",
+  events: [...TOOL_EVENT_LIST, ...STOP_EVENT_LIST],
+  priority: { PreToolUse: -1, PostToolUse: -1 },
+  async run(ctx) {
+    if (ctx.event === "PreToolUse") {
+      if (ctx.writtenFiles.length === 0 && ctx.writtenTexts.length === 0) return;
+      const advised = await adviceBeforeWrite(ctx.root, ctx.session, ctx.input, ctx.host);
+      return advised.text === "" ? undefined : { context: advised.text, commit: advised.commit };
+    }
+    if (ctx.event === "PostToolUse") {
+      if (writerNaming(ctx.input.tool_name) === "command") {
+        const advised = await adviceAfterShell(ctx.root, ctx.session);
+        return advised.text === "" ? undefined : { context: advised.text, commit: advised.commit };
+      }
+      if (ctx.writtenFiles.length > 0) await foldAfterWrite(ctx.root, ctx.session, [...ctx.writtenFiles]);
+      return;
+    }
+    if (ctx.session === undefined) return;
+    const { adviceStopText } = await import("../readings/mirrors/advice.ts");
+    const advisory = adviceStopText(ctx.root, ctx.session);
+    return advisory === "" ? undefined : { advisory };
+  },
+};
+
+/**
+ * Full built-in lifecycle contributor pipeline executed by `runHook` when no
+ * custom `options.contributors` list is supplied.
+ */
+export const DEFAULT_CONTRIBUTORS: readonly HookContributor[] = [
+  orientContributor,
+  stopPrepContributor,
+  changedStatusContributor,
+  regulateCarryContributor,
+  traceContributor,
+  feedContributor,
+  editChokepointsContributor,
+  specAtEditContributor,
+  lexiconCheckContributor,
+  specStopContributor,
+  practicePreContributor,
+  carryOverContributor,
+  boundariesContributor,
+  mirrorAlarmContributor,
+  workStopContributor,
+  vocabularyContributor,
+  gapsContributor,
+  undeclaredContributor,
+  practiceStopContributor,
+  economyContributor,
+  latencyContributor,
+  mirrorsAdviceContributor,
+];
+
+/**
+ * Create a hook runner that executes ONLY the supplied `contributors` in order.
+ * Delegates through `runHook` so root confinement, work metering, hook voice,
+ * commit-after-write, Stop deduplication/carry-over, and SubagentStop refusal
+ * remain enforced in one chokepoint.
+ */
+export function createHookRunner(contributors: readonly HookContributor[]): HookRunner {
+  const list = [...contributors];
+  return (event, input, root, options = {}) => runHook(event, input, root, { ...options, contributors: list });
 }
 
 /** An edit's chokepoint check as data: how many invariants it checked, which failed (with their first bypass), and how many it could not check. */
@@ -1212,12 +2064,13 @@ export interface EditVerdict {
  * Only the session's own stop: a subagent stops while its session still
  * edits, and each stop would supersede the last one's reading.
  */
-export function refreshAtStop(root: string, options: HookOptions): void {
+export async function refreshAtStop(root: string, options: HookOptions): Promise<void> {
   if (options.refresh === undefined || !mayHaveGaps(root)) return;
   try {
+    const { currentGaps, structureFingerprint } = await import("../readings/scope/gaps.ts");
     const model = loadedSpecModel(root);
     const fingerprint = structureFingerprint(root, model);
-    if (currentGaps(root, fingerprint, model) === undefined) options.refresh(root, fingerprint);
+    if (currentGaps(root, fingerprint, model) === undefined) await options.refresh(root, fingerprint);
   } catch {
     // A refresh that cannot start only means the next session reads the last reading, labeled.
   }
@@ -1234,7 +2087,7 @@ async function snapshotAtStop(root: string, session: string, patch: readonly str
   }
   const model = loadedSpecModel(root);
   if (options.adapter === undefined) {
-    await snapshotSession(root, session, options.door ?? WARM_DOOR, model, patch);
+    await snapshotSession(root, session, options.door, model, patch);
     return;
   }
   await snapshotTrace(root, session, { adapter: options.adapter, changed: patch, model });
@@ -1268,7 +2121,7 @@ export function economyStopText(snapshot: Snapshot | undefined, currentFingerpri
 export const WARM_UP = (root: string, language?: string): boolean => {
   if (process.env["COHERENCE_NO_WARM_UP"] === "1") return false;
   try {
-    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", OWN_CLI, "warm", ...(language === undefined ? [] : ["--language", language])], { cwd: root, detached: true, stdio: "ignore" });
+    const child = spawn(process.execPath, cliArgs(OWN_CLI, "warm", ...(language === undefined ? [] : ["--language", language])), { cwd: root, detached: true, stdio: "ignore" });
     child.on("error", () => {});
     child.unref();
     return child.pid !== undefined;
@@ -1278,10 +2131,15 @@ export const WARM_UP = (root: string, language?: string): boolean => {
   }
 };
 
+
 /** The refresh the command line starts: this checkout's query structure, warm-only so a refresh never starts a language server, which records the reading it takes. */
-export const STRUCTURE_REFRESH = (root: string, fingerprint: string): void => {
-  refreshInBackground(root, [process.execPath, OWN_CLI, "query", "structure", "--warm-only"], fingerprint, Date.now, structureRefreshSlot(root, () => recordedServers(root)));
-};
+// Settles once the refresh's mark is written, so the start that awaits it can say one is under way.
+export const STRUCTURE_REFRESH = (root: string, fingerprint: string): Promise<unknown> =>
+  Promise.all([import("../enforcement/server.ts"), import("../structure/refresh.ts")]).then(
+    ([{ recordedServers }, { refreshInBackground, structureRefreshSlot }]) =>
+      refreshInBackground(root, [process.execPath, OWN_CLI, "query", "structure", "--warm-only"], fingerprint, Date.now, structureRefreshSlot(root, () => recordedServers(root))),
+    () => false,
+  );
 
 /**
  * The snapshot the command line starts at a stop: this checkout's economy
@@ -1291,18 +2149,20 @@ export const STRUCTURE_REFRESH = (root: string, fingerprint: string): void => {
  */
 export const ECONOMY_SNAPSHOT = (root: string, session: string, fingerprint: string): void => {
   if (process.env["COHERENCE_NO_WARM_UP"] === "1") return;
-  snapshotInBackground(root, session, fingerprint, [process.execPath, "--disable-warning=ExperimentalWarning", OWN_CLI, "economy", "--snapshot", session]);
+  void snapshotInBackground(root, session, fingerprint, [process.execPath, ...cliArgs(OWN_CLI, "economy", "--snapshot", session)]).catch(() => false);
 };
 
 /** The mirror refresh the command line starts: this checkout's query mirrors --refresh, which reads only when the kept reading is of another commit. */
 export const MIRROR_REFRESH = (root: string): void => {
-  refreshMirrorsInBackground(root, [process.execPath, "--disable-warning=ExperimentalWarning", OWN_CLI, "query", "mirrors", "--refresh"]);
+  refreshMirrorsInBackground(root, [process.execPath, ...cliArgs(OWN_CLI, "query", "mirrors", "--refresh")]);
 };
 
 /** Regulate's gap lines: the gaps this session touched, advisory, or nothing. */
 export async function gapStopText(root: string, input: HookInput, changed: readonly string[]): Promise<string> {
   if (changed.length === 0 || !mayHaveGaps(root)) return "";
   try {
+    const { currentGaps, declaredThisSession, regulateGapText, sessionGaps } = await import("../readings/scope/gaps.ts");
+    const { loadSpec } = await import("../readings/scope/build.ts");
     const session = sessionOf(input);
     const model = loadedSpecModel(root);
     const now = currentGaps(root, undefined, model);
@@ -1318,6 +2178,7 @@ export async function gapStopText(root: string, input: HookInput, changed: reado
 /** Regulate's coverage line: the first-ranked undeclared entrance in the files this session changed, advisory, or nothing. */
 export async function undeclaredStopText(root: string, changed: readonly string[]): Promise<string> {
   if (changed.length === 0) return "";
+  const { rankNow, regulateUndeclaredText, undeclaredNow } = await import("../structure/index.ts");
   return regulateUndeclaredText(changed, undeclaredNow(root), await cliName(root), (candidates, detected) => rankNow(root, candidates, detected));
 }
 
@@ -1391,7 +2252,7 @@ async function voiced(root: string, input: HookInput, canonical: string, voice: 
 
 /** Where a session's orient in a nested project is marked delivered: transient, as the feed cursors and practice firings are. */
 function orientedPath(root: string, session: string): string {
-  return join(root, ".coherence", "orient", session.replace(/[^\w.-]/g, "_"));
+  return join(root, ".coherence", "orient", fileStemOf(session));
 }
 
 /** Whether this session has had orient in this project. */
@@ -1434,14 +2295,30 @@ function eventProject(event: HookEvent, input: HookInput, base: string, cwd: str
   return hookProject(base, subjects, cwd);
 }
 
+function isParsersNotStarted(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === "COHERENCE_PARSERS_NOT_STARTED";
+}
+
+/** Run a synchronous callee that only needs parsers on fallback paths, starting parsers lazily on demand without restating the callee's condition. */
+async function withLazyParsers<T>(fn: () => T): Promise<T> {
+  try {
+    return fn();
+  } catch (error) {
+    if (!isParsersNotStarted(error)) throw error;
+    await startParsers();
+    return fn();
+  }
+}
+
 /**
  * Keep the index of watched files for the declared mirrors, from the spec
  * model this event already read: a start and a stop, so a mirror declared or
  * a closure grown by a change no hook saw is watched from then on.
  */
-function keepMirrorsFromModel(root: string): void {
+async function keepMirrorsFromModel(root: string): Promise<void> {
   const model = specModelOrNull(root);
   if ("error" in model) return;
+  const { keepMirrorIndex } = await import("./mirrors.ts");
   try {
     keepMirrorIndex(root, model.components.flatMap((c) => c.mirrors ?? []));
   } catch {
@@ -1478,14 +2355,14 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
 
   /** A session start above a project it has not entered names the project in one line; every other event says nothing. Nothing is read or written. */
   function pointer(root: string): HookResult {
-    if (event !== "SessionStart" && event !== "SubagentStart") return { stdout: "", stderr: "", exit: 0 };
+    if (!START_EVENTS.has(event)) return { stdout: "", stderr: "", exit: 0 };
     const context = `Coherence is adopted in ${relative(given, root) || "."} below this folder; its orient arrives with the first edit or command inside it, and work elsewhere hears nothing from it.`;
     return { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n", stderr: "", exit: 0 };
   }
 
   /** An event outside every project is ignored: nothing read, nothing written, nothing said; a session start above several says so in one line. */
   function quiet(where: Exclude<HookProject, { kind: "project" }>): HookResult {
-    if (where.kind === "several" && (event === "SessionStart" || event === "SubagentStart")) {
+    if (where.kind === "several" && START_EVENTS.has(event)) {
       const context = `Coherence: this folder holds ${where.projects.length} projects (${where.projects.map((p) => relative(given, p) || ".").join(", ")}); its hooks answer for one at a time, so they say nothing here. Start the session in one of them, or edit a file inside one.`;
       return { stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n", stderr: "", exit: 0 };
     }
@@ -1535,13 +2412,18 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
    */
   async function answer(): Promise<HookResult> {
     const result = await respond();
+    const activeContributors = options.contributors ?? DEFAULT_CONTRIBUTORS;
+    if (!activeContributors.some((c) => c.id === "orient")) return result;
     if (place?.kind !== "project" || within(place.root, installed ?? given) || !TOOL_HOOKS.has(event) || result.exit !== 0) return result;
     const session = sessionOf(input);
     if (session === undefined || oriented(place.root, session)) return result;
     const root = place.root;
-    const reading = await keptReading(root, await loadProjectLexicons(root));
+    await startParsers();
+    const vocabulary = await startVocabulary(root);
+    const reading = vocabulary.reading;
     const gaps = await gapReading(root);
     const start = await startReading(root, input, reading, gaps);
+    const { saveSessionGaps } = await import("../readings/scope/gaps.ts");
     const text = start.text;
     const answered = (result.stdout.trim() === "" ? {} : JSON.parse(result.stdout)) as { hookSpecificOutput?: { additionalContext?: string } };
     const before = answered.hookSpecificOutput?.additionalContext;
@@ -1551,13 +2433,219 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       result.commit?.();
       keepStateFiles(root);
       openFeed(root, session);
-      saveBaseline(root, session, reading);
+      vocabulary.keepBaseline(session);
       keepPlaced(root, session, start.journal);
       const found = gaps.now ?? gaps.last;
       if (found !== undefined) saveSessionGaps(root, session, found);
       markOriented(root, session);
     };
     return { ...result, stdout, commit };
+  }
+
+  /** Execute a HookContributor pipeline inside runHook so REFUSE_EXIT, OUTSIDE_ROOT_EXIT, voice, Stop memory, and work metering stay chokepointed in one place. */
+  async function runContributors(contributors: readonly HookContributor[], root: string, host: string, voice: HookVoice): Promise<HookResult> {
+    const session = sessionOf(input);
+    const files =
+      event === "PreToolUse"
+        ? writtenFiles(root, input, host)
+        : event === "PostToolUse"
+          ? keepProjectFilesOf(root, writtenFiles(root, input, host))
+          : [];
+    const contributorIds = new Set(contributors.map((c) => c.id));
+    let cachedTexts: readonly ContributorWrite[] | undefined;
+    let changedTask: Promise<ChangedFiles> | undefined;
+    let cachedWalls: readonly Unable[] | undefined;
+    let cachedCli: Promise<string> | undefined;
+    let changedFailureReported = false;
+    const baseCtx = {
+      event,
+      root,
+      host,
+      given,
+      session,
+      input,
+      options,
+      startedAt: began,
+      extraProjects: routed?.kind === "several" ? routed.projects : [],
+      writtenFiles: files,
+      get writtenTexts(): readonly ContributorWrite[] {
+        if (cachedTexts === undefined) {
+          cachedTexts = TOOL_HOOKS.has(event)
+            ? writtenTexts(input).flatMap(({ name, text }) => {
+                const absolute = resolve(host, name);
+                if (!within(root, absolute)) return [];
+                const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+                return [{ file, text }];
+              })
+            : [];
+        }
+        return cachedTexts;
+      },
+      changed: () => (changedTask ??= changedFiles(root)),
+      walls: () => (cachedWalls ??= unableWalls(root, input)),
+      cli: () => (cachedCli ??= cliName(root)),
+      model: () => specModelOrNull(root),
+      invalidateModel: () => {
+        eventModels?.delete(root);
+      },
+      hasContributor: (id: string) => contributorIds.has(id),
+      reportChangedFailure: (failure: string, note: string) => {
+        if (changedFailureReported) return undefined;
+        changedFailureReported = true;
+        return `Changed files: not known (${failure}); ${note}`;
+      },
+    };
+
+    // Stable sort matching contributors by per-event priority (default 0 preserves array order).
+    const ordered = contributors
+      .filter((c) => c.events.includes(event))
+      .map((c, index) => ({ c, index, p: c.priority?.[event] ?? 0 }))
+      .sort((a, b) => a.p - b.p || a.index - b.index)
+      .map((entry) => entry.c);
+
+    const parts: string[] = [];
+    let hasRefuse = false;
+    let blockStop = false;
+    const commits: (() => void)[] = [];
+    const alwaysCommits: (() => void)[] = [];
+    const deadlineMs = options.deadlineMs ?? DEFAULT_HOOK_DEADLINE_MS;
+    const deadlineAt = deadlineMs > 0 ? Date.now() + deadlineMs : undefined;
+    const perCapMs = options.contributorTimeoutMs;
+
+    for (const contributor of ordered) {
+      const controller = new AbortController();
+      const ctx: ContributorContext = Object.create(baseCtx, {
+        signal: { value: controller.signal, enumerable: true },
+      });
+      const remainingDeadline = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+      const effectiveTimeoutMs =
+        remainingDeadline !== undefined && perCapMs !== undefined && perCapMs > 0
+          ? Math.min(remainingDeadline, perCapMs)
+          : remainingDeadline !== undefined
+            ? remainingDeadline
+            : perCapMs !== undefined && perCapMs > 0
+              ? perCapMs
+              : undefined;
+
+      let res;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        if (effectiveTimeoutMs !== undefined && effectiveTimeoutMs <= 0) {
+          const err = new Error(`hook deadline exceeded (${deadlineMs}ms)`);
+          controller.abort(err);
+          throw err;
+        }
+        const task = Promise.resolve(contributor.run(ctx));
+        res =
+          effectiveTimeoutMs !== undefined
+            ? await Promise.race([
+                task,
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => {
+                    const err = new Error(`timed out after ${effectiveTimeoutMs}ms`);
+                    controller.abort(err);
+                    reject(err);
+                  }, effectiveTimeoutMs);
+                }),
+              ])
+            : await task;
+      } catch (error) {
+        if (isParsersNotStarted(error)) throw error;
+        // Isolate a failing or timing-out contributor so other contributors still run.
+        // Only enforcing contributors fail closed at SubagentStop; advisory contributors (gaps, economy, latency, advice, etc.) stay advisory and never refuse a stop.
+        const message = `Hook contributor "${contributor.id}" failed: ${error instanceof Error ? error.message : String(error)}`;
+        parts.push(message);
+        if (event === "SubagentStop" && contributor.enforces === true) hasRefuse = true;
+        continue;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      if (res === undefined) continue;
+      if (res.refuse !== undefined && res.refuse !== "") {
+        parts.push(res.refuse);
+        hasRefuse = true;
+      }
+      if (res.advisory !== undefined && res.advisory !== "") parts.push(res.advisory);
+      if (res.context !== undefined && res.context !== "") parts.push(res.context);
+      if (res.blockStop === true) blockStop = true;
+      if (res.commit !== undefined) {
+        if (res.commitAlways === true) alwaysCommits.push(res.commit);
+        else commits.push(res.commit);
+      }
+    }
+    if (session !== undefined && START_EVENTS.has(event) && !within(root, host)) {
+      alwaysCommits.push(() => markOriented(root, session));
+    }
+
+    const compose = (...fns: readonly ((() => void) | undefined)[]): (() => void) | undefined => {
+      const active = fns.filter((fn): fn is () => void => fn !== undefined);
+      return active.length > 0 ? (): void => { for (const fn of active) fn(); } : undefined;
+    };
+    const allCommits = compose(...alwaysCommits, ...commits);
+    const activeCommits = voice.override === undefined ? allCommits : compose(...alwaysCommits);
+    const alwaysOnly = compose(...alwaysCommits);
+    const stopMessageResult = async (body: string, commitFn?: () => void): Promise<HookResult> => {
+      const message = await voiced(root, input, body === "" ? "" : `Regulate (${event}):\n${body}`, voice);
+      if (message === "") return { stdout: "", stderr: "", exit: 0, ...(commitFn !== undefined ? { commit: commitFn } : {}) };
+      return { stdout: JSON.stringify({ systemMessage: message }) + "\n", stderr: "", exit: 0, ...(commitFn !== undefined ? { commit: commitFn } : {}) };
+    };
+
+    if (event === "SubagentStop") {
+      if (hasRefuse && input.stop_hook_active !== true) {
+        // The refusal is enforcement: no override reaches its reason, and an append only follows it.
+        const { override: _unheard, ...heard } = voice;
+        const reason = await voiced(root, input, `Regulate found what this session owes; settle it before stopping.\n${parts.join("\n")}`, heard);
+        return { stdout: "", stderr: reason, exit: REFUSE_EXIT, ...(allCommits !== undefined ? { commit: allCommits } : {}) };
+      }
+      // The stop goes through: what this subagent recorded waits for its coordinator's next boundary.
+      const parent = typeof input.session_id === "string" && input.session_id !== "" ? input.session_id : undefined;
+      if (session !== undefined && parent !== undefined && !isMainThread(input)) leaveReturn(root, parent, session, agentOf(input));
+      return stopMessageResult(parts.join("\n"), activeCommits);
+    }
+
+    if (event === "Stop") {
+      if (session === undefined) return stopMessageResult(parts.join("\n"), activeCommits);
+      // The host shows a stop's systemMessage to the user alone: each line is said once, what the session owes blocks once so
+      // the agent reads it, and the rest is carried into the next prompt, which the agent does read.
+      const fresh = unsaid(root, session, parts);
+      if (fresh.parts.length === 0) return { stdout: "", stderr: "", exit: 0, ...(activeCommits !== undefined ? { commit: activeCommits } : {}) };
+      const freshText = fresh.parts.join("\n");
+      const owes = blockStop || fresh.lines.some((line) => /^Practice \S.* has no enactment since/.test(line));
+      if (owes && input.stop_hook_active !== true) {
+        const reason = await voiced(root, input, `Regulate (Stop): before stopping, record what this session owes.\n${freshText}`, voice);
+        if (reason !== "") {
+          return {
+            stdout: JSON.stringify({ decision: "block", reason }) + "\n",
+            stderr: "",
+            exit: 0,
+            commit: () => {
+              rememberSaid(root, session, fresh.lines, undefined);
+              activeCommits?.();
+            },
+          };
+        }
+      }
+      const message = await voiced(root, input, `Regulate (Stop):\n${freshText}`, voice);
+      if (message === "") return { stdout: "", stderr: "", exit: 0 };
+      return {
+        stdout: JSON.stringify({ systemMessage: message }) + "\n",
+        stderr: "",
+        exit: 0,
+        commit: () => {
+          rememberSaid(root, session, fresh.lines, message);
+          activeCommits?.();
+        },
+      };
+    }
+
+    const context = await voiced(root, input, parts.join("\n"), voice);
+    if (context === "") return { stdout: "", stderr: "", exit: 0, ...(alwaysOnly !== undefined ? { commit: alwaysOnly } : {}) };
+    return {
+      stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n",
+      stderr: "",
+      exit: 0,
+      ...(activeCommits !== undefined ? { commit: activeCommits } : {}),
+    };
   }
 
   async function respond(): Promise<HookResult> {
@@ -1569,224 +2657,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     // A tool names a relative path from where the host runs: the folder holding its settings, which is the root unless the project is nested below it.
     const host = installed ?? given;
     const voice = readHookVoice(root, event);
-    switch (event) {
-      case "SessionStart":
-      case "SubagentStart": {
-        const reading=await keptReading(root, await loadProjectLexicons(root));
-        // Only a session start waits, and only for a refresh of this tree that is nearly done; a subagent starts at once.
-        let gaps = await gapReading(root, event === "SessionStart" ? { waitMs: options.startWaitMs ?? START_WAIT_MS } : {});
-        // A stale or absent reading starts one in the background (a no-op while one of this tree runs), then orient reads the last one, labeled.
-        // Only a session start: a subagent inherits the session's reading, and one refresh per tree is enough.
-        if (event === "SessionStart" && gaps.now === undefined && gaps.fingerprint !== undefined) {
-          options.refresh?.(root, gaps.fingerprint);
-          gaps = { ...gaps, refreshing: refreshUnderWay(root) !== undefined };
-        }
-        const start = await startReading(root, input, reading, gaps);
-        const context = await voiced(root, input, start.text, voice);
-        keepMirrorsFromModel(root);
-        const session = sessionOf(input);
-        if (session !== undefined) openFeed(root, session);
-        // A subagent's start is kept so its stop can find what it wrote under the coordinator's session.
-        if (event === "SubagentStart" && session !== undefined && !isMainThread(input)) markChildStart(root, session);
-        // An empty override silences the start; the session still began, so its baseline is still kept.
-        const stdout = context === "" ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n";
-        const commit = (): void => {
-          // A project that adopted an earlier release gets the attributes file its records merge by at its first session after the upgrade.
-          if (event === "SessionStart") keepStateFiles(root);
-          saveBaseline(root, session!, reading);
-          // The decisions that name a part, kept for this session's edits to be told before they land (carry-over.ts).
-          keepPlaced(root, session!, start.journal);
-          // A project nested below the settings is oriented once per session; this start was it.
-          if (!within(root, host)) markOriented(root, session!);
-          // The gaps as this session found them, for regulate once its own edits make the reading stale.
-          const found = gaps.now ?? gaps.last;
-          if (found !== undefined) saveSessionGaps(root, session!, found);
-        };
-        return { stdout, stderr: "", exit: 0, ...(session ? { commit } : {}) };
-      }
-      case "PreToolUse": {
-        // Before the act: a practice whose trigger this tool use fires is delivered now, when its first steps can still be taken.
-        const session = sessionOf(input);
-        const writes = writtenFiles(root, input, host);
-        const cli = await cliName(root);
-        const practice = practiceContext(root, session, toolUseOf(input, writes), cli, agentOf(input), undefined, given);
-        // Before an edit lands in a part, what other sessions decided about that part, once a session (carry-over.ts): read
-        // from what this session's start kept, never the journal, so an edit pays nothing for the project's history.
-        const near = decisionsNear(root, session, writes, cli);
-        const context = await voiced(root, input, [practice.text, near.text].filter((t) => t !== "").join("\n"), voice);
-        if (context === "") return { stdout: "", stderr: "", exit: 0 };
-        const stdout = JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n";
-        const told = voice.override === undefined && (practice.text !== "" || near.text !== "");
-        return { stdout, stderr: "", exit: 0, ...(told ? { commit: () => { if (practice.text !== "") practice.commit(); near.commit(); } } : {}) };
-      }
-      case "UserPromptSubmit":
-      case "PostToolUse": {
-        const feed = feedContext(root, input);
-        const session=sessionOf(input);
-        const written = event === "PostToolUse" ? keepProjectFilesOf(root, writtenFiles(root, input, host)) : [];
-        if (event === "PostToolUse" && session) {
-          recordReadTrace(root, session, input);
-          // What this tool use wrote is the session's own patch, which the stop predicts for.
-          recordWriteTrace(root, session, written);
-        }
-        const edit = event === "PostToolUse" ? await editContext(root, input, { ...options, host, startedAt: began }) : "";
-        // A hand list declared as a mirror, read again only when this edit wrote a file it watches: one lookup otherwise.
-        const mirror = event === "PostToolUse" ? mirrorAlarm(root, written, session) : { text: "", commit: () => {} };
-        // A spec or practice file this edit wrote is parsed again, alone, and its problems said now: never the whole model at an edit.
-        const specAtEdit = event === "PostToolUse" ? specAlarm(root, written, session, await cliName(root)) : { text: "", commit: () => {} };
-        // The full reading walks the whole corpus (seconds on a real project), so it runs only at a prompt when the tree moved since this
-        // session's last reading, and it keeps the vocabulary state an edit reads (vocabulary-state.ts). An edit reads the files it wrote
-        // against that state, never the corpus; with no state valid for this code and lexicon, it takes the full reading once, which keeps one.
-        // A write no command line shows is read at the stop, which always reads in full.
-        const tree = event === "UserPromptSubmit" && session ? await treeKey(root) : undefined;
-        const baseline = session !== undefined && existsSync(baselinePath(root, session));
-        let reading: Coverage | undefined;
-        // What this event says: a sense at risk, and at a prompt the terms that came to recur without a definition since the last stop.
-        let changes: { term: string; component: string; evidence: string; state: string; reason: string }[] = [];
-        // The terms edits held for the stop that no stop named: a session that never stopped cleanly is told them at its next prompt.
-        let pending: string[] = [];
-        let keep = (): void => {};
-        let vocabularyNote = "";
-        if (baseline && event === "PostToolUse" && written.length > 0) {
-          const layers = await loadProjectLexicons(root);
-          const prior = priorBaseline(root, session!);
-          // The kept vocabulary is an optimization: anything that keeps it from answering falls back to the full reading, which says why.
-          let edited: Awaited<ReturnType<typeof editVocabulary>>;
-          try {
-            edited = await editVocabulary(root, layers, written, heldCandidates(prior));
-          } catch (error) {
-            edited = { unavailable: `its kept vocabulary could not be read (${error instanceof Error ? error.message : String(error)})` };
-          }
-          // A term an edit makes recur is held, unsaid, for regulate to name with the session's others at the stop; only a sense at risk is said here.
-          if ("changes" in edited) {
-            changes = edited.changes.filter((c) => c.state !== "unresolved");
-            holdCandidates(root, session!, edited.changes.filter((c) => c.state === "unresolved").map((c) => c.term));
-            // Nothing to say: the kept state takes the edit in now; otherwise once the line reached the host.
-            if (changes.length === 0) edited.keep();
-            else keep = edited.keep;
-          } else {
-            if (edited.unavailable !== undefined) vocabularyNote = `Lexicon: read in full at this edit: ${edited.unavailable}.`;
-            reading = await keptReading(root, layers);
-            const found = coverageChanges(reading, prior);
-            changes = found.filter((c) => c.state !== "unresolved");
-            holdCandidates(root, session!, found.filter((c) => c.state === "unresolved").map((c) => c.term));
-            if (changes.length === 0) saveBaseline(root, session!, reading);
-          }
-        } else if (baseline && event === "UserPromptSubmit") {
-          // A few names, read apart from the baseline: a prompt over an unchanged tree stays as cheap as it was.
-          const held = pendingCandidates(root, session!);
-          pending = held.terms;
-          if (held.unreadable !== undefined) vocabularyNote = `Lexicon: the terms this session's edits held for the stop could not be read (${held.unreadable}); ${await cliName(root)} lexicon coverage names what recurs without a definition.`;
-          if (tree === undefined || tree !== lastTreeKey(root, session!)) {
-            const prior = priorBaseline(root, session!);
-            reading = await keptReading(root, await loadProjectLexicons(root));
-            if (tree !== undefined) keepTreeKey(root, session!, tree);
-            changes = coverageChanges(reading, prior);
-            // A held term the session has since declared or stopped repeating is owed no more.
-            const owed = new Set(introducedCandidates(reading, prior));
-            pending = pending.filter((term) => owed.has(term));
-          }
-        }
-        const vocabulary=changes.length || pending.length ? await vocabularyAtEdit(root, changes, pending, event === "PostToolUse") : "";
-        // What the last stop said reached only the user; the prompt that follows it is where the agent reads it.
-        const fromStop = event === "UserPromptSubmit" && session ? carried(root, session) : undefined;
-        const lastStop = fromStop === undefined ? "" : `At your last stop (shown to the user, not to you), ${fromStop.replace(/^Regulate \(Stop\):\n/, "regulate said:\n")}`;
-        const context = await voiced(root, input, [lastStop,feed.text,edit,specAtEdit.text,mirror.text,vocabularyNote,vocabulary].filter(Boolean).join("\n"), voice);
-        // A mirror that agrees again is forgotten at once: nothing was said that must first reach the host.
-        if (mirror.text === "") mirror.commit();
-        if (specAtEdit.text === "") specAtEdit.commit();
-        if (context === "") return { stdout: "", stderr: "", exit: 0 };
-        const stdout = JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } });
-        // An override took the feed's and the vocabulary line's place, so neither reached the host and neither advances.
-        const delivered = voice.override === undefined && (feed.text !== "" || mirror.text !== "" || specAtEdit.text !== "" || changes.length > 0 || pending.length > 0 || lastStop !== "");
-        const commit=()=> { if(feed.text) feed.commit(); if(mirror.text) mirror.commit(); if(specAtEdit.text) specAtEdit.commit(); if(changes.length && session) { if (reading) saveBaseline(root,session,reading); else keep(); } if(pending.length && session) deliverCandidates(root,session,pending); if(lastStop && session) dropCarry(root,session); };
-        return {stdout:stdout+"\n",stderr:"",exit:0,...(delivered ? {commit} : {})};
-      }
-      case "Stop":
-      case "SubagentStop": {
-        // The tree this session leaves is the one the next starts on: read it now, in the background, never waited on (df-84db9e4f).
-        if (event === "Stop") refreshAtStop(root, options);
-        const changed = await changedFiles(root);
-        const report = await checkChanged(root, changed.files);
-        const session=sessionOf(input);
-        const patch = session ? sessionPatch(root, session) : [];
-        const fingerprint = session ? patchFingerprint(root, patch, filesRead(root, session).length) : undefined;
-        if (session && fingerprint !== undefined) await snapshotAtStop(root, session, patch, fingerprint, options);
-        const snapshot = session ? lastSnapshot(root, session) : undefined;
-        // A stop routes by its folder and an edit by its file, so the checks put off in every project the session listed, or above several the stop sits in, are made here too.
-        const entered = session ? [...new Set([...(routed?.kind === "several" ? routed.projects : []), ...deferringProjects(session)])].filter((project) => project !== root) : [];
-        // Every project drains at once, so a stop waits for a loading server once in all, never once per project; its own project is said first.
-        const [hereText = "", ...elsewhereTexts] = session ? await Promise.all([drainDeferred(root, input, options, session), ...entered.map(async (project) => {
-          const made = await drainDeferred(project, input, options, session);
-          return made === "" ? "" : `In ${project}:\n${made}`;
-        })]) : [];
-        const deferredText = hereText + elsewhereTexts.join("");
-        // A check made here may have recorded a run, which the spec text below must read.
-        if (deferredText !== "") eventModels?.delete(root);
-        const walls = unableWalls(root, input);
-        const spec = specStopText(root, changed.files, walls);
-        const lexicon = lexiconStopText(report, walls);
-        const workText = workStopText(root, input);
-        const reading=session && existsSync(baselinePath(root,session)) ? await currentReading(root, await loadProjectLexicons(root)) : undefined;
-        const coverage=reading && session ? await vocabularyAtStop(root, reading, priorBaseline(root, session)) : { text: "", named: [] };
-        const coverageText=coverage.text;
-        // The terms edits held reach the session in this line: once it is out (and no override took its place), no prompt names them again.
-        const told = (): void => { if (session !== undefined && voice.override === undefined) deliverCandidates(root, session, coverage.named); };
-        const tell = coverage.named.length > 0 ? { commit: told } : {};
-        const changedText = changed.failure === undefined ? "" : `Changed files: not known (${changed.failure}); the lexicon check ran over nothing`;
-        const gapText = await gapStopText(root, input, changed.files);
-        const undeclaredText = await undeclaredStopText(root, changed.files);
-        const heldModel = specModelOrNull(root);
-        keepMirrorsFromModel(root);
-        const practiceText = practiceStopText(root, session, await cliName(root), agentOf(input), "error" in heldModel ? undefined : heldModel);
-        const economyText = economyStopText(snapshot, fingerprint);
-        const latencyText = hookLatencyStopText(root, session);
-        const parts: string[] = [];
-        if (changedText !== "") parts.push(changedText);
-        if (deferredText !== "") parts.push(deferredText.trimEnd());
-        if (lexicon.text !== "") parts.push(`Lexicon check:\n${lexicon.text}`);
-        if (spec.text !== "") parts.push(`Spec:\n${spec.text}`);
-        if (workText !== "") parts.push(`Work:\n${workText}`);
-        if (coverageText) parts.push(coverageText);
-        if (gapText !== "") parts.push(gapText);
-        if (undeclaredText !== "") parts.push(undeclaredText);
-        if (practiceText !== "") parts.push(practiceText);
-        if (economyText !== "") parts.push(economyText);
-        if (latencyText !== "") parts.push(latencyText);
-        const text = parts.join("\n");
-        // A refusal is spent only on what the tool can prove is owed and no recorded wall excuses: a rejected name in a changed file, a spec problem, a structural defect.
-        // A spec gap is not among them: no traced control is not a demonstrated bypass, so gapText never counts toward the refusal; nor does an undeclared entrance.
-        const refuse = event === "SubagentStop" && input.stop_hook_active !== true && lexicon.owed + spec.owed > 0;
-        if (refuse) {
-          // The refusal is enforcement: no override reaches its reason, and an append only follows it.
-          const { override: _unheard, ...heard } = voice;
-          const reason = await voiced(root, input, `Regulate found what this session owes; settle it before stopping.\n${text}`, heard);
-          return { stdout: "", stderr: reason, exit: REFUSE_EXIT, ...(session !== undefined && coverage.named.length > 0 ? { commit: () => deliverCandidates(root, session, coverage.named) } : {}) };
-        }
-        // The stop goes through: what this subagent recorded waits for its coordinator's next boundary.
-        const parent = typeof input.session_id === "string" && input.session_id !== "" ? input.session_id : undefined;
-        if (event === "SubagentStop" && session !== undefined && parent !== undefined && !isMainThread(input)) leaveReturn(root, parent, session, agentOf(input));
-        if (event === "Stop" && session !== undefined) {
-          // The host shows a stop's systemMessage to the user alone: each line is said once, what the session owes blocks once so
-          // the agent reads it, and the rest is carried into the next prompt, which the agent does read.
-          const fresh = unsaid(root, session, parts);
-          // Nothing unsaid: the vocabulary line, if any, was said at an earlier stop, so what it names has reached the session.
-          if (fresh.parts.length === 0) return { stdout: "", stderr: "", exit: 0, ...tell };
-          const freshText = fresh.parts.join("\n");
-          const owes = fresh.lines.some((line) => /^Practice \S.* has no enactment since/.test(line));
-          if (owes && input.stop_hook_active !== true) {
-            const reason = await voiced(root, input, `Regulate (Stop): before stopping, record what this session owes.\n${freshText}`, voice);
-            if (reason !== "") return { stdout: JSON.stringify({ decision: "block", reason }) + "\n", stderr: "", exit: 0, commit: () => { rememberSaid(root, session, fresh.lines, undefined); told(); } };
-          }
-          const message = await voiced(root, input, `Regulate (Stop):\n${freshText}`, voice);
-          if (message === "") return { stdout: "", stderr: "", exit: 0 };
-          return { stdout: JSON.stringify({ systemMessage: message }) + "\n", stderr: "", exit: 0, commit: () => { rememberSaid(root, session, fresh.lines, message); told(); } };
-        }
-        const message = await voiced(root, input, parts.length === 0 ? "" : `Regulate (${event}):\n${text}`, voice);
-        if (message === "") return { stdout: "", stderr: "", exit: 0 };
-        return { stdout: JSON.stringify({ systemMessage: message }) + "\n", stderr: "", exit: 0, ...tell };
-      }
-    }
+    return runContributors(options.contributors ?? DEFAULT_CONTRIBUTORS, root, host, voice);
   }
 }
 

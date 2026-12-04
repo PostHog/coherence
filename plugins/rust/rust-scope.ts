@@ -7,7 +7,7 @@
  * none of them.
  */
 
-import type { InterfaceFacts } from "../../src/plugins/api.ts";
+import type { InterfaceFacts } from "../../src/plugins/sdk/api.ts";
 
 export const RUST_INTERFACES: InterfaceFacts = {
   serverBounds: false,

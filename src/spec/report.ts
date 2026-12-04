@@ -3,11 +3,11 @@
  * state, every problem with its file and line, and the counts.
  */
 
-import type { Latest } from "../enforcement/record.ts";
+import type { Latest } from "../records/pure.ts";
 import { fromText } from "./grammar.ts";
 import type { Component, ModelInvariant, SpecModel } from "./model.ts";
 import { LACKS } from "./state.ts";
-import { defectFloorLines } from "../journal/defects.ts";
+import { defectFloorLines } from "../records/index.ts";
 
 /** How the latest run left one enforcement, or "declared, unverified" when no run has checked it. */
 export function verdictText(latest: Latest | undefined): string {
@@ -53,7 +53,10 @@ function invariantLines(invariant: ModelInvariant): string[] {
 function componentLines(component: Component): string[] {
   const lines: string[] = [`${component.name}  ${component.specPath}`];
   if (component.owners !== undefined) lines.push(`  owners: ${component.owners.join(", ")}`);
+  if (component.layer !== undefined) lines.push(`  layer: ${component.layer}`);
+  if (component.exposes !== undefined && component.exposes.length > 0) lines.push(`  exposes: ${component.exposes.join(", ")}`);
   if (component.trustLevels !== undefined) lines.push(`  trust levels: ${component.trustLevels.map((level) => level.name).join(", ")}`);
+  if (component.layers !== undefined && component.layers.length > 0) lines.push(`  layers: ${component.layers.map((layer) => (layer.allows.length === 0 ? layer.name : `${layer.name} -> ${layer.allows.join(", ")}`)).join("; ")}`);
   if (component.invariants.length === 0) lines.push("  (no invariants)");
   for (const invariant of component.invariants) lines.push(...invariantLines(invariant));
   if (component.practicePath !== undefined) {
@@ -93,6 +96,11 @@ export function formatReport(model: SpecModel): string {
   lines.push(...crossingAloneLines(model.crossingAlone));
   // Advisory: a stored lexicon project that disagrees with the config's name, which is the one read.
   if (model.storedName !== undefined) lines.push(`NOTE  ${model.storedName.file}:${model.storedName.line}  ${model.storedName.message}`);
+  // Advisory: chokepoint checks deferred while a language server was loading, with no non-deferred check since.
+  for (const d of model.deferredChecks ?? []) {
+    const who = d.files.length > 0 ? ` (edits to ${d.files.join(", ")})` : "";
+    lines.push(`NOTE  ${d.component}/${d.name}  deferred check${who} waiting since ${d.at.slice(0, 16).replace("T", " ")} UTC; run: run --form chokepoint`);
+  }
   // Advisory, after the counts: a close with neither a guard nor a decision, and each guard failure (defects.ts).
   lines.push(...defectFloorLines(model.defects));
   return lines.join("\n") + "\n";

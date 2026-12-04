@@ -17,16 +17,16 @@
  * run's coverage is recorded as one region for the run.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
-import { perProcess } from "../lifecycle/process-caches.ts";
+import { spawnSync } from "../core/index.ts";
+import { perProcess } from "../core/index.ts";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { installedPackage, projectFrom } from "../adapters/installed.ts";
 import { keepProjectFiles, projectFiles } from "../adapters/project-files.ts";
-import type { EnforcementConfig } from "../enforcement/config.ts";
-import type { BatchObserver, CommandSpec, JsonReport } from "../enforcement/totality.ts";
+import type { EnforcementConfig } from "../records/index.ts";
+import type { BatchObserver, CommandSpec, JsonReport } from "../core/pure.ts";
 import { positionsOf, type ExecutedFile, type Span } from "./map.ts";
 import type { ObservedTestLine } from "./preload.ts";
 

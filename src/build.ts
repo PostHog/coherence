@@ -12,7 +12,7 @@
  * npm runs this as prepare, so an install from the git repository builds too.
  */
 
-import { spawnSync } from "./lifecycle/work-meter.ts";
+import { spawnSync } from "./core/index.ts";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -41,11 +41,14 @@ rmSync(dist, { recursive: true, force: true });
 // The compiler as the package resolver finds it from this checkout, never a path into node_modules built by hand (installed.ts).
 const tsc = spawnSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-p", join(root, "tsconfig.build.json")], { stdio: "inherit" });
 if (tsc.status !== 0) process.exit(tsc.status ?? 1);
-// The plugin interface's types, for a plugin's author (package.json exports them as @posthog/coherence/plugin): plugin.ts and the types it names.
-const types = spawnSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-p", join(root, "tsconfig.plugin-types.json")], { stdio: "inherit" });
+// Declaration types for every published subpath export in package.json (tsconfig.exports.json covers ./plugin and all decomposed sub-components).
+const types = spawnSync(process.execPath, [createRequire(import.meta.url).resolve("typescript/bin/tsc"), "-p", join(root, "tsconfig.exports.json")], { stdio: "inherit" });
 if (types.status !== 0) process.exit(types.status ?? 1);
-// A declaration keeps the source's .ts specifiers; beside the compiled .js each names its .d.ts by the .js a reader resolves.
-for (const file of files(dist).filter((f) => f.endsWith(".d.ts"))) writeFileSync(file, readFileSync(file, "utf8").replace(/(from\s+["']\.{1,2}\/[^"']+)\.ts(["'])/g, "$1.js$2"));
+// A declaration keeps the source's .ts specifiers; beside the compiled .js each names its .d.ts by the .js a reader resolves (from, import, and inline import("...") types).
+for (const file of files(dist).filter((f) => f.endsWith(".d.ts"))) writeFileSync(file, readFileSync(file, "utf8").replace(/((?:\bfrom|\bimport)\s*\(?\s*["']\.{1,2}\/[^"']+)\.ts(["'])/g, "$1.js$2"));
+// Backwards-compatibility shim for external scripts or typechecks importing the pre-SDK dist path directly.
+writeFileSync(join(dist, "plugins", "api.js"), 'export * from "./sdk/api.js";\n');
+writeFileSync(join(dist, "plugins", "api.d.ts"), 'export * from "./sdk/api.js";\n');
 
 for (const file of files(src)) {
   const at = relative(src, file);

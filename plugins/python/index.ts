@@ -5,7 +5,7 @@
  * provides python in this one's place.
  */
 
-import type { PluginModule } from "../../src/plugins/api.ts";
+import type { PluginModule } from "../../src/plugins/sdk/api.ts";
 import { PythonAdapter } from "./python.ts";
 
 const python: PluginModule = {

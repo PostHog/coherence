@@ -36,17 +36,34 @@
  *                     layer of the stack between Coherence's and the project's.
  */
 
-import type { AdapterBounds, LanguageAdapter, Ladder } from "../adapters/adapter.ts";
-import type { DeclaredLanguage } from "../adapters/declared-config.ts";
-import type { EntranceSyntax } from "../adapters/entrance-candidates.ts";
-import type { ImportTarget } from "../economy/source.ts";
-import type { Literal } from "../lifecycle/mirrors.ts";
-import type { InterfaceFacts } from "../readings/scope/component-interfaces.ts";
-import type { BoundarySource } from "../scaffold/boundaries.ts";
-import type { Verdict } from "../enforcement/record.ts";
+import type {
+  AdapterBounds,
+  AdviceListMatch,
+  AdviceOverlayHomes,
+  BoundarySource,
+  DeclaredLanguage,
+  EntranceSyntax,
+  FileMirrorFacts,
+  ImportTarget,
+  Ladder,
+  LanguageAdapter,
+  Literal,
+  MirrorAdviceInput,
+  MirrorAdviceSyntax,
+  MirrorExtractor,
+  MirrorFileInput,
+  MirrorModuleImport,
+  MirrorOptions,
+  MirrorSetCandidate,
+  MirrorsContext,
+  MirrorsProvider,
+  Verdict,
+} from "../core/pure.ts";
+
+export type { AdviceListMatch, AdviceOverlayHomes, FileMirrorFacts, MirrorAdviceInput, MirrorAdviceSyntax, MirrorExtractor, MirrorFileInput, MirrorModuleImport, MirrorOptions, MirrorSetCandidate, MirrorsContext, MirrorsProvider };
 
 /** The interface version this core runs. */
-export const PLUGIN_API = 4;
+export const PLUGIN_API = 5;
 
 /** The oldest interface version this core still reads: a plugin written for one from here to PLUGIN_API loads, and an older one is named at session start with what changed since; any other is refused, naming both. */
 export const OLDEST_PLUGIN_API = 1;
@@ -56,6 +73,7 @@ export const PLUGIN_API_CHANGES: Readonly<Record<number, string>> = {
   2: 'syntax slots moved from the module\'s syntax export to plugin.json ("syntax": { slot: "module#export" }), the member scan became plugin.json data (members), and kept, declares, notice, topLevel and boundaries joined the slots',
   3: 'a language plugin may read its text through a tree-sitter parser and queries (treeSitter) in place of the source, declares and topLevel slots; resolveModule may answer a module of several files ({ module, files }) and Coherence joins each imported name to the file that declares it; the adapter answers topLevelSymbols, and check.json maps the reference project (reference), which plugin check now holds a language plugin to',
   4: 'the hand-written reader slots (syntax.source, syntax.declares, syntax.topLevel and syntax.kept) are gone: a language is read through treeSitter, a grammar\'s .wasm and queries, from which the core derives what they answered, and a manifest that fills one is refused, whatever pluginApi it is written for; the interfaces table states serverBounds alone, its type declarations, default exports, import lists and wildcard imports read through the parser; a copy ejected from an older Coherence is ejected again (coherence plugin eject <name>) and its changes reapplied',
+  5: 'language plugins may supply Mirrors extraction (syntax.mirrors) and hook-fast write-time advice scanning (syntax.mirrorsAdvice), and a plugin may replace or wrap the Mirrors reading and advice engine with provides: { mirrors: true } or extends: "mirrors" (coherence plugin eject mirrors)',
 };
 
 /** The interface version from which a duty holds, and what of that version it asks: a plugin written for an older one is told so, never failed by a duty that did not exist when it was written. */
@@ -135,9 +153,9 @@ export interface PluginManifest {
   title?: string;
   /** One line on what it adds, read after its title ("through typescript-language-server"), for the same lists. */
   description?: string;
-  /** The language the plugin's adapter is the provider for, or the languages a config declares (the bundled declared plugin). */
-  provides?: { language?: string; declaredLanguages?: true };
-  /** The language whose adapter the plugin's adapter is handed to wrap. */
+  /** The language the plugin's adapter is the provider for, the languages a config declares (the bundled declared plugin), or the Mirrors reading and advice engine (the bundled mirrors plugin). */
+  provides?: { language?: string; declaredLanguages?: true; mirrors?: true };
+  /** The language whose adapter the plugin's adapter is handed to wrap, or "mirrors" to wrap the Mirrors reading and advice engine. */
   extends?: string;
   /** For a language no built-in owns: the file extensions it is written in (".swift"). */
   extensions?: string[];
@@ -243,6 +261,17 @@ export const ADAPTER_METHODS_COMPLETE: [AdapterMethodMissing] extends [never] ? 
 export const DERIVED_SLOTS = ["source", "declares", "topLevel", "kept"] as const;
 
 /**
+ * What a plugin's interfaces table states of its language (the `interfaces`
+ * slot of its manifest's syntax): a fact no parse answers, and no reading of
+ * the language's text, which the table cannot hold (plugin.ts
+ * INTERFACE_FACTS, refused by name in languages.ts).
+ */
+export interface InterfaceFacts {
+  /** Whether the language's server narrows to bounds, so a reader that keeps one warm starts a bounded one of its own. */
+  serverBounds: boolean;
+}
+
+/**
  * What a plugin's interfaces table may state: its language's facts, none a
  * reading of its text. The type declarations, default exports, import lists
  * and wildcard imports pluginApi 3 read off the table are the parse's alone
@@ -280,10 +309,14 @@ export interface SyntaxTables {
   lists?: (text: string, name: string) => Literal | undefined;
   /** A tool of the language's whose declaration file scaffold import and adoption draft specs from (tach's tach.toml). */
   boundaries?: BoundarySource;
+  /** Off-loop Mirrors extractor for this language: extracts candidate sets, literal values, imports, shapes, chains, parsers, effects, and derivation universes. */
+  mirrors?: MirrorExtractor;
+  /** Hook-fast pure-JS Mirrors advice syntax for this language: comment stripping, list/import scanning, and idiomatic advice formatting. */
+  mirrorsAdvice?: MirrorAdviceSyntax;
 }
 
 /** The slots by name, so a reading can say which one a plugin left empty. */
-export const SYNTAX_SLOTS = ["entrances", "interfaces", "notice", "lists", "boundaries"] as const;
+export const SYNTAX_SLOTS = ["entrances", "interfaces", "notice", "lists", "boundaries", "mirrors", "mirrorsAdvice"] as const;
 export type SyntaxSlot = (typeof SYNTAX_SLOTS)[number];
 
 /** What the adapter factory is handed. */
@@ -302,6 +335,7 @@ export interface AdapterContext {
 export interface PluginModule {
   adapter?: (context: AdapterContext) => LanguageAdapter;
   verify?: (request: VerifyRequest) => Promise<VerifyResult>;
+  mirrors?: (context: MirrorsContext) => MirrorsProvider;
 }
 
 /** A plugin as the registry holds it: its manifest and where it lives. */

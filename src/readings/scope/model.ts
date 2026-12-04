@@ -1,4 +1,20 @@
-import type { Attention, Coverage, VocabularyTerm } from "../../lifecycle/lexicon-coverage.ts";
+import type {
+  Attention,
+  Coverage,
+  DocumentConcept as Concept,
+  DocumentRejectedAlternative as RejectedAlternative,
+  DocumentRejectedName as RejectedName,
+  DocumentTrustLevel as TrustLevel,
+  Fields,
+  LexiconDocument as Lexicon,
+  Metaphors,
+  Overload,
+  RecordValue,
+  Ruling,
+  VocabularyTerm,
+} from "../../lexicon/index.ts";
+import type { TuningProposal } from "../mirrors/advice.ts";
+import type { ScopeMirrorsReading } from "../mirrors/recorded.ts";
 /**
  * The model for the Scope reading: the shape of everything the page handles.
  *
@@ -21,109 +37,18 @@ import type { Attention, Coverage, VocabularyTerm } from "../../lifecycle/lexico
  * `ShellState` and derives everything it shows from it.
  */
 
-/** One alternative that was considered for a concept and refused, with why. */
-export interface RejectedAlternative {
-  alternative: string;
-  because: string;
-}
-
-/** A value inside a record: prose, a list, or a nested record. */
-export type RecordValue =
-  | string
-  | number
-  | boolean
-  | null
-  | RecordValue[]
-  | { [key: string]: RecordValue };
-
-/** A record of named values, in file order. */
-export type Fields = Record<string, RecordValue>;
-
-/**
- * One concept. The vocabulary keys are the ones the card renders in the open;
- * `detail` and `provenance` are the file's own sub-objects, kept whole; every
- * other key on the JSON object is kept in `record`. Coherence's lexicon and
- * a project domain lexicon both parse into this: a project lexicon in an
- * older shape has no detail or provenance, and its extra keys land in record.
- */
-export interface Concept {
-  name: string;
-  definition: string;
-  /** Absent when the lexicon records no status for the concept. */
-  status?: string;
-  /** Names the concept also goes by. */
-  aliases: string[];
-  instances?: string[];
-  rejected: RejectedAlternative[];
-  not_to_be_confused_with: string[];
-  /** Named properties the definition relies on, each a short statement. */
-  properties: Fields;
-  related: string[];
-  open_questions: string[];
-  /** Definitional sub-structure: nested prose, lists and objects. Empty when the file has none. */
-  detail: Fields;
-  /** History: owner_words, metaphor, evidence, defined_by and similar. Empty when the file has none. */
-  provenance: Fields;
-  /** Every other field of the entry, in file order. */
-  record: Fields;
-}
-
-/** Named metaphors that several concepts lean on, keyed by their short name. */
-export type Metaphors = Record<string, string>;
-
-/** One name a project lexicon refuses at the top level, with why. Distinct from a concept's rejected alternatives. */
-export interface RejectedName {
-  concept: string;
-  because: string;
-  decided_by?: string;
-}
-
-/** One entry in the short list a project declares for crossings: an instance of Coherence's trust level. */
-export interface TrustLevel {
-  name: string;
-  meaning: string;
-  /** Whether it comes from outside the system's control, as the entry spec marks it; absent reads as inside. */
-  outside?: boolean;
-}
-
-/** A ruling on a term: how a contested or uncertain name is to be used. */
-export interface Ruling {
-  term: string;
-  ruling: string;
-  decided_by?: string;
-}
-
-/** A term found carrying more than one sense, with the senses and where each lives. */
-export interface Overload {
-  term: string;
-  senses: string[];
-  where?: string;
-  ruling?: string;
-}
-
-/** One lexicon file, parsed. Coherence's own and a project's share this shape. */
-export interface Lexicon {
-  version: number;
-  project?: string;
-  status?: string;
-  purpose?: string;
-  source?: string;
-  completed?: string;
-  concepts: Concept[];
-  metaphors: Metaphors;
-  /** The file's own account of how a concept is split. Kept, never rendered. */
-  shape?: Fields;
-  /** Undefined when the file does not speak of them; empty when it says there are none. */
-  rejected_names?: RejectedName[];
-  /** Concepts the lexicon retired, each as it stood, with why it left. */
-  retired?: Concept[];
-  trust_levels?: TrustLevel[];
-  rulings?: Ruling[];
-  candidate_overloads?: Overload[];
-  uncertain?: Ruling[];
-  /** Every other top-level field of the file, in file order. */
-  record: Fields;
-}
+export type {
+  RejectedAlternative,
+  RecordValue,
+  Fields,
+  Concept,
+  Metaphors,
+  RejectedName,
+  TrustLevel,
+  Ruling,
+  Overload,
+  Lexicon,
+};
 
 /**
  * One layer of the two-layer lexicon. A layer is either present with its
@@ -225,13 +150,13 @@ export type SpecChecklistLine =
 /** The lifecycle state of a bullet and what it lacks, as src/spec derives them: its own types, imported as types, which the bundle strips. */
 export type { State as LifecycleState, Lack } from "../../spec/state.ts";
 import type { State as LifecycleState, Lack } from "../../spec/state.ts";
-import type { HookSaid } from "../../lifecycle/hook-said.ts";
+import type { HookSaid } from "../../records/pure.ts";
 import type { PracticeState } from "../../spec/practices.ts";
 import type { Reach } from "../../spec/practice.ts";
 
-export type { Form, Verdict, Grade, Governed, RefutationState, Bypass, RecordedSite, ReferenceForm, ReferenceTarget, RunEntry, RunRecord, SiteClass } from "../../enforcement/record.ts";
-import type { ChokepointFrom } from "../../spec/grammar.ts";
-import type { Bypass, Form, Grade, RecordedSite, RefutationState, RunEntry, RunRecord, Verdict } from "../../enforcement/record.ts";
+export type { Form, Verdict, Grade, Governed, RefutationState, Bypass, RecordedSite, ReferenceForm, ReferenceTarget, RunEntry, RunRecord, SiteClass } from "../../records/pure.ts";
+import type { ChokepointFrom } from "../../core/pure.ts";
+import type { Bypass, Form, Grade, RecordedSite, RefutationState, RunEntry, RunRecord, Verdict } from "../../records/pure.ts";
 
 /**
  * Reference sites of one entry a page does not carry, counted by what every
@@ -398,7 +323,7 @@ export type PageEntry = RunEntry & { sitesLeft?: SiteTally[] };
 
 /* The journal, as src/journal records it. */
 
-import type { Kind } from "../../journal/kinds.ts";
+import type { Kind } from "../../records/pure.ts";
 import type { Outcome, StepResult } from "../../journal/record.ts";
 
 /** The journal's kinds, as its minter's table names them: a kind added there is one every Record<JournalKind, …> here must name. */
@@ -447,13 +372,34 @@ export type JournalStepOutcome = { result: "done"; evidence?: string } | { resul
  * The shape is the journal's own; the page never re-derives an order from
  * the raw store.
  */
-import type { WorkOrder } from "../../journal/work.ts";
-import type { EntranceCandidate } from "../../adapters/entrance-candidates.ts";
+import type { WorkOrder } from "../../records/pure.ts";
 import type { ReliefReading } from "../relief/relief.ts";
 import type { ReliefLayout } from "./relief/layout.ts";
-import type { LanguageData } from "./language-data.ts";
-import type { LanguagesRead } from "./languages-read.ts";
-export type { WorkOrder };
+import type {
+  EntranceGuard,
+  EntranceResolution,
+  InterfacePartial,
+  InterfaceReading,
+  InterfaceSymbol,
+  InterfaceUnanswered,
+  KeptReport,
+  LanguageData,
+  LanguagesRead,
+  ReachReference,
+  ScopedReading,
+} from "../../structure/pure.ts";
+export type {
+  EntranceGuard,
+  EntranceResolution,
+  InterfacePartial,
+  InterfaceReading,
+  InterfaceSymbol,
+  InterfaceUnanswered,
+  KeptReport,
+  ReachReference,
+  ScopedReading,
+  WorkOrder,
+};
 
 /** The work orders under .coherence/work, or their absence with the reason. */
 export type WorkData =
@@ -492,167 +438,6 @@ export interface ComponentsViewState {
 /** The project-wide lists the Components view filters to. */
 export type ComponentsFilter = "" | "failing" | "requirement" | "no-enforcement" | "unrefuted" | "defects";
 
-/**
- * One symbol a component interface carries: declared at the top level of a
- * file in `to`, and referenced from non-test code in `from`, as the language
- * adapter resolved it. A component interface is every such symbol for one
- * ordered pair of components.
- */
-export interface InterfaceSymbol {
-  from: string;
-  to: string;
-  symbol: string;
-  /** The project-relative file whose top level declares the symbol. */
-  file: string;
-  /** How many non-test reference sites in `from` resolve to it. */
-  sites: number;
-  /** Present when the symbol declares a type only (an interface or a type alias): a structural route never follows it. */
-  kind?: "type";
-}
-
-/** One component interface a handler's static reach uses: a reached declaration in `from` referencing a value declaration in `to`. */
-export interface ReachReference {
-  from: string;
-  to: string;
-  symbol: string;
-  file: string;
-  sites: number;
-}
-
-/** An entrance's handler as the language adapter resolved it. */
-export interface EntranceResolution {
-  component: string;
-  name: string;
-  /** The project-relative file of the handler's definition, when it resolved. */
-  file?: string;
-  /** Why it did not resolve, when it did not. */
-  reason?: string;
-  /** The component interfaces the handler's static reach uses, through value references only; absent from a reading taken before reach was read. */
-  reach?: ReachReference[];
-  /**
-   * The chokepoints the handler passes, as the reading traced them: `wrapper`
-   * when the handler's own declaration references the chokepoint and its reach
-   * reaches the protected thing (the handler is wrapped by it); `declared` when
-   * the entrance's guard: line names it and a reference to the handler at its
-   * registration spells it; `reach` when the reach reaches the protected thing
-   * further on. Only chokepoints whose protected thing the reach reaches count
-   * (a declared guard's is reached through the chokepoint itself). Absent from
-   * a reading taken before guards were traced.
-   */
-  guards?: EntranceGuard[];
-  /** Why a declared guard did not count, when it did not: no registration of the handler spells it. */
-  guardUnconfirmed?: string;
-  /**
-   * The chokepoints the handler calls only with the option their bullet's
-   * unless: line names passed as true (parseRequest with skipAuth: true),
-   * which switches the check off: by invariant, with the option, and never
-   * among its guards.
-   */
-  switchedOff?: (Omit<EntranceGuard, "how"> & { unless: string })[];
-}
-
-/** One chokepoint an entrance's handler passes, by its invariant, and how the reading traced it. */
-export interface EntranceGuard {
-  component: string;
-  name: string;
-  how: "wrapper" | "declared" | "reach";
-}
-
-/**
- * The reading of every component interface, taken through the language
- * adapter when the page was built. `unread` when no instrument was asked (a
- * test, a preview) or none answered; Structure then reads only the references
- * the latest runs recorded and says so. The shape is what a run could record
- * per commit, which is how two states become comparable.
- */
-export interface InterfacePartial {
-  /** The budget that was spent. */
-  limit: "time" | "memory";
-  /** The budget, as a reader reads it: "600 s", "12288 MB". */
-  budget: string;
-  /** The memory the language server held when the memory budget stopped the reading. */
-  observed?: string;
-  /** How long the reading ran. */
-  seconds: number;
-  /** Component folders whose declarations were not all read. */
-  unread: string[];
-}
-
-/** A file whose declarations the language server could not answer for, with its words: the reading read every other file and names this one. */
-export interface InterfaceUnanswered {
-  file: string;
-  component: string;
-  reason: string;
-}
-
-export type InterfaceReading =
-  | {
-      kind: "read";
-      language: string;
-      /**
-       * Which of the project's declared languages the reading read, each through its own adapter, and each one it
-       * did not read with why. Every reading taken now carries it; absent only from one recorded before.
-       */
-      languages?: LanguagesRead;
-      declarations: number;
-      symbols: InterfaceSymbol[];
-      entrances: EntranceResolution[];
-      /** Non-test source under no component's folder: code no spec owns, shown as its own mass. */
-      unowned: { files: number; lines: number };
-      /**
-       * What the reading was bounded to: the declared components, the files of
-       * component code the word index read, the declarations another
-       * component's text could reference (the candidates), and every
-       * declaration asked, the reach's included. Absent from a reading taken
-       * before the reading was bounded.
-       */
-      bounds?: { components: number; files: number; candidates: number; asked: number };
-      /** Reference sites from code outside every declared component (no component, or past the config's bounds), by callee: counted, never drawn. */
-      outside?: { sites: number; files: number; into: { component: string; sites: number }[] };
-      /** Present when a budget stopped the reading: which budget, its size, and the components whose declarations were not all read. */
-      partial?: InterfacePartial;
-      /** Present when the language server failed a question about some files: those files, unread, while the rest was read. */
-      unanswered?: InterfaceUnanswered[];
-      /** The entrances the language's rules detect in the tree, each with its rule and why: what the declared entrances' coverage is measured against. Absent from a reading taken before detection. */
-      candidates?: EntranceCandidate[];
-      /** Present when the reading was scoped to some entrances' routes rather than read whole: never recorded as the tree's reading. */
-      scoped?: ScopedReading;
-      /** What the reading did with the language server's kept answers (kept-answers.ts): absent from a reading taken before they were kept. */
-      kept?: KeptReport;
-    }
-  | { kind: "unread"; because: string };
-
-/**
- * What a reading did with the kept answers: how many it reused without
- * asking the server, how many it asked anew, how many files had changed
- * since they were kept and how many answers those changes dropped, and,
- * when nothing kept was used at all, why.
- */
-export interface KeptReport {
-  reused: number;
-  asked: number;
-  changed: number;
-  dropped: number;
-  /** Why nothing kept from an earlier reading was used, when nothing was: every question was asked. */
-  whole?: string;
-  /** In a reading of several languages that reused some: each language that used nothing kept, with why. */
-  unused?: string[];
-}
-
-/**
- * What a scoped reading read: the entrances it started from (the named ones
- * and every entrance declared where one of them is, the only ones that can
- * share their routes), the components whose interfaces it read whole (where
- * those entrances are declared and handled, and every component their reach
- * enters), and, into every other component, each caller the word index says
- * could reference it: an interface that may exist, never asked.
- */
-export interface ScopedReading {
-  entrances: { component: string; name: string }[];
-  components: string[];
-  maybe: { from: string; to: string }[];
-}
-
 /** One proposed crossing added to an ephemeral Structure page, never to the spec model. */
 export interface StructurePreview {
   component: string;
@@ -679,8 +464,8 @@ export interface JournalViewState {
 
 /* Practices, as the spec model and Coherence's kernel hold them. */
 
-/** What fires a practice: a command's words, an edited path's glob with the text the edit adds, or nothing but a deliberate choice. */
-export type PracticeTrigger = { kind: "command"; words: string } | { kind: "edit"; glob: string; adding?: string | undefined } | { kind: "defect"; class: string } | { kind: "explicit" };
+/** What fires a practice: a command's words, an edited path's glob with the text the edit adds, a defect class, a git commit revision without closure, or nothing but a deliberate choice. */
+export type PracticeTrigger = { kind: "command"; words: string } | { kind: "edit"; glob: string; adding?: string | undefined } | { kind: "defect"; class: string } | { kind: "revise" } | { kind: "explicit" };
 
 /**
  * One practice as the page holds it: the project's own, from a practice file
@@ -716,6 +501,18 @@ export interface PracticesViewState {
   query: string;
 }
 
+/** What the Mirrors view shows: the kept mirror reading and any live tuning proposals, or why no reading is present yet. */
+export type MirrorsData =
+  | { kind: "present"; reading: ScopeMirrorsReading; tuning: TuningProposal[] }
+  | { kind: "absent"; because: string };
+
+export type MirrorsSection = "" | "drifted" | "restatements" | "motifs" | "migrations" | "apart";
+
+export interface MirrorsViewState {
+  query: string;
+  section: MirrorsSection;
+}
+
 /** The whole state of the Scope shell. The page is a function of this value. */
 export interface ShellState {
   project: string;
@@ -725,6 +522,9 @@ export interface ShellState {
   spec: SpecData;
   runs: RunsData;
   journal: JournalData;
+  /** The mirror reading kept for Scope (restatements, migration arrows, side-effect motifs) and live tuning proposals. */
+  mirrors?: MirrorsData;
+  mirrorsView?: MirrorsViewState;
   /** Every component interface, as the language adapter resolved the references when the page was built. */
   componentInterfaces: InterfaceReading;
   /** What the Structure view draws that the rest of the state does not hold: files, districts and landings (relief.ts). Absent from a page built before it. */
@@ -762,243 +562,6 @@ export interface ConnectionState {
   reason?: string;
   /** Where the next page of history starts, per store: the cursor below which records may not be loaded yet. */
   history?: { journal?: string; runs?: string };
-}
-
-/** The keys of a concept entry that are vocabulary, detail, or provenance. Everything else is record. */
-const CONCEPT_KEYS = new Set([
-  "name",
-  "definition",
-  "status",
-  "aliases",
-  "instances",
-  "rejected",
-  "not_to_be_confused_with",
-  "properties",
-  "related",
-  "open_questions",
-  "detail",
-  "provenance",
-]);
-
-/** The top-level keys of a lexicon file that the model has a place for. */
-const LEXICON_KEYS = new Set([
-  "version",
-  "project",
-  "status",
-  "purpose",
-  "source",
-  "completed",
-  "concepts",
-  "metaphors",
-  "shape",
-  "rejected",
-  "retired",
-  "trust_levels",
-  "rulings",
-  "candidate_overloads",
-  "uncertain",
-]);
-
-class LexiconShapeError extends Error {
-  constructor(where: string, message: string) {
-    super(`${where}: ${message}`);
-    this.name = "LexiconShapeError";
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringAt(record: Record<string, unknown>, key: string, where: string): string {
-  const value = record[key];
-  if (typeof value !== "string") throw new LexiconShapeError(where, `${key} must be a string`);
-  return value;
-}
-
-function optionalStringAt(
-  record: Record<string, unknown>,
-  key: string,
-  where: string,
-): string | undefined {
-  const value = record[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") throw new LexiconShapeError(where, `${key} must be a string`);
-  return value;
-}
-
-function stringListAt(record: Record<string, unknown>, key: string, where: string): string[] {
-  const value = record[key];
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
-    throw new LexiconShapeError(where, `${key} must be a list of strings`);
-  }
-  return value;
-}
-
-function optionalListAt<T>(
-  record: Record<string, unknown>,
-  key: string,
-  where: string,
-  parse: (item: unknown, at: string) => T,
-): T[] | undefined {
-  const value = record[key];
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value)) throw new LexiconShapeError(where, `${key} must be a list`);
-  return value.map((item, i) => parse(item, `${where} ${key}[${i}]`));
-}
-
-function asRecordValue(value: unknown, where: string): RecordValue {
-  if (value === null) return null;
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return value;
-  }
-  if (Array.isArray(value)) return value.map((v, i) => asRecordValue(v, `${where}[${i}]`));
-  if (isRecord(value)) {
-    const out: { [key: string]: RecordValue } = {};
-    for (const [k, v] of Object.entries(value)) out[k] = asRecordValue(v, `${where}.${k}`);
-    return out;
-  }
-  throw new LexiconShapeError(where, "unsupported value");
-}
-
-/** An object-valued key kept whole, in file order. Empty when the key is absent. */
-function fieldsAt(record: Record<string, unknown>, key: string, where: string): Fields {
-  const value = record[key];
-  if (value === undefined) return {};
-  if (!isRecord(value)) throw new LexiconShapeError(where, `${key} must be an object`);
-  const fields: Fields = {};
-  for (const [k, v] of Object.entries(value)) fields[k] = asRecordValue(v, `${where}.${key}.${k}`);
-  return fields;
-}
-
-/** Every key not in `known`, kept in file order. */
-function restOf(
-  value: Record<string, unknown>,
-  known: Set<string>,
-  where: string,
-): Fields {
-  const record: Fields = {};
-  for (const [key, v] of Object.entries(value)) {
-    if (!known.has(key)) record[key] = asRecordValue(v, `${where}.${key}`);
-  }
-  return record;
-}
-
-function parseRejected(value: unknown, where: string): RejectedAlternative[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new LexiconShapeError(where, "rejected must be a list");
-  return value.map((entry, i) => {
-    const at = `${where}.rejected[${i}]`;
-    if (!isRecord(entry)) throw new LexiconShapeError(at, "must be an object");
-    return {
-      alternative: stringAt(entry, "alternative", at),
-      because: stringAt(entry, "because", at),
-    };
-  });
-}
-
-function parseConcept(value: unknown, where: string): Concept {
-  if (!isRecord(value)) throw new LexiconShapeError(where, "must be an object");
-  const name = stringAt(value, "name", where);
-  const at = `${where} (${name})`;
-  const concept: Concept = {
-    name,
-    definition: stringAt(value, "definition", at),
-    aliases: stringListAt(value, "aliases", at),
-    instances: stringListAt(value, "instances", at),
-    rejected: parseRejected(value["rejected"], at),
-    not_to_be_confused_with: stringListAt(value, "not_to_be_confused_with", at),
-    properties: fieldsAt(value, "properties", at),
-    related: stringListAt(value, "related", at),
-    open_questions: stringListAt(value, "open_questions", at),
-    detail: fieldsAt(value, "detail", at),
-    provenance: fieldsAt(value, "provenance", at),
-    record: restOf(value, CONCEPT_KEYS, at),
-  };
-  const status = optionalStringAt(value, "status", at);
-  if (status !== undefined) concept.status = status;
-  return concept;
-}
-
-function parseRejectedName(value: unknown, where: string): RejectedName {
-  if (!isRecord(value)) throw new LexiconShapeError(where, "must be an object");
-  const rejected: RejectedName = {
-    concept: stringAt(value, "concept", where),
-    because: stringAt(value, "because", where),
-  };
-  const decidedBy = optionalStringAt(value, "decided_by", where);
-  if (decidedBy !== undefined) rejected.decided_by = decidedBy;
-  return rejected;
-}
-
-function parseTrustLevel(value: unknown, where: string): TrustLevel {
-  if (!isRecord(value)) throw new LexiconShapeError(where, "must be an object");
-  return { name: stringAt(value, "name", where), meaning: stringAt(value, "meaning", where) };
-}
-
-function parseRuling(value: unknown, where: string): Ruling {
-  if (!isRecord(value)) throw new LexiconShapeError(where, "must be an object");
-  const ruling: Ruling = { term: stringAt(value, "term", where), ruling: stringAt(value, "ruling", where) };
-  const decidedBy = optionalStringAt(value, "decided_by", where);
-  if (decidedBy !== undefined) ruling.decided_by = decidedBy;
-  return ruling;
-}
-
-function parseOverload(value: unknown, where: string): Overload {
-  if (!isRecord(value)) throw new LexiconShapeError(where, "must be an object");
-  const overload: Overload = {
-    term: stringAt(value, "term", where),
-    senses: stringListAt(value, "senses", where),
-  };
-  for (const key of ["where", "ruling"] as const) {
-    const v = optionalStringAt(value, key, where);
-    if (v !== undefined) overload[key] = v;
-  }
-  return overload;
-}
-
-/**
- * Parse one lexicon file into the model. Refuses with a located message
- * rather than rendering a shape it does not understand.
- */
-export function parseLexicon(input: unknown, where: string): Lexicon {
-  if (!isRecord(input)) throw new LexiconShapeError(where, "lexicon must be an object");
-  const version = input["version"];
-  if (typeof version !== "number") throw new LexiconShapeError(where, "version must be a number");
-  const conceptsRaw = input["concepts"];
-  if (!Array.isArray(conceptsRaw)) throw new LexiconShapeError(where, "concepts must be a list");
-  const metaphorsRaw = input["metaphors"] ?? {};
-  if (!isRecord(metaphorsRaw)) throw new LexiconShapeError(where, "metaphors must be an object");
-  const metaphors: Metaphors = {};
-  for (const [k, v] of Object.entries(metaphorsRaw)) {
-    if (typeof v !== "string") throw new LexiconShapeError(where, `metaphors.${k} must be a string`);
-    metaphors[k] = v;
-  }
-  const lexicon: Lexicon = {
-    version,
-    concepts: conceptsRaw.map((c, i) => parseConcept(c, `${where} concepts[${i}]`)),
-    metaphors,
-    record: restOf(input, LEXICON_KEYS, where),
-  };
-  for (const key of ["project", "status", "purpose", "source", "completed"] as const) {
-    const v = optionalStringAt(input, key, where);
-    if (v !== undefined) lexicon[key] = v;
-  }
-  if (input["shape"] !== undefined) lexicon.shape = fieldsAt(input, "shape", where);
-  const rejectedNames = optionalListAt(input, "rejected", where, parseRejectedName);
-  if (rejectedNames !== undefined) lexicon.rejected_names = rejectedNames;
-  const retired = optionalListAt(input, "retired", where, parseConcept);
-  if (retired !== undefined) lexicon.retired = retired;
-  const trustLevels = optionalListAt(input, "trust_levels", where, parseTrustLevel);
-  if (trustLevels !== undefined) lexicon.trust_levels = trustLevels;
-  const rulings = optionalListAt(input, "rulings", where, parseRuling);
-  if (rulings !== undefined) lexicon.rulings = rulings;
-  const overloads = optionalListAt(input, "candidate_overloads", where, parseOverload);
-  if (overloads !== undefined) lexicon.candidate_overloads = overloads;
-  const uncertain = optionalListAt(input, "uncertain", where, parseRuling);
-  if (uncertain !== undefined) lexicon.uncertain = uncertain;
-  return lexicon;
 }
 
 /** How Coherence works as Home shows it: the five moments of a session, read from the package's docs/how-coherence-works.md, or why it could not be. */

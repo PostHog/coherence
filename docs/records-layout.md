@@ -12,7 +12,7 @@ output in `bench/records/results.json` and `bench/records/github-counts.json`.
 
 **Shards.** Every writer (`appendRecord`, `appendWork`, `appendRun`,
 `appendRefutation`) takes its file from `shardFor` in
-`src/journal/shards.ts` and appends to `.coherence/<store>/<session>.<token>.jsonl`,
+`src/records/shards.ts` and appends to `.coherence/<store>/<session>.<token>.jsonl`,
 the token 8 random lowercase hex characters. The session is everything before
 the first `.` for every session id with no dot in it (Claude Code's and
 Codex's ids have none; an id with a dot is the name less its last two parts).
@@ -61,7 +61,7 @@ whole with no rename to lose one's record to the other's. A temp file and a
 rename on every append was rejected for that reason (d-7f00519e).
 
 Every reader splits a store file on the newline and the separator alike
-(`recordTexts` in `src/journal/stores.ts`) and globs both extensions
+(`recordTexts` in `src/records/stores.ts`) and globs both extensions
 (`isStoreFile`): the journal, `query`, Scope, the work orders, the runs and
 the run index (whose offsets end at the separator in a packed shard), the peer
 feed's stat pass, the citation search (each record of a grep hit), the CI
@@ -86,7 +86,7 @@ bullet **packed writing is off by default** (d-4e3a2564).
 
 In **the release after the one that ships these readers**, the owner decides
 at release time whether to set `PACKED_BY_DEFAULT` to `true` in
-`src/journal/shards.ts`. When it is flipped:
+`src/records/shards.ts`. When it is flipped:
 
 1. change the bullet **packed writing is off by default** in
    `src/journal/Journal.spec.md` to say packed writing is on, and its test in
@@ -233,7 +233,7 @@ records would be gone without a word. It costs one file per record. That is
 the peer feed's stat pass is 12x slower. Every record is also one changed file
 in its pull request: A shows 20 files where sealed shards show 8. Runs grow by
 26%, because a run's sites are stored once per file and referred to after
-(`compactRecord` in `src/enforcement/record.ts`), and one run per file means
+(`compactRecord` in `src/records/run-read.ts`), and one run per file means
 every run carries its sites in full. It is rejected because sealed shards end
 the same conflicts at a seventh of the file count and with no reader change.
 
@@ -295,7 +295,7 @@ packing does cost:
   damaged journal lines, 0 records). That is loud, never silent, but it still
   loses those records until the reader upgrades. So the reader has to ship
   first.
-- **Every reader that splits lines.** `storeLines` (`src/journal/append.ts`),
+- **Every reader that splits lines.** `storeLines` (`src/records/append.ts`),
   the run index's offset reads, Scope's live tail, the citation search's
   `^{"id":` match and the records summary would all split on 0x1e as well as
   the newline. A reader that does so costs what today's does: 4.9 ms for the
@@ -340,7 +340,7 @@ one file is open (c-e23e2e42), and so is how the bench should test it.
 
 **Writers.** `appendRecord` (journal), `appendWork` (work) and `appendRun` /
 `appendRefutation` (runs) take the shard from one function beside `storeDir`
-in `src/journal/stores.ts`, so the rule lives in one place. The legacy
+in `src/records/stores.ts`, so the rule lives in one place. The legacy
 `<session>.jsonl` files are never appended again; a session that began under
 1.7 and goes on under the new release writes shards from its next record. The
 verbs' "recorded in …" lines name the shard.

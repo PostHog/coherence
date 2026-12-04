@@ -22,6 +22,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { createRequire, registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { CONFIG_NAME } from "../core/index.ts";
 import { landsWithin } from "./within.ts";
 import { DERIVED_SLOTS, MANIFEST, OLDEST_PLUGIN_API, PLUGIN_API, SYNTAX_SLOTS, type LoadedPlugin, type PluginManifest, type PluginModule, type PluginTag, type VerifierForm, tagOf } from "./plugin.ts";
 
@@ -156,7 +157,7 @@ function handReadersRefused(who: string, name: string, raw: Record<string, unkno
 
 /** Whether a plugin by path carries a bundled plugin's name: a copy eject made, since eject keeps the manifest's name and the config's key must match it. */
 function bundledEjected(name: string): boolean {
-  return /^[a-z][a-z0-9-]*$/.test(name) && existsSync(join(BUNDLED_DIR, name, MANIFEST));
+  return CONFIG_NAME.test(name) && existsSync(join(BUNDLED_DIR, name, MANIFEST));
 }
 
 /**
@@ -201,9 +202,9 @@ export function readManifest(name: string, dir: string, where: string): { manife
   const api = raw["pluginApi"];
   if (typeof api !== "number" || !Number.isInteger(api) || api < OLDEST_PLUGIN_API || api > PLUGIN_API) problems.push(`${where}: plugin ${name} was written for pluginApi ${JSON.stringify(api)}; this Coherence runs pluginApi ${PLUGIN_API} and reads plugins written for ${OLDEST_PLUGIN_API} to ${PLUGIN_API}`);
   const provides = raw["provides"];
-  if (provides !== undefined && (!isRecord(provides) || (provides["language"] !== undefined && (typeof provides["language"] !== "string" || provides["language"] === "")) || (provides["declaredLanguages"] !== undefined && provides["declaredLanguages"] !== true))) problems.push(`${where}: plugin ${name}'s provides is { "language": "<name>" }`);
+  if (provides !== undefined && (!isRecord(provides) || (provides["language"] !== undefined && (typeof provides["language"] !== "string" || provides["language"] === "")) || (provides["declaredLanguages"] !== undefined && provides["declaredLanguages"] !== true) || (provides["mirrors"] !== undefined && provides["mirrors"] !== true))) problems.push(`${where}: plugin ${name}'s provides is { "language": "<name>" } or { "mirrors": true }`);
   problems.push(...dataProblems(raw, `${where}: plugin ${name}`, name));
-  if (raw["extends"] !== undefined && (typeof raw["extends"] !== "string" || raw["extends"] === "")) problems.push(`${where}: plugin ${name}'s extends names one language`);
+  if (raw["extends"] !== undefined && (typeof raw["extends"] !== "string" || raw["extends"] === "")) problems.push(`${where}: plugin ${name}'s extends names one language or "mirrors"`);
   for (const key of ["title", "description"] as const) if (raw[key] !== undefined && (typeof raw[key] !== "string" || raw[key] === "" || /[\r\n]/.test(raw[key] as string))) problems.push(`${where}: plugin ${name}'s ${key} is one line of text`);
   if (raw["extensions"] !== undefined && (!strings(raw["extensions"]) || !(raw["extensions"] as string[]).every((e) => /^\.[A-Za-z0-9.+-]+$/.test(e)))) problems.push(`${where}: plugin ${name}'s extensions is a list like [".swift"]`);
   for (const key of ["module", "lexicon"] as const) if (raw[key] !== undefined && (typeof raw[key] !== "string" || raw[key] === "" || isAbsolute(raw[key] as string))) problems.push(`${where}: plugin ${name}'s ${key} is a path relative to its ${MANIFEST}`);
@@ -228,7 +229,8 @@ export function readManifest(name: string, dir: string, where: string): { manife
   const verifierForms = Array.isArray(verifiers) ? (verifiers as VerifierForm[]) : [];
   if (verifierForms.some((v) => v.command === undefined) && raw["module"] === undefined) problems.push(`${where}: plugin ${name} proves a via form with no command and has no module to verify it`);
   const language = isRecord(provides) && typeof provides["language"] === "string" ? provides["language"] : undefined;
-  if ((language !== undefined || typeof raw["extends"] === "string" || isRecord(provides) && provides["declaredLanguages"] === true) && raw["module"] === undefined) problems.push(`${where}: plugin ${name} provides or extends a language adapter but names no module`);
+  const providesMirrors = isRecord(provides) && provides["mirrors"] === true;
+  if ((language !== undefined || typeof raw["extends"] === "string" || (isRecord(provides) && provides["declaredLanguages"] === true) || providesMirrors) && raw["module"] === undefined) problems.push(`${where}: plugin ${name} provides or extends a language adapter or mirrors engine but names no module`);
   problems.push(...treeSitterProblems(raw, dir, language, `${where}: plugin ${name}`));
   if (problems.length > 0) return { problems };
   return { manifest: raw as unknown as PluginManifest, problems };
@@ -279,6 +281,8 @@ export function readPlugins(root: string, value: unknown, where: string, builtIn
   const byLanguage = new Map<string, string[]>();
   for (const p of plugins) if (p.manifest.provides?.language !== undefined) byLanguage.set(p.manifest.provides.language, [...(byLanguage.get(p.manifest.provides.language) ?? []), p.name]);
   for (const [language, names] of byLanguage) if (names.length > 1) problems.push(`${where}: plugins ${names.join(" and ")} both provide language ${language}; keep one`);
+  const mirrorsProviders = plugins.filter((p) => p.manifest.provides?.mirrors === true).map((p) => p.name);
+  if (mirrorsProviders.length > 1) problems.push(`${where}: plugins ${mirrorsProviders.join(" and ")} both provide mirrors; keep one`);
   const byForm = new Map<string, string[]>();
   for (const p of plugins) for (const v of p.manifest.verifiers ?? []) byForm.set(v.form, [...(byForm.get(v.form) ?? []), p.name]);
   for (const [form, names] of byForm) if (names.length > 1) problems.push(`${where}: plugins ${names.join(" and ")} both prove via form [${form}]; keep one`);
@@ -295,7 +299,7 @@ export function readPlugins(root: string, value: unknown, where: string, builtIn
       else extensionOwner.set(extension, language);
     }
   }
-  const known = new Set([...builtIns, ...byLanguage.keys()]);
+  const known = new Set([...builtIns, ...byLanguage.keys(), "mirrors"]);
   for (const p of plugins) if (p.manifest.extends !== undefined && !known.has(p.manifest.extends)) problems.push(`${where}: plugin ${p.name} extends ${p.manifest.extends}, which is neither a built-in language nor one a plugin provides`);
   return problems.length > 0 ? { plugins: [], problems } : { plugins, problems };
 }
@@ -338,14 +342,14 @@ export function verifierForms(plugins: readonly LoadedPlugin[]): string[] {
   return plugins.flatMap((p) => (p.manifest.verifiers ?? []).map((v) => `[${v.form}] (${p.name})`));
 }
 
-/** How a plugin names the core: the package's plugin export (src/plugins/api.ts, built to dist/plugins/api.js). */
+/** How a plugin names the core: the package's plugin export (src/plugins/sdk/api.ts, built to dist/plugins/sdk/api.js). */
 export const PACKAGE_SPECIFIER = "@posthog/coherence/plugin";
 
-/** Every name a plugin may write for the plugin interface: the export, and the built file the package's dist/* export reaches it by. */
-const INTERFACE_SPECIFIERS: ReadonlySet<string> = new Set([PACKAGE_SPECIFIER, "@posthog/coherence/dist/plugins/api.js"]);
+/** Every name a plugin may write for the plugin interface: the export, the built SDK file, and the legacy pre-SDK dist path. */
+const INTERFACE_SPECIFIERS: ReadonlySet<string> = new Set([PACKAGE_SPECIFIER, "@posthog/coherence/dist/plugins/sdk/api.js", "@posthog/coherence/dist/plugins/api.js"]);
 
-/** The plugin interface of the Coherence running this process: api.ts beside this module in a checkout, api.js beside it installed. */
-const THIS_INTERFACE = new URL(`./api${extname(fileURLToPath(import.meta.url))}`, import.meta.url).href;
+/** The plugin interface of the Coherence running this process: sdk/api.ts in a checkout, sdk/api.js installed. */
+const THIS_INTERFACE = new URL(`./sdk/api${extname(fileURLToPath(import.meta.url))}`, import.meta.url).href;
 
 /** The folders of the project plugins loaded in this process, as file URL prefixes, each as written and as its real path. */
 const pluginFolders = new Set<string>();

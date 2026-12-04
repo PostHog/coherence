@@ -65,7 +65,7 @@ export function generatedBlocks(): Record<string, string> {
   const plugins = bundled();
   const named = plugins.filter((p) => p.manifest.provides?.language !== undefined);
   const declared = plugins.filter((p) => p.manifest.provides?.declaredLanguages === true);
-  const tools = plugins.filter((p) => p.manifest.provides === undefined);
+  const tools = plugins.filter((p) => p.manifest.provides?.language === undefined && p.manifest.provides?.declaredLanguages !== true);
   return {
     agents: HOSTS.map((host) => HOST_TITLE[host]).join(", "),
     languages: named.map((p) => `${p.title}${p.byDefault ? "" : " (opt-in)"}`).join(", "),

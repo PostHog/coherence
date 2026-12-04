@@ -28,12 +28,11 @@
  * Without a registry, a project's config is its own file, as before.
  */
 
-import { spawnSync } from "../lifecycle/work-meter.ts";
-import { perProcess } from "../lifecycle/process-caches.ts";
+import { CONFIG_FILE, perProcess, spawnSync } from "../core/index.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export const CONFIG_FILE = "coherence.config.json";
+export { CONFIG_FILE };
 
 /** Variables a git hook sets that would point git at another index or repository than the root's own. */
 export const GIT_LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_NAMESPACE"] as const;

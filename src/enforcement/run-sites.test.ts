@@ -12,7 +12,7 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { appendRun, entryKey, latestByEnforcement, loadRuns, parseLine, sitesHash, type RecordedSite, type RunRecord } from "./record.ts";
-import { latestSeeing } from "./run-index.ts";
+import { latestSeeing } from "../records/index.ts";
 import { onlyFile, sessionFiles, sessionText } from "../journal/shard-fixture.ts";
 import { countingFs } from "../lifecycle/fs-count-fixture.ts";
 

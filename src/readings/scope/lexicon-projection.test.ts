@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Coverage, VocabularyTerm } from "../../lifecycle/lexicon-coverage.ts";
+import type { Coverage, VocabularyTerm } from "../../lexicon/index.ts";
 import {
   embeddedLexiconBytes,
   LEXICON_PAGE_LIMITS,

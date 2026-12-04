@@ -15,12 +15,11 @@ import { after, test } from "node:test";
 import { instrumentFor } from "../adapters/index.ts";
 import { locateServer } from "../../plugins/typescript/typescript.ts";
 import { checkChokepoint } from "../enforcement/check.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { performRun } from "../enforcement/run.ts";
-import { declaredClasses } from "../journal/defects.ts";
+import { declaredClasses } from "../records/index.ts";
 import { countingFs } from "../lifecycle/fs-count-fixture.ts";
-import { rejectedNames, renderCompact } from "../lifecycle/lexicon.ts";
-import { loadProjectLexicons } from "../lifecycle/project.ts";
+import { loadProjectLexicons, rejectedNames, renderCompact } from "../lexicon/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { serverFingerprint } from "../enforcement/server.ts";
 import { PluginAdapter } from "./adapter.ts";
@@ -145,7 +144,7 @@ test("two plugins that provide one language are refused with both named, and so 
     ...manifest("old", { pluginApi: 0, provides: { language: "typescript" } }),
     "coherence.config.json": JSON.stringify({ plugins: { old: "./plugins/old" } }),
   });
-  assert.throws(() => readEnforcementConfig(older), /plugin old was written for pluginApi 0; this Coherence runs pluginApi 4 and reads plugins written for 1 to 4/);
+  assert.throws(() => readEnforcementConfig(older), /plugin old was written for pluginApi 0; this Coherence runs pluginApi 5 and reads plugins written for 1 to 5/);
   const misnamed = project({ ...manifest("real", {}), "coherence.config.json": JSON.stringify({ plugins: { alias: "./plugins/real" } }) });
   assert.throws(() => readEnforcementConfig(misnamed), /the plugin keyed alias names itself "real"/);
   assert.ok(loadSpecModel(twice).problems.some((p) => p.file === "coherence.config.json" && /both provide language typescript/.test(p.message)), "the spec check says it too");

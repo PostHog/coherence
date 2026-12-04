@@ -3,48 +3,44 @@
  * something defined elsewhere (the lexicon's defect family `hand-list`),
  * whose drift fails silently. Built from the spike of PR #94 (d-520846aa).
  *
- * Three steps. Candidates are literal collections of names, read with the
- * TypeScript compiler's parser: string arrays and sets, object keys and
- * values, columns of an array of tuples or records, regular-expression and
- * string alternations (`Bash|Edit|Write`, `<review|ci|probe>`), string
- * literal unions, switch case labels, and in Markdown, alternations, table
- * key columns and prose enumerations. Universes are what a list may mirror
- * and code derives: a folder's files, the import closure of a list of files,
- * a module's exports, the keys a file reads off one object. Every candidate
- * is matched against every other set by overlap; equal sets cluster, close
- * literal pairs join one group, and git history says which pairs grew
- * together, which were caught up later, and which commit grew one side alone.
+ * Language-agnostic core: every tracked code file whose language plugin
+ * supplies `syntax.mirrors` is extracted into `FileMirrorFacts` (off-loop),
+ * and files in languages without a `mirrors` extractor are counted honestly in
+ * `unread`. Projects may also wrap or replace the reading and advice engine
+ * via `extends: "mirrors"` or `provides: { mirrors: true }` (e.g. after
+ * `coherence plugin eject mirrors`).
  *
  * Everything is read from git objects at one revision, never the working
- * tree, so the reading holds still while an agent edits. It is advisory and
- * costs about a second on Coherence: no hook ever computes it (recorded.ts
- * keeps the last one for orient, and a detached process takes a new one).
- *
- * The compiler's parser is loaded on demand: it is an optional dependency of
- * the package, and a project without it gets a reading that says so.
+ * tree, so the reading holds still while an agent edits. It is advisory:
+ * no hook ever computes it (recorded.ts keeps the last one for orient, and
+ * a detached process takes a new one).
  */
 
-import { execFileSync } from "../../lifecycle/work-meter.ts";
-import { basename, dirname, extname, posix } from "node:path";
-import type * as TS from "typescript";
+import { execFileSync, spawn } from "../../core/index.ts";
+import { createInterface } from "node:readline";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { basename, dirname, extname, join, posix } from "node:path";
 import { declaredLanguageOf, type DeclaredLanguage } from "../../adapters/declared-config.ts";
-import { languageOfFile } from "../../adapters/language-files.ts";
+import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
-import { DERIVED, DOC_FORMS, type Finding, type Form, type Group, type MirrorHistory, type MirrorReading, type SetRef, type Verdict } from "./model.ts";
+import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../records/index.ts";
+import { activeLanguages, forProject, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
+import { MANIFEST } from "../../plugins/plugin.ts";
+import { moduleOf } from "../../plugins/registry.ts";
+import { parseSpec } from "../../spec/grammar.ts";
+import { regexWords } from "./predicates.ts";
+import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
+import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
+import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
+import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
+import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
+import { ownerOf, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
+import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type Restatement, type SetRef, type Verdict } from "./model.ts";
+import type { FileMirrorFacts, MirrorExtractor, MirrorOptions, MirrorsProvider } from "./plugin-types.ts";
 
-export type { Finding, Group, MirrorReading, SetRef, Verdict };
-
-type Ts = typeof TS;
-
-export interface MirrorOptions {
-  /** HEAD when absent. */
-  rev?: string;
-  /** False skips the git history pass. */
-  history?: boolean;
-  /** True keeps the pairs no verdict holds (loose overlaps), for study. */
-  all?: boolean;
-}
+export type { EffectMotif, Finding, Group, MigrationArrow, MirrorOptions, MirrorReading, SetRef, Verdict };
 
 /** Why no reading could be taken. */
 export class MirrorUnable extends Error {}
@@ -63,11 +59,21 @@ interface NameSet {
   checked: boolean;
   /** A switch with a default clause: a label it lacks is handled, not missed. */
   open?: boolean;
+  /** An object's keys: the named type the object is declared as or satisfies. */
+  type?: string;
+  /** An object's keys, read only by property access where it is declared. */
+  record?: boolean;
+  /** A list's declared member type. */
+  elementType?: string;
+  /** An alternation's surrounding words in its pattern. */
+  context?: string[];
+  /** A list bound at the module's top level, exported or not, and asked for membership, iterated or spread there (or exported). */
+  topLevel?: boolean;
+  exported?: boolean;
+  usedAsSet?: boolean;
 }
 
-/** Test files: their literals are fixtures and expectations, which copy the lists on purpose. */
-const TEST_FILE = /\.(test|e2e)\.[cm]?[tj]s$|fixture/;
-const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
+const FIXTURE = /fixture/;
 const DOC_FILE = /\.md$/;
 /** The Markdown read for candidates: the docs folder, every spec, the README. */
 const READ_DOC = /(^docs\/|\.spec\.md$|^README\.md$)/;
@@ -75,16 +81,74 @@ const READ_DOC = /(^docs\/|\.spec\.md$|^README\.md$)/;
 const ALWAYS_IGNORED = ["node_modules", ".coherence"];
 
 interface ModuleFacts {
-  imports: { spec: string; typeOnly: boolean }[];
+  imports: { spec: string; typeOnly: boolean; names: string[] }[];
+  dynamic?: string[];
+  factsOnly?: boolean;
 }
 
 interface Context {
-  ts: Ts;
   root: string;
   rev: string;
   sets: NameSet[];
   modules: Map<string, ModuleFacts>;
+  values: Map<string, ValueSite[]>;
+  typed: Set<string>;
+  untyped: Set<string>;
+  shapes: Map<string, Shape[]>;
+  isTest: (file: string) => boolean;
+  counts: Counts;
+  chains: EqualsChainSite[];
+  parsers: ParserSite[];
+  declarations: Map<string, { line: number; home: string; why: string }[]>;
+  effects: FunctionEffects[];
+  universes: AdviceUniverse[];
+  /** Code files extracted by a language plugin's `syntax.mirrors`. */
+  codeFiles: ReadonlySet<string>;
+  /** Per-file language extractor, for import resolution and language-specific metadata. */
+  extractorsByFile: ReadonlyMap<string, MirrorExtractor>;
+  /** Distinct active language extractors used during this reading. */
+  activeExtractors: readonly MirrorExtractor[];
 }
+
+const CORE_RULE_MODULES = ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs", "model", "advice", "import-scan"] as const;
+
+/**
+ * The rules a mirror reading applies for `root`, as a digest of the core
+ * modules plus every active language plugin's Mirrors extractor/advice modules
+ * and active Mirrors provider/extender modules: changing an extractor or
+ * swapping a provider changes the digest so `--base` compares like with like
+ * and `--refresh` re-runs.
+ */
+export function rulesDigest(root?: string, options?: { register?: boolean }): string {
+  if (root !== undefined && options?.register !== false) {
+    try {
+      readEnforcementConfig(root);
+    } catch {
+      // Unreadable config falls back to bundled defaults.
+    }
+  }
+  const here = fileURLToPath(import.meta.url);
+  const hash = createHash("sha256");
+  for (const name of CORE_RULE_MODULES) {
+    try {
+      hash.update(readFileSync(join(dirname(here), `${name}${extname(here)}`)));
+    } catch {
+      hash.update(name);
+    }
+  }
+  for (const file of mirrorsRuleFiles(root)) {
+    hash.update("\0");
+    try {
+      hash.update(readFileSync(file));
+    } catch {
+      hash.update(file);
+    }
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
+/** The default (bundled) Mirrors rules digest. */
+export const RULES: string = rulesDigest();
 
 function git(root: string, args: string[], input?: string): Buffer {
   return execFileSync("git", args, { cwd: root, maxBuffer: 1024 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"], ...(input === undefined ? {} : { input }) });
@@ -110,17 +174,53 @@ function readAll(root: string, rev: string, files: readonly string[]): Map<strin
   return out;
 }
 
-/** The ignore entries of the config at the revision, each a name or a project-relative path, as underIgnored compares them. */
-function ignoredAt(root: string, rev: string): string[] {
+function configAt(root: string, rev: string): Record<string, unknown> {
   const text = readAll(root, rev, ["coherence.config.json"]).get("coherence.config.json");
-  let ignore: unknown;
   try {
-    ignore = text === undefined ? undefined : (JSON.parse(text) as Record<string, unknown>)["ignore"];
+    const parsed: unknown = text === undefined ? undefined : JSON.parse(text);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   } catch {
-    ignore = undefined;
+    return {};
   }
+}
+
+function ignoredAt(config: Record<string, unknown>): string[] {
+  const ignore = config["ignore"];
   const own = Array.isArray(ignore) ? ignore.filter((v): v is string => typeof v === "string") : [];
   return own.map((f) => f.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "")).filter((f) => f !== "" && f !== ".");
+}
+
+export function exclusionsOf(config: Record<string, unknown>): Exclusions {
+  const raw = config["restatements"];
+  if (raw === undefined) return { data: [], scripts: [], values: [] };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new MirrorUnable(`coherence.config.json: restatements is an object of ${EXCLUSION_KEYS.join(", ")}`);
+  const record = raw as Record<string, unknown>;
+  const unknown = Object.keys(record).filter((k) => k !== "advice" && !(EXCLUSION_KEYS as readonly string[]).includes(k));
+  if (unknown.length > 0) throw new MirrorUnable(`coherence.config.json: restatements has no key ${unknown.join(", ")}; it takes ${[...EXCLUSION_KEYS, "advice"].join(", ")}`);
+  const strings = (key: string): string[] => {
+    const v = record[key];
+    if (v === undefined) return [];
+    if (!Array.isArray(v) || !v.every((x): x is string => typeof x === "string" && x !== "")) throw new MirrorUnable(`coherence.config.json: restatements.${key} is a list of ${key === "values" ? "regular expressions" : "globs"}`);
+    return v;
+  };
+  const glob = (entry: string): { entry: string; test: (file: string) => boolean } => ({ entry, test: pathEntry(entry) });
+  const values = strings("values").map((entry) => {
+    try {
+      const re = new RegExp(entry);
+      return { entry, test: (value: string) => re.test(value) };
+    } catch (error) {
+      throw new MirrorUnable(`coherence.config.json: restatements.values ${JSON.stringify(entry)} is not a regular expression (${(error as Error).message})`);
+    }
+  });
+  const tuning = tuningOf(config);
+  if (typeof tuning === "string") throw new MirrorUnable(`coherence.config.json: ${tuning}`);
+  return { data: strings("data").map(glob), scripts: strings("scripts").map(glob), values };
+}
+
+function addValue(ctx: Context, value: string, site: ValueSite): void {
+  const at = ctx.values.get(value);
+  if (at === undefined) ctx.values.set(value, [site]);
+  else at.push(site);
 }
 
 function addSet(ctx: Context, s: Omit<NameSet, "id" | "members"> & { members: readonly string[] }): void {
@@ -130,78 +230,14 @@ function addSet(ctx: Context, s: Omit<NameSet, "id" | "members"> & { members: re
   ctx.sets.push({ ...s, members, id: ctx.sets.length });
 }
 
-/** A name, not prose or a pattern: up to three words, none of them long, no markup. */
 function nameLike(value: string): boolean {
   if (value === "" || value.length > 60) return false;
   if (/[\n`{}()<>\\^$*+?[\]]/.test(value)) return false;
   return value.trim().split(/\s+/).length <= 3;
 }
 
-/* ------------------------------------------------------- code: candidates */
+/* --------------------------------------------------- shared pattern helpers */
 
-function scriptKind(ts: Ts, file: string): TS.ScriptKind {
-  return /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
-}
-
-/** Steps through wrappers that do not change what a literal is: `as const`, `satisfies`, parentheses, `new Set(…)`. */
-function outer(ts: Ts, node: TS.Node): TS.Node {
-  let at = node;
-  for (;;) {
-    const p = at.parent;
-    if (p === undefined) return at;
-    if (ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isParenthesizedExpression(p) || ts.isTypeAssertionExpression(p)) at = p;
-    else if (ts.isNewExpression(p) && p.arguments?.[0] === at) at = p;
-    else return at;
-  }
-}
-
-function enclosingFunction(ts: Ts, node: TS.Node): string {
-  for (let at: TS.Node | undefined = node.parent; at !== undefined; at = at.parent) {
-    if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at)) && at.name !== undefined) return at.name.getText();
-    if ((ts.isArrowFunction(at) || ts.isFunctionExpression(at)) && ts.isVariableDeclaration(at.parent)) return at.parent.name.getText();
-    if (ts.isSourceFile(at)) return "module";
-  }
-  return "module";
-}
-
-function declName(ts: Ts, node: TS.Node): string {
-  const top = outer(ts, node);
-  const p = top.parent;
-  if (p === undefined) return "<anon>";
-  if (ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) return p.name.getText();
-  if (ts.isBinaryExpression(p) && p.right === top) return p.left.getText().slice(0, 40);
-  if (ts.isTypeAliasDeclaration(p)) return p.name.text;
-  return `<in ${enclosingFunction(ts, node)}>`;
-}
-
-function atModuleScope(ts: Ts, node: TS.Node): boolean {
-  const top = outer(ts, node);
-  const decl = top.parent;
-  if (decl === undefined || !ts.isVariableDeclaration(decl)) return false;
-  const stmt = decl.parent?.parent;
-  return stmt !== undefined && ts.isVariableStatement(stmt) && ts.isSourceFile(stmt.parent);
-}
-
-/** Whether the declared type is a `Record<K, …>` over anything but string or number: the compiler then checks the keys. */
-function checkedKeys(ts: Ts, node: TS.Node): boolean {
-  const top = outer(ts, node);
-  const typeNode = (ts.isVariableDeclaration(top.parent) ? top.parent.type : undefined) ?? (ts.isSatisfiesExpression(node.parent) ? node.parent.type : undefined);
-  if (typeNode === undefined || !ts.isTypeReferenceNode(typeNode) || typeNode.typeName.getText() !== "Record") return false;
-  const key = typeNode.typeArguments?.[0];
-  return key !== undefined && key.kind !== ts.SyntaxKind.StringKeyword && key.kind !== ts.SyntaxKind.NumberKeyword;
-}
-
-function stringValue(ts: Ts, node: TS.Node | undefined): string | undefined {
-  if (node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))) return node.text;
-  return undefined;
-}
-
-function propName(ts: Ts, name: TS.PropertyName): string | undefined {
-  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) return name.text;
-  return undefined;
-}
-
-/** A plain alternative: a name, maybe with escaped dots or dashes, and nothing a pattern means. */
 function plainAlternative(alt: string): string | undefined {
   const unescaped = alt.replace(/\\([.\-/])/g, "$1");
   return /^[\w.\-/ ]+$/.test(unescaped) && /\w/.test(unescaped) ? unescaped : undefined;
@@ -259,177 +295,175 @@ export function regexAlternations(source: string): string[][] {
 }
 
 /** Alternations written in a string: the whole string (`Bash|Edit|Write`) or a placeholder (`<review|ci|probe>`), with the flag before it. */
-function stringAlternations(text: string): { members: string[]; label: string }[] {
+export function stringAlternations(text: string): { members: string[]; label: string }[] {
   const out: { members: string[]; label: string }[] = [];
-  if (/^[\w.-]+(\|[\w.-]+)+$/.test(text)) out.push({ members: text.split("|"), label: "" });
-  for (const m of text.matchAll(/(--[\w-]+\s+)?<([\w.\- ]+(?:\|[\w.\- ]+)+)>/g)) out.push({ members: m[2]!.split("|").map((s) => s.trim()), label: m[1]?.trim() ?? "" });
+  if (text.includes("|") && text.split("|").every((p) => /^[\w.-]+$/.test(p))) out.push({ members: text.split("|"), label: "" });
+  for (const m of text.matchAll(/<([^<>\n]+)>/g)) {
+    const inner = m[1]!;
+    if (!inner.includes("|")) continue;
+    const parts = inner.split("|");
+    if (!parts.every((p) => /^[\w.\- ]+$/.test(p))) continue;
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 64), m.index ?? 0);
+    const flag = /(--[\w-]+)\s+$/.exec(before)?.[1] ?? "";
+    out.push({ members: parts.map((s) => s.trim()), label: flag });
+  }
   return out;
 }
 
 /**
- * A switch the compiler holds to its discriminant's type: no default, every
- * clause leaves by return or throw, the switch ends its function, and the
- * function declares a return type without undefined. A case missing from such
- * a switch over a union is a compile error (TS2366), so its labels are not
- * kept by hand. Syntactic: without the checker the discriminant's type is
- * assumed to be a union.
+ * Validate a language plugin extractor's `FileMirrorFacts` payload so a field
+ * typo (such as `{ name }` instead of `{ fn }` on `effects`) fails loudly at
+ * `readMirrors` and `plugin check` instead of rendering `undefined:line`.
  */
-function exhaustiveSwitch(ts: Ts, node: TS.SwitchStatement): boolean {
-  const clauses = node.caseBlock.clauses;
-  if (clauses.some(ts.isDefaultClause)) return false;
-  const leaves = (c: TS.CaseOrDefaultClause): boolean => {
-    const last = c.statements[c.statements.length - 1];
-    if (last === undefined) return true;
-    if (ts.isBlock(last)) {
-      const inner = last.statements[last.statements.length - 1];
-      return inner !== undefined && (ts.isReturnStatement(inner) || ts.isThrowStatement(inner));
+export function fileMirrorFactsProblems(file: string, facts: unknown): string[] {
+  const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObj(facts) || !Array.isArray(facts["sets"]) || !Array.isArray(facts["values"]) || !Array.isArray(facts["imports"])) {
+    return [`mirrors.extract(${file}) did not return { sets, values, imports }`];
+  }
+  const problems: string[] = [];
+  for (let i = 0; i < facts["sets"].length; i++) {
+    const s = facts["sets"][i];
+    if (!isObj(s) || typeof s["line"] !== "number" || typeof s["name"] !== "string" || typeof s["form"] !== "string" || !Array.isArray(s["members"]) || typeof s["origin"] !== "string" || typeof s["checked"] !== "boolean") {
+      problems.push(`mirrors.extract(${file}).sets[${i}] must have { line: number, name: string, form: string, members: string[], origin: string, checked: boolean }`);
+      break;
     }
-    return ts.isReturnStatement(last) || ts.isThrowStatement(last);
-  };
-  if (!clauses.every(leaves)) return false;
-  const block = node.parent;
-  if (!ts.isBlock(block) || block.statements[block.statements.length - 1] !== node) return false;
-  const fn = block.parent;
-  if (fn === undefined || !(ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn) || ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false;
-  const type = fn.type?.getText();
-  return type !== undefined && type !== "void" && !/\bundefined\b|\bvoid\b/.test(type);
-}
-
-function readCode(ctx: Context, file: string, text: string): void {
-  const { ts } = ctx;
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKind(ts, file));
-  const lineOf = (node: TS.Node): number => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-  const facts: ModuleFacts = { imports: [] };
-  ctx.modules.set(file, facts);
-  const exported: string[] = [];
-  const reads = new Map<string, { keys: string[]; line: number }>();
-  const isTest = TEST_FILE.test(file);
-  const add = (s: Omit<NameSet, "id" | "members" | "file"> & { members: readonly string[] }): void => addSet(ctx, { ...s, file });
-
-  const visit = (node: TS.Node): void => {
-    // Imports and exports: the facts universes are made of; read in every file, tests too.
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-      const clause = node.importClause;
-      const named = clause?.namedBindings;
-      // `import type …`, or `import { type A, type B }` with no default: erased when the module is stripped.
-      const typeOnly = clause !== undefined && (clause.isTypeOnly || (clause.name === undefined && named !== undefined && ts.isNamedImports(named) && named.elements.length > 0 && named.elements.every((e) => e.isTypeOnly)));
-      facts.imports.push({ spec: node.moduleSpecifier.text, typeOnly });
+  }
+  for (let i = 0; i < facts["values"].length; i++) {
+    const v = facts["values"][i];
+    if (!isObj(v) || typeof v["value"] !== "string" || !isObj(v["site"]) || typeof v["site"]["file"] !== "string" || typeof v["site"]["line"] !== "number") {
+      problems.push(`mirrors.extract(${file}).values[${i}] must have { value: string, site: { file: string, line: number } }`);
+      break;
     }
-    if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) {
-      facts.imports.push({ spec: node.moduleSpecifier.text, typeOnly: node.isTypeOnly });
+  }
+  for (let i = 0; i < facts["imports"].length; i++) {
+    const imp = facts["imports"][i];
+    if (!isObj(imp) || typeof imp["spec"] !== "string" || typeof imp["typeOnly"] !== "boolean" || !Array.isArray(imp["names"])) {
+      problems.push(`mirrors.extract(${file}).imports[${i}] must have { spec: string, typeOnly: boolean, names: string[] }`);
+      break;
     }
-    if (node.parent !== undefined && ts.isSourceFile(node.parent) && ts.canHaveModifiers(node) && ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) {
-      if (ts.isVariableStatement(node)) for (const d of node.declarationList.declarations) exported.push(d.name.getText());
-      else if ("name" in node && node.name !== undefined && ts.isIdentifier(node.name as TS.Node)) exported.push((node.name as TS.Identifier).text);
-    }
-    if (isTest) {
-      ts.forEachChild(node, visit);
-      return;
-    }
-
-    if (ts.isArrayLiteralExpression(node)) {
-      const top = outer(ts, node);
-      const argOfCall = ts.isCallExpression(top.parent) && top.parent.arguments.includes(top as TS.Expression);
-      const strings = node.elements.map((e) => stringValue(ts, e));
-      // An argument vector mixes flags with words (`["diff", "--name-only", "-z"]`): a command, not a list.
-      const argvLike = strings.some((s) => s?.startsWith("-")) && !strings.every((s) => s?.startsWith("-"));
-      if (!argOfCall && !argvLike && strings.length >= 2 && strings.every((s) => s !== undefined)) {
-        const isSet = top !== node && ts.isNewExpression(top);
-        add({ line: lineOf(node), name: declName(ts, node), form: isSet ? "set" : "array", members: strings as string[], origin: `${file}:${node.pos}`, checked: false });
-      }
-      // Columns: an array of tuples, or of records, holding a string in the same place.
-      const rows = node.elements;
-      const argvRows = rows.some((r) => ts.isArrayLiteralExpression(r) && r.elements.some((e) => stringValue(ts, e)?.startsWith("-") === true));
-      if (rows.length >= 2 && !argvRows && rows.every((r) => ts.isArrayLiteralExpression(r))) {
-        const width = Math.min(...rows.map((r) => (r as TS.ArrayLiteralExpression).elements.length));
-        for (let c = 0; c < width; c++) {
-          const col = rows.map((r) => stringValue(ts, (r as TS.ArrayLiteralExpression).elements[c]));
-          if (col.every((s) => s !== undefined)) add({ line: lineOf(node), name: `${declName(ts, node)}[][${c}]`, form: "column", members: col as string[], origin: `${file}:${node.pos}`, checked: false });
+  }
+  if (facts["effects"] !== undefined) {
+    if (!Array.isArray(facts["effects"])) {
+      problems.push(`mirrors.extract(${file}).effects must be an array`);
+    } else {
+      for (let i = 0; i < facts["effects"].length; i++) {
+        const e = facts["effects"][i];
+        if (!isObj(e)) {
+          problems.push(`mirrors.extract(${file}).effects[${i}] must be an object`);
+          break;
         }
-      }
-      if (rows.length >= 2 && rows.every((r) => ts.isObjectLiteralExpression(r))) {
-        const first = rows[0] as TS.ObjectLiteralExpression;
-        for (const prop of first.properties) {
-          if (!ts.isPropertyAssignment(prop)) continue;
-          const key = propName(ts, prop.name);
-          if (key === undefined) continue;
-          const col = rows.map((r) => {
-            const p = (r as TS.ObjectLiteralExpression).properties.find((q) => ts.isPropertyAssignment(q) && propName(ts, q.name) === key) as TS.PropertyAssignment | undefined;
-            return p === undefined ? undefined : stringValue(ts, p.initializer);
-          });
-          if (col.every((s) => s !== undefined)) add({ line: lineOf(node), name: `${declName(ts, node)}[].${key}`, form: "column", members: col as string[], origin: `${file}:${node.pos}`, checked: false });
+        if (typeof e["fn"] !== "string" || e["fn"] === "") {
+          const hint = typeof e["name"] === "string" ? " (found `name`; use `fn`)" : "";
+          problems.push(`mirrors.extract(${file}).effects[${i}] must have a non-empty string \`fn\`${hint}`);
+          break;
+        }
+        if (typeof e["file"] !== "string" || typeof e["line"] !== "number" || typeof e["exported"] !== "boolean" || !Array.isArray(e["primitives"]) || !e["primitives"].every((p) => typeof p === "string")) {
+          problems.push(`mirrors.extract(${file}).effects[${i}] must have { file: string, fn: string, line: number, exported: boolean, primitives: string[] }`);
+          break;
         }
       }
     }
-
-    if (ts.isObjectLiteralExpression(node)) {
-      const props = node.properties.filter(ts.isPropertyAssignment);
-      const keys = props.map((p) => propName(ts, p.name));
-      const literalValues = props.every((p) => {
-        const v = p.initializer;
-        return ts.isStringLiteralLike(v) || ts.isNumericLiteral(v) || ts.isArrayLiteralExpression(v) || v.kind === ts.SyntaxKind.TrueKeyword || v.kind === ts.SyntaxKind.FalseKeyword || v.kind === ts.SyntaxKind.NullKeyword;
-      });
-      // Inside a function an object literal is a shape (an answer, an options bag), not a list.
-      const kept = atModuleScope(ts, node) && props.length === node.properties.length;
-      if (kept && keys.every((k) => k !== undefined)) {
-        // A dispatch table, whose every value calls the function its key names, is bound by code: the keys are the dispatch's verbs.
-        const dispatch = props.filter((p) => new RegExp(`\\b${(propName(ts, p.name) ?? "").replace(/[^\w$]/g, "")}\\b`).test(p.initializer.getText())).length >= 0.8 * props.length && !literalValues;
-        add({ line: lineOf(node), name: `${declName(ts, node)} keys`, form: "keys", members: keys as string[], origin: `${file}:${node.pos}`, checked: checkedKeys(ts, node) || dispatch });
-        const values = props.map((p) => stringValue(ts, p.initializer));
-        if (values.every((v) => v !== undefined)) add({ line: lineOf(node), name: `${declName(ts, node)} values`, form: "values", members: values as string[], origin: `${file}:${node.pos}`, checked: false });
+  }
+  if (facts["universes"] !== undefined) {
+    if (!Array.isArray(facts["universes"])) {
+      problems.push(`mirrors.extract(${file}).universes must be an array`);
+    } else {
+      for (let i = 0; i < facts["universes"].length; i++) {
+        const u = facts["universes"][i];
+        if (!isObj(u) || typeof u["kind"] !== "string" || typeof u["name"] !== "string" || typeof u["file"] !== "string" || typeof u["line"] !== "number" || !Array.isArray(u["members"])) {
+          problems.push(`mirrors.extract(${file}).universes[${i}] must have { kind, name, file, line, members }`);
+          break;
+        }
       }
     }
-
-    if (ts.isRegularExpressionLiteral(node)) {
-      const source = node.text.slice(1, node.text.lastIndexOf("/"));
-      for (const alts of regexAlternations(source)) add({ line: lineOf(node), name: `${declName(ts, node)} /…/`, form: "alternation", members: alts, origin: `${file}:${node.pos}:${alts.join("|")}`, checked: false });
-    }
-
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-      if (!ts.isImportDeclaration(node.parent) && !ts.isExportDeclaration(node.parent)) {
-        for (const alt of stringAlternations(node.text)) add({ line: lineOf(node), name: `${declName(ts, node)} ${alt.label}`.trim(), form: "alternation", members: alt.members, origin: `${file}:${node.pos}:${alt.members.join("|")}`, checked: false });
+  }
+  const strArray = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === "string");
+  if (facts["chains"] !== undefined) {
+    if (!Array.isArray(facts["chains"])) {
+      problems.push(`mirrors.extract(${file}).chains must be an array`);
+    } else {
+      for (let i = 0; i < facts["chains"].length; i++) {
+        const ch = facts["chains"][i];
+        if (!isObj(ch) || typeof ch["file"] !== "string" || typeof ch["line"] !== "number" || !strArray(ch["members"]) || typeof ch["text"] !== "string") {
+          problems.push(`mirrors.extract(${file}).chains[${i}] must have { file: string, line: number, members: string[], text: string }`);
+          break;
+        }
       }
     }
-
-    // A union passed as a type argument (`Omit<T, "from" | "to">`) names members of another type: a selection, not a list.
-    if (ts.isUnionTypeNode(node) && !ts.isTypeReferenceNode(node.parent) && !ts.isExpressionWithTypeArguments(node.parent)) {
-      const lits = node.types.map((t) => (ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? t.literal.text : undefined));
-      if (lits.every((l) => l !== undefined)) {
-        let name = "<union>";
-        for (let at: TS.Node = node.parent; at !== undefined && !ts.isSourceFile(at); at = at.parent) {
-          if (ts.isTypeAliasDeclaration(at) || ts.isPropertySignature(at) || ts.isParameter(at) || ts.isVariableDeclaration(at)) {
-            name = at.name.getText();
-            break;
+  }
+  if (facts["parsers"] !== undefined) {
+    if (!Array.isArray(facts["parsers"])) {
+      problems.push(`mirrors.extract(${file}).parsers must be an array`);
+    } else {
+      for (let i = 0; i < facts["parsers"].length; i++) {
+        const p = facts["parsers"][i];
+        if (!isObj(p) || typeof p["file"] !== "string" || typeof p["line"] !== "number" || typeof p["name"] !== "string" || typeof p["exported"] !== "boolean" || typeof p["type"] !== "string" || !strArray(p["fields"])) {
+          problems.push(`mirrors.extract(${file}).parsers[${i}] must have { file: string, line: number, name: string, exported: boolean, type: string, fields: string[] }`);
+          break;
+        }
+      }
+    }
+  }
+  if (facts["declarations"] !== undefined) {
+    if (!Array.isArray(facts["declarations"])) {
+      problems.push(`mirrors.extract(${file}).declarations must be an array`);
+    } else {
+      for (let i = 0; i < facts["declarations"].length; i++) {
+        const d = facts["declarations"][i];
+        if (!isObj(d) || typeof d["line"] !== "number" || typeof d["home"] !== "string" || typeof d["why"] !== "string") {
+          problems.push(`mirrors.extract(${file}).declarations[${i}] must have { line: number, home: string, why: string }`);
+          break;
+        }
+      }
+    }
+  }
+  if (facts["shapes"] !== undefined) {
+    if (!isObj(facts["shapes"])) {
+      problems.push(`mirrors.extract(${file}).shapes must be a record of shape arrays`);
+    } else {
+      outer: for (const [shapeName, list] of Object.entries(facts["shapes"])) {
+        if (!Array.isArray(list)) {
+          problems.push(`mirrors.extract(${file}).shapes[${JSON.stringify(shapeName)}] must be an array`);
+          break;
+        }
+        for (let i = 0; i < list.length; i++) {
+          const sh = list[i];
+          if (!isObj(sh) || !strArray(sh["fields"]) || !strArray(sh["optional"]) || typeof sh["indexed"] !== "boolean" || !strArray(sh["bases"])) {
+            problems.push(`mirrors.extract(${file}).shapes[${JSON.stringify(shapeName)}][${i}] must have { fields: string[], optional: string[], indexed: boolean, bases: string[] }`);
+            break outer;
           }
         }
-        add({ line: lineOf(node), name, form: "union", members: lits as string[], origin: `${file}:${node.pos}`, checked: false });
       }
     }
-
-    if (ts.isSwitchStatement(node)) {
-      const labels = node.caseBlock.clauses.filter(ts.isCaseClause).map((c) => stringValue(ts, c.expression));
-      const strings = labels.filter((l): l is string => l !== undefined);
-      if (strings.length >= 2 && strings.length === labels.length) {
-        add({ line: lineOf(node), name: `${enclosingFunction(ts, node)}: switch (${node.expression.getText().slice(0, 30)})`, form: "cases", members: strings, origin: `${file}:${node.pos}`, checked: scriptKind(ts, file) === ts.ScriptKind.TS && exhaustiveSwitch(ts, node), open: node.caseBlock.clauses.some(ts.isDefaultClause) });
-      }
-    }
-
-    // The keys one file reads off one object by string: `record["testMatch"]`.
-    if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
-      const target = node.expression.getText();
-      const entry = reads.get(target) ?? { keys: [], line: lineOf(node) };
-      entry.keys.push(node.argumentExpression.text);
-      reads.set(target, entry);
-    }
-
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-
-  if (!isTest) {
-    if (exported.length >= 2) add({ line: 1, name: "exports", form: "exports", members: exported, origin: `${file}:exports`, checked: false });
-    for (const [target, entry] of reads) add({ line: entry.line, name: `${target}["…"]`, form: "reads", members: entry.keys, origin: `${file}:reads:${target}`, checked: false });
   }
+  return problems;
+}
+
+function mergeFileFacts(ctx: Context, file: string, facts: FileMirrorFacts): void {
+  const problems = fileMirrorFactsProblems(file, facts);
+  if (problems.length > 0) throw new MirrorUnable(problems.join("; "));
+  const mod: ModuleFacts = {
+    imports: facts.imports,
+    ...(facts.dynamic === undefined || facts.dynamic.length === 0 ? {} : { dynamic: facts.dynamic }),
+    ...(facts.factsOnly === undefined ? {} : { factsOnly: facts.factsOnly }),
+  };
+  ctx.modules.set(file, mod);
+  if (facts.untyped === true) ctx.untyped.add(file);
+  for (const s of facts.sets) addSet(ctx, { ...s, file });
+  for (const v of facts.values) addValue(ctx, v.value, v.site);
+  for (const t of facts.typed ?? []) ctx.typed.add(t);
+  if (facts.shapes !== undefined) {
+    for (const [name, list] of Object.entries(facts.shapes)) {
+      ctx.shapes.set(name, [...(ctx.shapes.get(name) ?? []), ...list]);
+    }
+  }
+  for (const ch of facts.chains ?? []) ctx.chains.push(ch);
+  for (const p of facts.parsers ?? []) ctx.parsers.push(p);
+  if (facts.declarations !== undefined && facts.declarations.length > 0) ctx.declarations.set(file, facts.declarations);
+  for (const e of facts.effects ?? []) ctx.effects.push(e);
+  for (const u of facts.universes ?? []) ctx.universes.push(u);
+  for (const id of facts.identifiers ?? []) ctx.counts.add(id);
+  for (const str of facts.strings ?? []) ctx.counts.addText(str);
 }
 
 /* -------------------------------------------------------- docs: candidates */
@@ -444,7 +478,6 @@ function readDoc(ctx: Context, file: string, text: string): void {
   text.split("\n").forEach((raw, index) => {
     const n = index + 1;
     if (/^#+ /.test(raw)) heading = raw.replace(/^#+ /, "").slice(0, 50);
-    // Tables: the backticked names in each row's first cell.
     if (/^\|/.test(raw)) {
       const cell = raw.split("|")[1] ?? "";
       const names = [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
@@ -454,7 +487,6 @@ function readDoc(ctx: Context, file: string, text: string): void {
       }
     } else flushTable();
     for (const alt of stringAlternations(raw)) addSet(ctx, { file, line: n, name: `${heading} ${alt.label}`.trim(), form: "doc-alternation", members: alt.members, origin: `${file}:${n}:${alt.members.join("|")}`, checked: false });
-    // Prose enumerations of short single tokens: "review, ci, probe, adopter, self or test".
     for (const m of raw.matchAll(/(?:\b[\w-]{1,24}\b, ){2,}\b[\w-]{1,24}\b,? (?:or|and) \b[\w-]{1,24}\b/g)) {
       const members = m[0].split(/,? (?:or|and) |, /).map((s) => s.trim());
       addSet(ctx, { file, line: n, name: `${heading} (prose)`, form: "prose", members, origin: `${file}:${n}:${m.index}`, checked: false });
@@ -463,38 +495,74 @@ function readDoc(ctx: Context, file: string, text: string): void {
   flushTable();
 }
 
+/* ---------------------------------------------------- manifests: candidates */
+
+function readManifest(ctx: Context, file: string, text: string): void {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return;
+  }
+  const lines = text.split("\n");
+  const lineOf = (needle: string): number => lines.findIndex((l) => l.includes(needle)) + 1;
+  const walk = (v: unknown, path: string): void => {
+    if (typeof v === "string") {
+      ctx.counts.addText(v);
+      if (v !== "") addValue(ctx, v, { file, line: lineOf(JSON.stringify(v)), exported: false });
+    } else if (Array.isArray(v)) {
+      if (v.length >= 2 && v.every((x) => typeof x === "string")) {
+        const key = path.slice(path.lastIndexOf(".") + 1);
+        addSet(ctx, { file, line: lineOf(JSON.stringify(key)) || 1, name: path, form: "array", members: v as string[], origin: `${file}:${path}`, checked: false });
+      }
+      v.forEach((x, i) => walk(x, `${path}[${i}]`));
+    } else if (v !== null && typeof v === "object") {
+      for (const [k, x] of Object.entries(v)) walk(x, path === "" ? k : `${path}.${k}`);
+    }
+  };
+  walk(data, "");
+}
+
+function declaredMirrors(texts: ReadonlyMap<string, string>, tracked: ReadonlySet<string>): DeclaredPair[] {
+  const out: DeclaredPair[] = [];
+  for (const [file, text] of texts) {
+    if (!file.endsWith(".spec.md")) continue;
+    const folder = dirname(file);
+    const at = (f: string): string => [posix.normalize(posix.join(folder, f)), posix.normalize(f)].find((c) => tracked.has(c)) ?? f;
+    for (const m of parseSpec(text, file).mirrors) {
+      if (m.recipe === undefined || m.recipe.kind === "closure") continue;
+      out.push({ list: `${at(m.file)}:${m.name}`, partner: `${at(m.recipe.file)}:${m.recipe.name}` });
+    }
+  }
+  return out;
+}
+
 /* --------------------------------------------------------- the universes */
 
 interface Universes {
-  /** A universe's id to its files, by the name it spells each with. */
   closureFiles: Map<number, Map<string, string>>;
-  /** The lists of files that have an import closure: read against it, not against their folder. */
   hasClosure: Set<number>;
-  /** An import closure's id to the files it starts from, as the list spells them, and the list's file:line when a list named them. */
   closureOf: Map<number, { of: string[]; list?: string }>;
 }
 
+function resolveImportOf(ctx: Context, tracked: ReadonlySet<string>, from: string, spec: string): string | undefined {
+  return ctx.extractorsByFile.get(from)?.resolveImport?.(tracked, from, spec);
+}
+
 function universes(ctx: Context, paths: readonly string[]): Universes {
+  const isTest = ctx.isTest;
   const tracked = new Set(paths);
   const filesByDir = new Map<string, string[]>();
   for (const p of paths) {
-    if (!CODE_FILE.test(p) && !DOC_FILE.test(p)) continue;
+    if (!ctx.codeFiles.has(p) && !DOC_FILE.test(p)) continue;
     const d = dirname(p);
     filesByDir.set(d, [...(filesByDir.get(d) ?? []), p]);
   }
   for (const [dir, files] of filesByDir) {
-    const own = files.filter((f) => !TEST_FILE.test(f) && CODE_FILE.test(f));
+    const own = files.filter((f) => !isTest(f) && ctx.codeFiles.has(f));
     addSet(ctx, { file: dir, line: 0, name: `files in ${dir}/`, form: "folder", members: own.map((f) => basename(f)), origin: `folder:${dir}`, checked: false });
   }
 
-  const resolveImport = (from: string, spec: string): string | undefined => {
-    if (!spec.startsWith(".")) return undefined;
-    const base = posix.normalize(posix.join(dirname(from), spec));
-    for (const c of [base, base.replace(/\.js$/, ".ts"), `${base}.ts`, `${base}/index.ts`]) if (tracked.has(c)) return c;
-    return undefined;
-  };
-
-  /** Every file the starts import at run time, transitively, staying inside the folders they are in. */
   const closure = (starts: string[], dirs: ReadonlySet<string>): string[] => {
     const seen = new Set(starts);
     const queue = [...starts];
@@ -502,8 +570,8 @@ function universes(ctx: Context, paths: readonly string[]): Universes {
       const at = queue.pop()!;
       for (const imp of ctx.modules.get(at)?.imports ?? []) {
         if (imp.typeOnly) continue;
-        const to = resolveImport(at, imp.spec);
-        if (to === undefined || !dirs.has(dirname(to)) || TEST_FILE.test(to) || seen.has(to)) continue;
+        const to = resolveImportOf(ctx, tracked, at, imp.spec);
+        if (to === undefined || !dirs.has(dirname(to)) || isTest(to) || seen.has(to)) continue;
         seen.add(to);
         queue.push(to);
       }
@@ -511,15 +579,14 @@ function universes(ctx: Context, paths: readonly string[]): Universes {
     return [...seen];
   };
 
-  /** A list of files: every member resolves to a tracked code file from one home folder, or from src/. */
   const filesNamed = (members: string[]): { home: string; files: string[]; spell: (file: string) => string } | undefined => {
-    if (!members.every((m) => CODE_FILE.test(m))) return undefined;
+    if (!members.every((m) => languageOfFile(m) !== undefined)) return undefined;
     for (const home of filesByDir.keys()) {
       const files = members.map((m) => posix.normalize(`${home}/${m}`));
-      if (files.every((f) => tracked.has(f))) return { home, files, spell: (f) => posix.relative(home, f) };
+      if (files.every((f) => tracked.has(f) && ctx.codeFiles.has(f))) return { home, files, spell: (f) => posix.relative(home, f) };
     }
     const fromSrc = members.map((m) => `src/${m}`);
-    if (fromSrc.every((f) => tracked.has(f))) return { home: "src", files: fromSrc, spell: (f) => posix.relative("src", f) };
+    if (fromSrc.every((f) => tracked.has(f) && ctx.codeFiles.has(f))) return { home: "src", files: fromSrc, spell: (f) => posix.relative("src", f) };
     return undefined;
   };
 
@@ -530,7 +597,6 @@ function universes(ctx: Context, paths: readonly string[]): Universes {
     const named = filesNamed(s.members);
     if (named === undefined) continue;
     const reach = closure(named.files, new Set(named.files.map((f) => dirname(f))));
-    // Kept even when equal: a list that equals its closure is the latent case, right today and kept by hand.
     const id = ctx.sets.length;
     addSet(ctx, { file: named.home, line: 0, name: `import closure of ${s.name} (${s.file}:${s.line})`, form: "closure", members: reach.map(named.spell), origin: `closure:${s.id}`, checked: false });
     if (ctx.sets.length > id) {
@@ -540,7 +606,7 @@ function universes(ctx: Context, paths: readonly string[]): Universes {
     out.hasClosure.add(s.id);
   }
   for (const [dir, files] of filesByDir) {
-    const index = files.find((f) => basename(f) === "index.ts");
+    const index = files.find((f) => ctx.codeFiles.has(f) && adviceSyntaxForFile(f)?.syntax.isIndexFile?.(f) === true);
     if (index === undefined) continue;
     const id = ctx.sets.length;
     const reach = closure([index], new Set([dir]));
@@ -555,7 +621,6 @@ function universes(ctx: Context, paths: readonly string[]): Universes {
 
 /* --------------------------------------------------------------- matching */
 
-/** Strip the affix every member shares (`.coherence/`, `-`, `.ts`) so `.coherence/journal` meets `journal`. */
 export function stripped(members: readonly string[]): string[] | undefined {
   if (members.length < 2) return undefined;
   let pre = members[0]!;
@@ -564,7 +629,6 @@ export function stripped(members: readonly string[]): string[] | undefined {
     while (!m.startsWith(pre)) pre = pre.slice(0, -1);
     while (!m.endsWith(suf)) suf = suf.slice(1);
   }
-  // Only affixes that end (or start) at a separator, so `runs`/`run-index` keep their stems.
   pre = pre.replace(/[^/.\-_:]*$/, "");
   suf = suf.replace(/^[^/.\-_:]*/, "");
   if (pre === "" && suf === "") return undefined;
@@ -608,7 +672,6 @@ function match(ctx: Context, u: Universes, all: boolean): { findings: Working[];
     if (st !== undefined) variants.push({ set: s.id, members: st });
   }
 
-  // Rarity: a member few sets hold is evidence; `id` or `name` is not.
   const df = new Map<string, number>();
   for (const s of sets) for (const m of new Set([...s.members, ...(stripped(s.members) ?? [])])) df.set(m, (df.get(m) ?? 0) + 1);
   const n = sets.length;
@@ -636,9 +699,7 @@ function match(ctx: Context, u: Universes, all: boolean): { findings: Working[];
       const B = sets[vb.set]!;
       if (A.origin === B.origin) continue;
       if (!literal(A) && !literal(B)) continue;
-      // Prose against prose is two documents agreeing; a mirror reading wants code on one side.
       if (DOC_FORMS.has(A.form) && DOC_FORMS.has(B.form)) continue;
-      // A list of files that has its own import closure is read against that, not against its whole folder.
       if ((A.form === "folder" && u.hasClosure.has(B.id)) || (B.form === "folder" && u.hasClosure.has(A.id))) continue;
       const key = `${Math.min(A.id, B.id)}:${Math.max(A.id, B.id)}`;
       const setB = new Set(vb.members);
@@ -654,7 +715,6 @@ function match(ctx: Context, u: Universes, all: boolean): { findings: Working[];
     let B = sets[vb.set]!;
     let ma = va.members;
     let mb = vb.members;
-    // The hand-kept side first.
     if (!literal(A) && literal(B)) {
       [A, B] = [B, A];
       [ma, mb] = [mb, ma];
@@ -670,7 +730,6 @@ function match(ctx: Context, u: Universes, all: boolean): { findings: Working[];
     let verdict: Verdict | undefined;
     if (onlyA.length === 0 && onlyB.length === 0) verdict = bothLiteral ? "duplicate" : "latent";
     else if (containment >= 0.8 && jaccard >= 0.3) verdict = bothLiteral && jaccard >= 0.6 ? "duplicate" : "drifted";
-    // A switch with a default that handles a subset of a list is choosing, not mirroring.
     const openSubset = (s: NameSet, only: string[]): boolean => s.form === "cases" && s.open === true && only.length === 0;
     if (openSubset(A, onlyA) || openSubset(B, onlyB)) verdict = undefined;
     if ((DOC_FORMS.has(A.form) || DOC_FORMS.has(B.form)) && jaccard < 0.6) verdict = undefined;
@@ -678,7 +737,6 @@ function match(ctx: Context, u: Universes, all: boolean): { findings: Working[];
     findings.push({ a: A, b: B, verdict: verdict ?? "drifted", shared, onlyA, onlyB, jaccard, containment, overlap, score: 0, overlapScore: 0, historyScore: 0, copiesA: [], copiesB: [] });
   }
 
-  // Copies: sets equal to one another form one cluster, so twelve copies of KINDS are one finding, not sixty-six.
   const parent = sets.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i]!)));
   for (const f of findings) if (f.onlyA.length === 0 && f.onlyB.length === 0) parent[find(f.a.id)] = find(f.b.id);
@@ -698,15 +756,12 @@ function match(ctx: Context, u: Universes, all: boolean): { findings: Working[];
   for (const f of kept.values()) {
     const every = [...f.copiesA, ...f.copiesB];
     const literals = every.filter((s) => literal(s) && !DOC_FORMS.has(s.form));
-    // A cluster all of whose copies are bound by code is not kept by hand.
     if (literals.length === 0) continue;
-    // One literal and the rest held to it by the compiler (`Record<Kind, …>`, an exhaustive switch): the type is the derivation.
     const derived = every.filter((s) => DERIVED.has(s.form));
     if (literals.length === 1 && derived.length === 0 && f.onlyA.length === 0 && f.onlyB.length === 0) continue;
     if (f.copiesB.length === 0) f.verdict = literals.length >= 2 ? "duplicate" : "latent";
     out.push(f);
   }
-  // A difference another set accounts for: RECORD_ID's alternation is KINDS' values together with WORK_KINDS'.
   for (const f of out) {
     if (f.onlyA.length === 0 && f.onlyB.length === 0) continue;
     const extra = f.onlyA.length > 0 && f.onlyB.length === 0 ? f.onlyA : f.onlyB.length > 0 && f.onlyA.length === 0 ? f.onlyB : undefined;
@@ -739,20 +794,42 @@ interface Commit {
   files: Map<string, FileDiff>;
 }
 
-/** One `git log -p --unified=0` pass over the code and Markdown the reading reads, up to the revision, paths relative to the root. */
-function readCommits(root: string, rev: string, ignored: readonly string[]): Commit[] {
-  const specs = ["*.ts", "*.mts", "*.cts", "*.js", "*.mjs", "*.cjs", "*.md"].map((g) => `:(glob)**/${g}`);
-  // As underIgnored reads an entry: a bare name is a folder or a file of that name anywhere, a path is from the root.
+export const HISTORY_COMMITS = 5000;
+export const HISTORY_LINES = 3_000_000;
+
+export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<{ commits: Commit[]; truncated: boolean }> {
+  const specs = [...new Set([...migrationPathspecs(), "*.md"])].map((g) => `:(glob)**/${g}`);
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const log = git(root, ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes]).toString("utf8");
+  const child = spawn("git", ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
+  let spawnErr: Error | undefined;
+  let exitCode: number | null = null;
+  const closed = new Promise<void>((resolve) => {
+    child.on("error", (err) => {
+      spawnErr = err;
+      resolve();
+    });
+    child.on("close", (code) => {
+      exitCode = code;
+      resolve();
+    });
+  });
+  const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity });
   const commits: Commit[] = [];
   let commit: Commit | undefined;
   let file: FileDiff | undefined;
-  for (const line of log.split("\n")) {
+  let read = 0;
+  let commitRead = 0;
+  let truncated = false;
+  for await (const line of lines) {
     if (line.startsWith("@@@")) {
+      if (commits.length >= bounds.commits || read >= bounds.lines) {
+        truncated = true;
+        break;
+      }
       const [sha, subject] = line.slice(3).split("\t");
       commit = { sha: sha!, subject: subject ?? "", files: new Map() };
       commits.push(commit);
+      commitRead = 0;
       file = undefined;
     } else if (line.startsWith("diff --git ") && commit !== undefined) {
       file = { added: [], removed: [], created: false };
@@ -760,10 +837,345 @@ function readCommits(root: string, rev: string, ignored: readonly string[]): Com
     } else if (file === undefined) continue;
     else if (line.startsWith("new file mode")) file.created = true;
     else if (line.startsWith("+++") || line.startsWith("---")) continue;
-    else if (line.startsWith("+")) file.added.push(line.slice(1));
-    else if (line.startsWith("-")) file.removed.push(line.slice(1));
+    else if (line.startsWith("+") || line.startsWith("-")) {
+      read++;
+      commitRead++;
+      if (commitRead > bounds.lines) {
+        commits.pop();
+        truncated = true;
+        break;
+      }
+      if (line.startsWith("+")) file.added.push(line.slice(1));
+      else file.removed.push(line.slice(1));
+    }
   }
-  return commits;
+  lines.close();
+  if (truncated) child.kill();
+  await closed;
+  if (!truncated && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && commits.length === 0))) {
+    throw new MirrorUnable(`git log failed at ${rev}: ${spawnErr?.message ?? `exit ${exitCode}`}`);
+  }
+  return { commits, truncated };
+}
+
+const STORY_OR_MOCK = /\.(?:stories|mocks?)\.[^./]+$/i;
+
+function adviceIndexOf(a: { commit: string; ctx: Context; testFolders: readonly string[]; derived: (file: string) => { key: string } | undefined; packages: ReadonlySet<string>; platform: ReadonlySet<string>; rarity: Rarity; precedent?: string; paths: readonly string[]; texts: ReadonlyMap<string, string>; migrations: readonly MigrationArrow[]; restatements: readonly Restatement[] }): AdviceIndex {
+  const { ctx, derived, rarity } = a;
+  const excluded = (file: string): boolean => derived(file) !== undefined;
+  const live = (file: string): boolean => !ctx.isTest(file) && !excluded(file);
+  const packageDirs = [...new Set(a.paths.filter((p) => posix.basename(p) === "package.json" && p.includes("/") && !p.includes("node_modules/")).map((p) => posix.dirname(p)))];
+  const packageOf = (file: string): string => packageDirs.filter((d) => file.startsWith(`${d}/`)).sort((x, y) => y.length - x.length)[0] ?? "";
+  const constants: AdviceIndex["constants"] = [];
+  const rules: AdviceIndex["rules"] = [];
+  for (const [value, sites] of ctx.values) {
+    if (sites.some((s) => s.regex === true)) {
+      const homes = sites.filter((s) => s.regex === true && s.topLevel === true && s.bound !== undefined && live(s.file));
+      if (homes.length === 0) continue;
+      const atoms = regexWords(value);
+      if (atoms.length === 0 || rarity.shared(atoms, 2) < RARITY_MIN) continue;
+      const home = homes.find((s) => s.exported) ?? homes[0]!;
+      rules.push({ kind: "regex", pattern: value, flags: home.flags ?? "", name: home.bound!, file: home.file, line: home.line, exported: home.exported, copies: [...new Set(sites.map((s) => s.file).filter((f) => f !== home.file))] });
+      continue;
+    }
+    if (/\s/.test(value) || ctx.typed.has(value) || ownerOf(value, a.packages, a.platform) !== undefined) continue;
+    const homes = sites.filter((s) => s.topLevel === true && s.bound !== undefined && live(s.file));
+    if (homes.length === 0 || rarity.value(value, 2) < RARITY_MIN) continue;
+    const home = homes.find((s) => s.exported) ?? homes[0]!;
+    constants.push({ value, name: home.bound!, file: home.file, line: home.line, exported: home.exported, copies: [...new Set(sites.map((s) => s.file).filter((f) => f !== home.file))] });
+  }
+  const lists: AdviceIndex["lists"] = [];
+  const byMembers = new Map<string, string[]>();
+  const listSetsByKey = new Map<string, NameSet[]>();
+  for (const s of ctx.sets) if ((s.form === "array" || s.form === "set") && s.line > 0) {
+    const key = [...s.members].sort().join("\u0000");
+    byMembers.set(key, [...(byMembers.get(key) ?? []), s.file]);
+    listSetsByKey.set(key, [...(listSetsByKey.get(key) ?? []), s]);
+  }
+  const chainFiles = new Map<string, string[]>();
+  for (const ch of ctx.chains) {
+    const key = [...new Set(ch.members)].sort().join("\u0000");
+    chainFiles.set(key, [...(chainFiles.get(key) ?? []), ch.file]);
+  }
+  for (const s of ctx.sets) {
+    if (s.topLevel !== true || (s.form !== "array" && s.form !== "set") || s.members.length < 2 || !live(s.file)) continue;
+    if (s.members.every((m) => ownerOf(m, a.packages, a.platform) !== undefined) || rarity.shared(s.members, 2) < RARITY_MIN) continue;
+    const key = [...s.members].sort().join("\u0000");
+    const ruleCopies = [...new Set([...(byMembers.get(key) ?? []), ...(chainFiles.get(key) ?? [])].filter((f) => f !== s.file))];
+    rules.push({ kind: "set", members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: ruleCopies });
+    if (s.usedAsSet !== true || s.members.length < 3) continue;
+    const copies = (byMembers.get(key) ?? []).filter((f) => f !== s.file);
+    lists.push({ members: s.members, name: s.name, file: s.file, line: s.line, exported: s.exported === true, copies: [...new Set(copies)], ...(s.form === "array" ? { ordered: true } : {}) });
+  }
+  const namedListKeys = new Set(lists.map((l) => [...l.members].sort().join("\u0000")));
+  const seenUnnamed = new Set<string>();
+  for (const rs of a.restatements) {
+    if (rs.kind !== "copy" || rs.members === undefined || rs.members.length < 3) continue;
+    const key = [...rs.members].sort().join("\u0000");
+    if (namedListKeys.has(key)) continue;
+    const liveSites = rs.sites.filter((site) => live(site.file) && !STORY_OR_MOCK.test(site.file));
+    if (liveSites.length < 2) continue;
+    const matchingSets = (listSetsByKey.get(key) ?? []).filter((s) => live(s.file) && !STORY_OR_MOCK.test(s.file));
+    if (liveSites.some((site) => site.name !== undefined) || matchingSets.some((s) => s.topLevel === true)) {
+      const namedListSites = matchingSets.filter((s) => s.topLevel === true);
+      if (namedListSites.length > 0) {
+        namedListKeys.add(key);
+        const preferred = namedListSites.find((s) => s.exported === true) ?? namedListSites[0]!;
+        const copies = [...new Set([...(byMembers.get(key) ?? []), ...liveSites.map((s) => s.file)].filter((f) => f !== preferred.file))];
+        lists.push({
+          members: preferred.members,
+          name: preferred.name,
+          file: preferred.file,
+          line: preferred.line,
+          exported: preferred.exported === true,
+          copies,
+          ...(preferred.form === "array" ? { ordered: true } : {}),
+        });
+      }
+      continue;
+    }
+    const byPkg = new Map<string, Map<string, number>>();
+    for (const s of matchingSets) {
+      const pkg = packageOf(s.file);
+      let files = byPkg.get(pkg);
+      if (files === undefined) {
+        files = new Map();
+        byPkg.set(pkg, files);
+      }
+      if (!files.has(s.file)) files.set(s.file, s.line);
+    }
+    for (const [pkg, files] of byPkg) {
+      if (files.size < 2) continue;
+      const dedupeKey = `${pkg}\u0000${key}`;
+      if (seenUnnamed.has(dedupeKey)) continue;
+      seenUnnamed.add(dedupeKey);
+      const sorted = [...files.entries()].sort((x, y) => x[0].localeCompare(y[0]));
+      const [firstFile, firstLine] = sorted[0]!;
+      const rest = sorted.slice(1);
+      lists.push({
+        members: [...rs.members],
+        name: `inline list (line ${firstLine})`,
+        file: firstFile,
+        line: firstLine,
+        exported: false,
+        copies: rest.map(([f]) => f),
+        copyLines: Object.fromEntries(rest),
+        unnamed: true,
+      });
+    }
+  }
+  const parsers: AdviceIndex["parsers"] = [];
+  for (const p of ctx.parsers) {
+    if (!live(p.file)) continue;
+    const same = ctx.parsers.filter((o) => o !== p && o.type === p.type && [...o.fields].sort().join() === [...p.fields].sort().join()).map((o) => o.file);
+    parsers.push({ type: p.type, fields: p.fields, name: p.name, file: p.file, line: p.line, exported: p.exported, copies: [...new Set(same)] });
+  }
+  const quiet: string[] = [];
+  for (const p of a.paths) if (derived(p)?.key === "examples") {
+    const folder = p.split("/").slice(0, -1).join("/");
+    const pattern = `^${folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`;
+    if (!quiet.includes(pattern)) quiet.push(pattern);
+  }
+  let withExtension = 0;
+  let without = 0;
+  for (const [from, facts] of ctx.modules) {
+    const hasExt = ctx.extractorsByFile.get(from)?.hasImportExtension;
+    if (hasExt === undefined) continue;
+    for (const i of facts.imports) {
+      if (!i.spec.startsWith(".")) continue;
+      if (hasExt(i.spec)) withExtension++;
+      else without++;
+    }
+  }
+  const direct = new Map<string, string[]>();
+  const typeDirect = new Map<string, string[]>();
+  const known = new Set(a.paths);
+  for (const [from, facts] of ctx.modules) {
+    direct.set(from, [...new Set([...facts.imports.filter((i) => !i.typeOnly).map((i) => i.spec), ...(facts.dynamic ?? [])].map((spec) => resolveImportOf(ctx, known, from, spec)).filter((t): t is string => t !== undefined))]);
+    const tDeps = [...new Set(facts.imports.filter((i) => i.typeOnly).map((i) => resolveImportOf(ctx, known, from, i.spec)).filter((t): t is string => t !== undefined))];
+    if (tDeps.length > 0) typeDirect.set(from, tDeps);
+  }
+  const namedListKeysByPkg = new Set(lists.filter((l) => l.unnamed !== true).map((l) => `${packageOf(l.file)}\u0000${[...l.members].sort().join("\u0000")}`));
+  const universes: AdviceUniverse[] = [];
+  const seenUniverse = new Set<string>();
+  for (const u of ctx.universes) {
+    if (!live(u.file) || STORY_OR_MOCK.test(u.file)) continue;
+    if (u.members.every((m) => ownerOf(m, a.packages, a.platform) !== undefined)) continue;
+    if (rarity.shared(u.members, 2) < RARITY_MIN) continue;
+    const pkg = packageOf(u.file);
+    const memberKey = [...u.members].sort().join("\u0000");
+    if (namedListKeysByPkg.has(`${pkg}\u0000${memberKey}`)) continue;
+    const dedupeKey = `${u.kind}\u0000${u.file}\u0000${u.name}`;
+    if (seenUniverse.has(dedupeKey)) continue;
+    seenUniverse.add(dedupeKey);
+    const tDeps = u.kind === "keys" ? typeDirect.get(u.file) : undefined;
+    universes.push({ ...u, ...(tDeps === undefined ? {} : { typeDeps: tDeps }) });
+  }
+  const reader = (files: readonly string[]): Map<string, string> => readAll(ctx.root, ctx.rev, files);
+  const programs = ctx.activeExtractors.flatMap((ex) => ex.programs?.(ctx.root, ctx.rev, a.paths, ctx.isTest, reader) ?? []);
+  const runs = [...new Set(ctx.activeExtractors.flatMap((ex) => ex.scriptsRun?.(ctx.root, ctx.rev, a.paths, reader) ?? []))].sort();
+  const boundaries = adviceBoundariesOf(a.paths, direct, reader, a.testFolders);
+  return {
+    version: ADVICE_VERSION,
+    commit: a.commit,
+    importsOf: Object.fromEntries([...direct].filter(([, to]) => to.length > 0)),
+    programs,
+    runs,
+    factLike: [...a.texts].filter(([file, text]) => ctx.modules.has(file) && live(file) && mostlyFacts(text, file)).map(([file]) => file),
+    factModules: [...ctx.modules].filter(([file, facts]) => facts.factsOnly === true && live(file)).map(([file]) => file),
+    packageDirs,
+    ...(boundaries === undefined ? {} : { boundaries }),
+    at: new Date().toISOString(),
+    importExtension: withExtension >= without,
+    testFolders: [...a.testFolders],
+    quiet: quiet.slice(0, 200),
+    constants,
+    lists,
+    rules,
+    parsers,
+    ...(a.migrations.length === 0 ? {} : { migrations: [...a.migrations] }),
+    ...(universes.length === 0 ? {} : { universes }),
+    ...(a.precedent === undefined ? {} : { precedent: a.precedent }),
+  };
+}
+
+const GENERATED_NAME = /(?:\.gen|(?:^|[/._-])generated)\.[^/.]+$/;
+
+/** Compact component boundary snapshot derived from the repo's specs and direct file imports, for layer-aware Mirrors write-time advice. */
+function adviceBoundariesOf(paths: readonly string[], direct: ReadonlyMap<string, readonly string[]>, reader: (files: readonly string[]) => Map<string, string>, testFolders: readonly string[]): AdviceBoundaries | undefined {
+  const excludedDir = (file: string): boolean => {
+    const parts = file.split("/").slice(0, -1);
+    return parts.some((seg) => seg === "fixtures" || testFolders.includes(seg));
+  };
+  const specFiles = paths.filter((p) => p.endsWith(".spec.md") && !excludedDir(p));
+  if (specFiles.length < 2) return undefined;
+  const texts = reader(specFiles);
+  let layers: Record<string, string[]> | undefined;
+  let layersDepth = Number.POSITIVE_INFINITY;
+  const components: AdviceBoundaries["components"] = [];
+  for (const file of [...specFiles].sort()) {
+    const text = texts.get(file);
+    if (text === undefined) continue;
+    const parsed = parseSpec(text, file);
+    const folder = posix.dirname(file);
+    const depth = folder === "." ? 0 : folder.split("/").length;
+    if (parsed.layers !== undefined && parsed.layers.length > 0 && depth < layersDepth) {
+      layersDepth = depth;
+      layers = Object.fromEntries(parsed.layers.map((l) => [l.name, [...l.allows]]));
+    }
+    components.push({
+      folder,
+      ...(parsed.layer === undefined ? {} : { layer: parsed.layer }),
+      ...(parsed.exposes === undefined ? {} : { exposes: [...parsed.exposes] }),
+    });
+  }
+  if (components.length < 2) return undefined;
+  components.sort((a, b) => a.folder.localeCompare(b.folder));
+  const ownerOf = (file: string): string | undefined => {
+    let best: string | undefined;
+    for (const c of components) {
+      const inside = c.folder === "." || file === c.folder || file.startsWith(c.folder + "/");
+      if (!inside) continue;
+      if (best === undefined || c.folder.length > best.length) best = c.folder;
+    }
+    return best;
+  };
+  const compAdj = new Map<string, Set<string>>();
+  for (const [from, targets] of direct) {
+    const fc = ownerOf(from);
+    if (fc === undefined) continue;
+    for (const to of targets) {
+      const tc = ownerOf(to);
+      if (tc === undefined || tc === fc) continue;
+      const set = compAdj.get(fc) ?? new Set<string>();
+      set.add(tc);
+      compAdj.set(fc, set);
+    }
+  }
+  const componentImports = Object.fromEntries([...compAdj.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, [...v].sort()]));
+  return { ...(layers === undefined ? {} : { layers }), components, componentImports };
+}
+const GENERATED_HEAD = /@generated|auto-?generated|do not (?:edit|modify)|automatically generated|(?:is|was|has been) generated|generated (?:by|using|with|from) /i;
+
+function leadingComment(text: string): string {
+  const out: string[] = [];
+  for (const line of text.split("\n", 20)) {
+    if (/^\s*(?:\/\/|\/\*|\*|#!|#|$)/.test(line)) out.push(line);
+    else break;
+  }
+  return out.join("\n");
+}
+
+const EXAMPLE_FOLDER = /^(?:examples?|example-[\w.-]+|playgrounds?|demos?)$/;
+
+function derivedClasses(root: string, rev: string, paths: readonly string[], texts: ReadonlyMap<string, string>, imports: ReadonlyMap<string, readonly ImportFact[]>): { derived: (file: string) => { key: "generated" | "migrations" | "examples"; entry: string } | undefined; packages: Set<string> } {
+  const manifests = paths.filter((p) => basename(p) === "package.json" && !p.includes("node_modules/"));
+  const packages = new Set<string>();
+  const manifestDirs = new Set(manifests.map((m) => dirname(m)));
+  for (const [, text] of readAll(root, rev, manifests)) {
+    try {
+      const json = JSON.parse(text) as Record<string, unknown>;
+      if (typeof json["name"] === "string") packages.add(json["name"]);
+      for (const key of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+        const deps = json[key];
+        if (deps !== null && typeof deps === "object") for (const name of Object.keys(deps)) packages.add(name);
+      }
+    } catch {
+      // Unparseable manifest names no package.
+    }
+  }
+  const exampleOf = (file: string): string | undefined => {
+    const parts = file.split("/");
+    let own: string | undefined;
+    for (let d = dirname(file); d !== "." && d !== ""; d = dirname(d)) if (manifestDirs.has(d)) {
+      own = d;
+      break;
+    }
+    if (own === undefined) return undefined;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const folder = parts.slice(0, i + 1).join("/");
+      if (EXAMPLE_FOLDER.test(parts[i]!) && (own === folder || own.startsWith(`${folder}/`))) return folder;
+    }
+    return undefined;
+  };
+  const examples = new Map<string, string | undefined>();
+  const imported = new Set<string>();
+  for (const [from, list] of imports) for (const i of list) if (i.to !== undefined) imported.add(`${from}\u0000${i.to}`);
+  const usedOutside = (folder: string): boolean => [...imported].some((pair) => {
+    const [from, to] = pair.split("\u0000") as [string, string];
+    return to.startsWith(`${folder}/`) && !from.startsWith(`${folder}/`);
+  });
+  const outsideUse = new Map<string, boolean>();
+  const derived = (file: string): { key: "generated" | "migrations" | "examples"; entry: string } | undefined => {
+    if (GENERATED_NAME.test(file) || GENERATED_HEAD.test(leadingComment(texts.get(file) ?? ""))) return { key: "generated", entry: "a generated file" };
+    if (isMigrationPath(file)) return { key: "migrations", entry: "a numbered migration" };
+    if (!examples.has(file)) examples.set(file, exampleOf(file));
+    const folder = examples.get(file);
+    if (folder === undefined) return undefined;
+    if (!outsideUse.has(folder)) outsideUse.set(folder, usedOutside(folder));
+    return outsideUse.get(folder) === true ? undefined : { key: "examples", entry: `${folder}/` };
+  };
+  return { derived, packages };
+}
+
+function standingBy(commits: readonly Commit[]): (needles: readonly string[], files: readonly string[]) => number {
+  const ordered = [...commits].reverse();
+  const index = new Map(ordered.map((c, i) => [c.sha, i]));
+  return (needles, files) => {
+    const want = Math.min(2, needles.length);
+    if (want === 0) return 4;
+    const names = (l: string): boolean => needles.filter((n) => l.includes(n)).length >= want;
+    const touches = files.map((f) => ordered.filter((c) => {
+      const d = c.files.get(f);
+      return d !== undefined && (d.added.some(names) || d.removed.some(names));
+    }).map((c) => index.get(c.sha)!));
+    if (touches.some((t) => t.length === 0)) return 4;
+    const born = Math.max(...touches.map((t) => t[0]!));
+    const later = touches.map((t) => new Set(t.filter((i) => i > born)));
+    const all = new Set(later.flatMap((s) => [...s]));
+    if (all.size === 0) return 4;
+    return [...all].some((i) => later.some((s) => !s.has(i))) ? 2 : 3;
+  };
 }
 
 function history(findings: Working[], commits: readonly Commit[], u: Universes): void {
@@ -780,21 +1192,19 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     return re;
   };
 
-  /** The commits that added the member to the set: a line naming it appeared where the set lives, and none naming it left. */
   const growth = (s: NameSet, member: string): string[] => {
     const out: string[] = [];
     for (const c of commits) {
       if (s.form === "folder") {
         if (c.files.get(`${s.file}/${member}`)?.created === true) out.push(c.sha);
       } else if (s.form === "closure") {
-        // The closure grew by the member when a file of the closure began importing it.
         const files = u.closureFiles.get(s.id);
         const target = files?.get(member);
         if (files === undefined || target === undefined) continue;
         const within = new Set(files.values());
         for (const [path, d] of c.files) {
           if (!within.has(path) || path === target) continue;
-          if (d.added.some((l) => /^\s*(import|export)\b.*from\s+["']/.test(l) && !/^\s*(import|export)\s+type\b/.test(l) && l.includes(`/${basename(target)}"`))) {
+          if (d.added.some((l) => /^\s*(import|export|from|use)\b/.test(l) && !/^\s*(import|export)\s+type\b/.test(l) && (l.includes(`/${basename(target)}"`) || l.includes(basename(target, extname(target)))))) {
             out.push(c.sha);
             break;
           }
@@ -821,7 +1231,6 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     const key = `${s.id}:${member}`;
     let out = cache.get(key);
     if (out === undefined) {
-      // The member as the set spells it, when matching used the stripped form.
       const i = raw.indexOf(member);
       out = growth(s, i >= 0 ? s.members[i] ?? member : member);
       cache.set(key, out);
@@ -829,7 +1238,6 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     return out;
   };
 
-  /** The commits that added most of a set at once: where it was written, or copied, not where it was kept. */
   const births = (s: NameSet, view: readonly string[]): Set<string> => {
     const counts = new Map<string, number>();
     for (const m of view) for (const c of grown(s, m, view)) counts.set(c, (counts.get(c) ?? 0) + 1);
@@ -844,10 +1252,8 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     for (const m of f.shared) {
       const ga = grown(f.a, m, view(f.a, m));
       const gb = grown(f.b, m, view(f.b, m));
-      // Grew by the same name in the same commit, which was the birth of neither: someone kept them together.
       const both = ga.filter((c) => gb.includes(c) && !bornA.has(c) && !bornB.has(c));
       for (const c of both) if (!h.together.includes(c)) h.together.push(c);
-      // Grew by the same name in different commits, neither a birth: someone caught one up to the other.
       const keptBy = (g: string[], born: Set<string>): boolean => g.some((c) => !born.has(c));
       if (both.length === 0 && keptBy(ga, bornA) && keptBy(gb, bornB) && !ga.some((c) => gb.includes(c))) h.lagged.push(m);
     }
@@ -875,7 +1281,6 @@ function rank(findings: Working[], find: (i: number) => number): Working[][] {
     const historyScore = h === undefined ? 0 : 4 * Math.min(h.together.length, 5) + 2 * Math.min(h.lagged.length, 5);
     const every = [f.a, f.b, ...f.copiesA, ...f.copiesB];
     const literalFiles = new Set(every.filter((s) => !DERIVED.has(s.form)).map((s) => s.file));
-    // A copy in another file is out of the editor's sight; one beside it is not.
     const spread = literalFiles.size > 1 || every.some((s) => DERIVED.has(s.form)) ? 1 : 0.5;
     const copies = Math.max(0, new Set(every).size - 2);
     f.score = overlapScore * spread * (1 + 0.25 * Math.min(copies, 4)) + historyScore;
@@ -883,7 +1288,6 @@ function rank(findings: Working[], find: (i: number) => number): Working[][] {
     f.historyScore = historyScore;
   }
   findings.sort((x, y) => y.score - x.score);
-  // Only a close pairing of two hand-kept lists joins groups; a universe or a loose overlap would chain everything.
   const groupParent = new Map<number, number>();
   const groupFind = (i: number): number => {
     const p = groupParent.get(i) ?? i;
@@ -903,103 +1307,279 @@ function rank(findings: Working[], find: (i: number) => number): Working[][] {
     const k = groupFind(find(f.a.id));
     groups.set(k, [...(groups.get(k) ?? []), f]);
   }
-  // Findings are sorted, so each group's first is its strongest.
   return [...groups.values()].sort((x, y) => y[0]!.score - x[0]!.score);
 }
 
 function refOf(s: NameSet, u: Universes): SetRef {
   const closure = u.closureOf.get(s.id);
-  return { file: s.file, line: s.line, name: s.name, form: s.form, checked: s.checked, members: s.members, ...(closure === undefined ? {} : closure) };
+  return { file: s.file, line: s.line, name: s.name, form: s.form, checked: s.checked, members: s.members, ...(closure === undefined ? {} : closure), ...(s.type === undefined ? {} : { type: s.type }), ...(s.record === true ? { record: true } : {}), ...(s.elementType === undefined ? {} : { elementType: s.elementType }), ...(s.context === undefined ? {} : { context: s.context }) };
 }
 
 const round = (n: number): number => Math.round(n * 100) / 100;
 
 /**
- * The reading at one revision (HEAD by default), from git objects alone.
- * Throws MirrorUnable when the root is no git repository, the revision is
- * unknown, or the compiler's parser is not installed.
+ * The default mirror reading at one revision (HEAD by default), from git
+ * objects alone, delegating per-language extraction to each language plugin's
+ * `syntax.mirrors` slot.
+ */
+export async function readMirrorsCore(root: string, options: MirrorOptions = {}): Promise<MirrorReading> {
+  let declared: readonly DeclaredLanguage[] = [];
+  let testFolders: readonly string[] = DEFAULT_TEST_FOLDERS;
+  try {
+    const enforcement = readEnforcementConfig(root);
+    declared = enforcement.declared;
+    testFolders = enforcement.testFolders;
+  } catch {
+    // An unreadable config is reported by the commands that read it; fall back to bundled defaults.
+  }
+
+  return await forProject(root, async () => {
+    const t0 = performance.now();
+    const phases: Record<string, number> = {};
+    let mark = t0;
+    const phase = (name: string): void => {
+      const now = performance.now();
+      phases[name] = Math.round(now - mark);
+      mark = now;
+    };
+    const rev = options.rev ?? "HEAD";
+    let commit: string;
+    try {
+      commit = git(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]).toString("utf8").trim();
+    } catch {
+      throw new MirrorUnable(`no commit at ${rev}: the mirror reading reads git objects, so it needs a git repository with that revision`);
+    }
+    phase("load");
+
+    const config = configAt(root, commit);
+    const ignored = new Set([...ALWAYS_IGNORED, ...ignoredAt(config)]);
+    const exclusions = exclusionsOf(config);
+    const isIgnored = (p: string): boolean => underIgnored(p, ignored);
+    const paths: string[] = [];
+    for (const entry of git(root, ["ls-tree", "-r", "-z", commit]).toString("utf8").split("\0")) {
+      const tab = entry.indexOf("\t");
+      if (tab < 0) continue;
+      const path = entry.slice(tab + 1);
+      if (!isIgnored(path)) paths.push(path);
+    }
+
+    const isTest = (file: string): boolean => FIXTURE.test(file) || isTestPath(file, testFolders);
+    const manifests = paths.filter((p) => basename(p) === MANIFEST && !isTest(p));
+
+    const codeFiles = new Set<string>();
+    const extractorsByFile = new Map<string, MirrorExtractor>();
+    const activeExtractorSet = new Set<MirrorExtractor>();
+    const unread: Record<string, number> = {};
+
+    for (const p of paths) {
+      const lang = languageOfFile(p);
+      if (lang !== undefined) {
+        const extractor = syntaxOf(lang, "mirrors");
+        const accepted = extractor !== undefined && syntaxOf(lang, "mirrorsAdvice")?.acceptsFile?.(p) !== false;
+        if (accepted && extractor !== undefined) {
+          codeFiles.add(p);
+          extractorsByFile.set(p, extractor);
+          activeExtractorSet.add(extractor);
+        } else {
+          unread[extname(p)] = (unread[extname(p)] ?? 0) + 1;
+        }
+      } else if (declaredLanguageOf(p, declared) !== undefined) {
+        unread[extname(p)] = (unread[extname(p)] ?? 0) + 1;
+      }
+    }
+
+    const wanted = [...paths.filter((p) => codeFiles.has(p) || (DOC_FILE.test(p) && READ_DOC.test(p))), ...manifests];
+    const texts = readAll(root, commit, wanted);
+    phase("read");
+
+    const activeExtractors = [...activeExtractorSet];
+    const ctx: Context = {
+      root,
+      rev: commit,
+      sets: [],
+      modules: new Map(),
+      values: new Map(),
+      typed: new Set(),
+      untyped: new Set(),
+      shapes: new Map(),
+      isTest,
+      counts: new Counts(),
+      chains: [],
+      parsers: [],
+      declarations: new Map(),
+      effects: [],
+      universes: [],
+      codeFiles,
+      extractorsByFile,
+      activeExtractors,
+    };
+
+    for (const [file, text] of texts) {
+      const extractor = extractorsByFile.get(file);
+      if (extractor !== undefined) {
+        const facts = await extractor.extract({ root, file, text, isTest: isTest(file) });
+        mergeFileFacts(ctx, file, facts);
+      } else if (basename(file) === MANIFEST) readManifest(ctx, file, text);
+      else readDoc(ctx, file, text);
+    }
+    phase("candidates");
+
+    const platform = new Set<string>();
+    const prior = new Counts();
+    for (const ex of activeExtractors) {
+      if (ex.platform !== undefined) for (const s of ex.platform(root)) platform.add(s);
+      if (ex.prior !== undefined) for (const w of ex.prior()) prior.add(w);
+    }
+    // When no active language extractor shipped a background vocabulary prior, fall back to any registered language plugin's prior so small non-TS repos still weigh common programming words accurately.
+    if (prior.total === 0) {
+      for (const lang of activeLanguages()) {
+        const ex = syntaxOf(lang, "mirrors");
+        if (ex?.prior !== undefined) {
+          for (const w of ex.prior()) prior.add(w);
+          if (prior.total > 0) break;
+        }
+      }
+    }
+
+    const u = universes(ctx, paths);
+    phase("universes");
+    const { findings, find } = match(ctx, u, options.all === true);
+    phase("matching");
+    const commits = options.history === false ? undefined : (await readCommits(root, commit, [...ignored])).commits;
+    if (commits !== undefined) {
+      history(findings, commits, u);
+      phase("history");
+    }
+    const ranked = rank(findings, find);
+    phase("ranking");
+
+    const groups: Group[] = ranked.map((fs, i) => ({
+      rank: i + 1,
+      score: round(fs[0]!.score),
+      overlapScore: round(Math.max(...fs.map((f) => f.overlapScore))),
+      historyScore: round(Math.max(...fs.map((f) => f.historyScore))),
+      findings: fs.map((f) => ({
+        a: refOf(f.a, u),
+        b: refOf(f.b, u),
+        verdict: f.verdict,
+        shared: f.shared,
+        onlyA: f.onlyA,
+        onlyB: f.onlyB,
+        ...(f.union === undefined ? {} : { union: refOf(f.union, u) }),
+        jaccard: round(f.jaccard),
+        containment: round(f.containment),
+        score: round(f.score),
+        overlapScore: round(f.overlapScore),
+        historyScore: round(f.historyScore),
+        copies: [...f.copiesA, ...f.copiesB].filter((c) => c !== f.a && c !== f.b).map((c) => refOf(c, u)),
+        ...(f.history === undefined ? {} : { history: f.history }),
+      })),
+    }));
+    const tracked = new Set(paths);
+    const imports = new Map<string, ImportFact[]>();
+    for (const [file, facts] of ctx.modules) {
+      if (!isTest(file)) imports.set(file, facts.imports.map((i) => ({ to: resolveImportOf(ctx, tracked, file, i.spec), names: i.names, typeOnly: i.typeOnly })));
+    }
+    const pairs = (options.all === true ? findings : match(ctx, u, true).findings).flatMap((f) => {
+      const first = { a: refOf(f.a, u), b: refOf(f.b, u), shared: f.shared, onlyA: f.onlyA, onlyB: f.onlyB, jaccard: f.jaccard };
+      if (f.onlyA.length > 0 || f.onlyB.length > 0) return [first];
+      const all = [...new Set([f.a, f.b, ...f.copiesA, ...f.copiesB])].filter((c) => !DERIVED.has(c.form)).slice(0, 24);
+      const more = all.flatMap((x, i) => all.slice(i + 1).filter((y) => !(x === f.a && y === f.b) && !(x === f.b && y === f.a)).map((y) => ({ a: refOf(x, u), b: refOf(y, u), shared: f.shared, onlyA: [], onlyB: [], jaccard: 1 })));
+      return [first, ...more];
+    });
+    const { derived, packages } = derivedClasses(root, commit, paths, texts, imports);
+    const namedSets = ctx.sets
+      .filter((s) => s.topLevel === true && (s.form === "array" || s.form === "set") && s.members.length >= 2 && !isTest(s.file))
+      .map((s) => ({ file: s.file, line: s.line, name: s.name, members: s.members, exported: s.exported === true }));
+    const rarity = new Rarity(ctx.counts, prior);
+    const { restatements, held, testNamed, unnamed, excluded, declared: differ } = restatementsOf({
+      pairs,
+      values: ctx.values,
+      typed: ctx.typed,
+      tests: new Map([...texts].filter(([file]) => !DOC_FILE.test(file) && isTest(file) && !FIXTURE.test(file))),
+      imports,
+      untyped: ctx.untyped,
+      plugins: manifests.map((m) => dirname(m)),
+      manifests: new Set(manifests),
+      declared: declaredMirrors(texts, tracked),
+      shapes: ctx.shapes,
+      exclusions,
+      rarity,
+      parsers: ctx.parsers,
+      chains: ctx.chains,
+      namedSets,
+      declarations: ctx.declarations,
+      derived,
+      packages,
+      platform,
+      languageOf: (file) => languageOfFile(file),
+      ...(commits === undefined ? {} : { standingOf: standingBy(commits) }),
+    });
+    phase("restatements");
+    const symCallers = new Map<string, Set<string>>();
+    for (const [from, list] of imports) {
+      for (const imp of list) {
+        if (imp.to === undefined || imp.typeOnly === true) continue;
+        for (const name of imp.names) {
+          const key = `${imp.to}::${name}`;
+          let set = symCallers.get(key);
+          if (set === undefined) {
+            set = new Set();
+            symCallers.set(key, set);
+          }
+          set.add(from);
+        }
+      }
+    }
+    const symCallerCounts = new Map([...symCallers].map(([k, s]) => [k, s.size]));
+    const liveProdFiles = [...ctx.modules.keys()].filter((f) => !isTest(f) && derived(f) === undefined);
+    const liveEffects = ctx.effects.filter((e) => derived(e.file) === undefined);
+    const motifs = effectMotifsOf(liveEffects, symCallerCounts, liveProdFiles.length);
+    const wantMigrations = options.migrations ?? options.history !== false;
+    const tsconfigs = wantMigrations ? readAll(root, commit, paths.filter((p) => basename(p) === "tsconfig.json" && !isTest(p))) : undefined;
+    const mig = wantMigrations ? await readMigrations(root, commit, paths, { isIgnored: (file) => underIgnored(file, ignored), ...(tsconfigs === undefined || tsconfigs.size === 0 ? {} : { tsconfigs }) }) : { arrows: [] };
+    phase("paradigms");
+    const precedent = testNamed[0]?.test;
+    const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform, rarity, ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows), restatements });
+    phase("advice");
+    return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: codeFiles.size, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: rulesDigest(root, { register: false }), migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
+  });
+}
+
+/** The bundled default MirrorsProvider: what `plugins/mirrors/` exports and `extends: "mirrors"` wraps. */
+export function defaultMirrorsProvider(): MirrorsProvider {
+  return {
+    read: readMirrorsCore,
+    advise: adviceForProvider,
+  };
+}
+
+/**
+ * The reading at one revision (HEAD by default), routed through the project's
+ * configured Mirrors provider (`provides: { mirrors: true }`) and wrappers
+ * (`extends: "mirrors"`) when present, else `readMirrorsCore`.
  */
 export async function readMirrors(root: string, options: MirrorOptions = {}): Promise<MirrorReading> {
-  const t0 = performance.now();
-  const phases: Record<string, number> = {};
-  let mark = t0;
-  const phase = (name: string): void => {
-    const now = performance.now();
-    phases[name] = Math.round(now - mark);
-    mark = now;
-  };
-  const rev = options.rev ?? "HEAD";
-  let commit: string;
   try {
-    commit = git(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]).toString("utf8").trim();
+    readEnforcementConfig(root);
   } catch {
-    throw new MirrorUnable(`no commit at ${rev}: the mirror reading reads git objects, so it needs a git repository with that revision`);
+    // Unreadable config falls back to bundled defaults inside readMirrorsCore.
   }
-  let ts: Ts;
-  try {
-    const loaded = (await import("typescript")) as Ts & { default?: Ts };
-    ts = loaded.default ?? loaded;
-  } catch {
-    throw new MirrorUnable("the TypeScript compiler is not installed (an optional dependency): the mirror reading parses with it; npm install --save-dev typescript");
-  }
-  phase("load");
-
-  // The one rule every walk applies to the ignore list (underIgnored), over the config as it stood at the revision.
-  const ignored = new Set([...ALWAYS_IGNORED, ...ignoredAt(root, commit)]);
-  const isIgnored = (p: string): boolean => underIgnored(p, ignored);
-  const paths = git(root, ["ls-tree", "-r", "-z", "--name-only", commit]).toString("utf8").split("\0").filter((p) => p !== "" && !isIgnored(p));
-  const wanted = paths.filter((p) => (CODE_FILE.test(p) && !p.endsWith(".d.ts")) || (DOC_FILE.test(p) && READ_DOC.test(p)));
-  // No silent skip: a file in a language the reading does not parse is counted, so a Python project learns its code went unread.
-  const unread: Record<string, number> = {};
-  // A language the config declares (its language server answers chokepoint checks) is code the reading leaves unread too.
-  let declared: readonly DeclaredLanguage[] = [];
-  try {
-    declared = readEnforcementConfig(root).declared;
-  } catch {
-    // An unreadable config is reported by the commands that read it; the count then names the built-in languages alone.
-  }
-  for (const p of paths) if (!CODE_FILE.test(p) && (languageOfFile(p) !== undefined || declaredLanguageOf(p, declared) !== undefined)) unread[extname(p)] = (unread[extname(p)] ?? 0) + 1;
-  const texts = readAll(root, commit, wanted);
-  phase("read");
-
-  const ctx: Context = { ts, root, rev: commit, sets: [], modules: new Map() };
-  for (const [file, text] of texts) {
-    if (CODE_FILE.test(file)) readCode(ctx, file, text);
-    else readDoc(ctx, file, text);
-  }
-  phase("candidates");
-  const u = universes(ctx, paths);
-  phase("universes");
-  const { findings, find } = match(ctx, u, options.all === true);
-  phase("matching");
-  if (options.history !== false) {
-    history(findings, readCommits(root, commit, [...ignored]), u);
-    phase("history");
-  }
-  const ranked = rank(findings, find);
-  phase("ranking");
-
-  const groups: Group[] = ranked.map((fs, i) => ({
-    rank: i + 1,
-    score: round(fs[0]!.score),
-    overlapScore: round(Math.max(...fs.map((f) => f.overlapScore))),
-    historyScore: round(Math.max(...fs.map((f) => f.historyScore))),
-    findings: fs.map((f) => ({
-      a: refOf(f.a, u),
-      b: refOf(f.b, u),
-      verdict: f.verdict,
-      shared: f.shared,
-      onlyA: f.onlyA,
-      onlyB: f.onlyB,
-      ...(f.union === undefined ? {} : { union: refOf(f.union, u) }),
-      jaccard: round(f.jaccard),
-      containment: round(f.containment),
-      score: round(f.score),
-      overlapScore: round(f.overlapScore),
-      historyScore: round(f.historyScore),
-      copies: [...f.copiesA, ...f.copiesB].filter((c) => c !== f.a && c !== f.b).map((c) => refOf(c, u)),
-      ...(f.history === undefined ? {} : { history: f.history }),
-    })),
-  }));
-  return { rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: wanted.filter((p) => CODE_FILE.test(p)).length, unread, groups };
+  return await forProject(root, async () => {
+    const swap = mirrorsSwapPlugin(root);
+    const extenders = mirrorsExtenderPlugins(root);
+    if (swap === undefined && extenders.length === 0) return readMirrorsCore(root, options);
+    let provider: MirrorsProvider = defaultMirrorsProvider();
+    if (swap !== undefined) {
+      const mod = await moduleOf(swap);
+      if (typeof mod.mirrors !== "function") throw new MirrorUnable(`plugin ${swap.name} provides mirrors but its module exports no mirrors factory`);
+      provider = mod.mirrors({ root, base: provider });
+    }
+    for (const ext of extenders) {
+      const mod = await moduleOf(ext);
+      if (typeof mod.mirrors !== "function") throw new MirrorUnable(`plugin ${ext.name} extends mirrors but its module exports no mirrors factory`);
+      provider = mod.mirrors({ root, base: provider });
+    }
+    return provider.read(root, options);
+  });
 }

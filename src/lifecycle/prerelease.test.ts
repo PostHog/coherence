@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { prereleaseProblems, repositoryOf } from "./prerelease.ts";
-import { execFileSync, spawnSync } from "./work-meter.ts";
+import { execFileSync, spawnSync } from "../core/index.ts";
 
 const fixtures: string[] = [];
 after(() => {

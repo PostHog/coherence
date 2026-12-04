@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
-import { LANGUAGE_DUTIES } from "./check.ts";
+import { LANGUAGE_DUTIES, SYNTAX_SLOT_VERIFICATION } from "./check/check.ts";
 import { parsedOf, syntaxOf } from "./languages.ts";
 import { ADAPTER_METHODS, INTERFACE_FACTS, MANIFEST_KEYS, PLUGIN_API, SYNTAX_SLOTS, TREE_SITTER_KEYS, type PluginManifest } from "./plugin.ts";
 import { BUNDLED_DIR, readManifest } from "./registry.ts";
@@ -47,6 +47,15 @@ test("docs/plugins.md's tables list exactly what the code holds: the duties plug
   assert.deepEqual(sorted(tableNames("Duty")), sorted(LANGUAGE_DUTIES), "the duty table");
   assert.deepEqual(sorted(tableNames("Key")), sorted(MANIFEST_KEYS), "the manifest key table, the first headed Key");
   assert.deepEqual(sorted(tableNames("Slot")), sorted(SYNTAX_SLOTS), "the syntax slot table");
+  assert.deepEqual(sorted(Object.keys(SYNTAX_SLOT_VERIFICATION)), sorted(SYNTAX_SLOTS), "every syntax slot is accounted for in SYNTAX_SLOT_VERIFICATION");
+  const exercisingDuties = new Set<string>([...LANGUAGE_DUTIES.filter((d) => d !== "one answer each"), "mirrors", "mirrors slots"]);
+  for (const [slot, entry] of Object.entries(SYNTAX_SLOT_VERIFICATION)) {
+    if (entry.exercisedBy !== null) {
+      assert.ok(exercisingDuties.has(entry.exercisedBy), `syntax slot ${slot} names an exercising duty (${entry.exercisedBy})`);
+    } else {
+      assert.ok(entry.unexercisedReason.trim().length > 0, `unexercised syntax slot ${slot} explains why no duty exercises it`);
+    }
+  }
   // The second Key table is treeSitter's.
   const second = DOC.split("\n").findIndex((l, i, all) => l.trim().startsWith("| Key |") && all.slice(0, i).some((m) => m.trim().startsWith("| Key |")));
   const treeKeys: string[] = [];

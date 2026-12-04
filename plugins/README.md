@@ -11,6 +11,7 @@ config declares, is the plugin's here that provides it.
 | `python` | Python, through Pyright, with tach's module boundaries where a project draws them |
 | `rust` | Rust, through rust-analyzer |
 | `declared` | Any language with a language server, through the server the config declares for it under `languages`: the chokepoint check alone |
+| `mirrors` | Mirrors, hand-list, restatement, migration, and motif reading with write-time advice |
 <!-- /generated -->
 
 Bundled but opt-in: a project runs these only by naming them,
@@ -35,7 +36,7 @@ place:
 
 Each lives in its own folder, `plugins/<name>/plugin.json` beside its modules
 and its `check.json`, the project `coherence plugin check` holds it to. The
-modules import Coherence only through `src/plugins/api.ts`, which the package
+modules import Coherence only through `src/plugins/sdk/api.ts`, which the package
 exports as `@posthog/coherence/plugin`, so `coherence plugin eject <name>`
 can copy one into a project unchanged but for that import. A plugin written
 outside this folder, read from these as an example, imports

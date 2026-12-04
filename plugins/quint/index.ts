@@ -21,7 +21,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
-import { configRecord, type PluginModule, type VerifyRequest, type VerifyResult } from "../../src/plugins/api.ts";
+import { configRecord, type PluginModule, type VerifyRequest, type VerifyResult } from "../../src/plugins/sdk/api.ts";
 import { runQuint, type QuintResult } from "./quint.ts";
 
 export interface QuintConfig {

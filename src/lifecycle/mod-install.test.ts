@@ -15,14 +15,14 @@ import { fileURLToPath } from "node:url";
 import { WRITERS } from "./host-tools.ts";
 import { IGNORE_FILE } from "./install.ts";
 import { installMod, localSettingsPath, MARKETPLACE_FILE, MOD_FOLDER, MOD_ID, MOD_REPOSITORY, modInstalled, type ClaudeRunner } from "./mod-install.ts";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { oldGit } from "../adapters/old-git-fixture.ts";
 
 const OWN_PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (path: string): unknown => JSON.parse(readFileSync(join(OWN_PACKAGE, path), "utf8"));
 
 /** What mods/coherence/hooks/writers.ts holds: generated from host-tools.ts. */
-export const WRITERS_FILE = `// Generated from src/lifecycle/host-tools.ts (WRITERS.claude); src/lifecycle/mod-install.test.ts holds it equal. Do not edit by hand.\nexport const WRITER_TOOLS: readonly string[] = ${JSON.stringify(Object.keys(WRITERS.claude))}\n`;
+export const WRITERS_FILE = `// Generated from src/core/host-tools.ts (WRITERS.claude); src/lifecycle/mod-install.test.ts holds it equal. Do not edit by hand.\nexport const WRITER_TOOLS: readonly string[] = ${JSON.stringify(Object.keys(WRITERS.claude))}\n`;
 
 test("the repository's marketplace lists the mod at the package's version, and the mod's writer tools are host-tools.ts's", () => {
   const path = join(OWN_PACKAGE, MOD_FOLDER, "hooks", "writers.ts");

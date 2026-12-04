@@ -15,21 +15,16 @@
  */
 
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, join, resolve } from "node:path";
 import { PRACTICE_SUFFIX, RECORD_ID, globMatches, parsePractices, type Practice } from "./practice.ts";
 import { keepProjectFiles, nestedFolder, projectFilesUnder, repositoryTop } from "../adapters/project-files.ts";
 import type { Problem } from "./grammar.ts";
-import { loadJournal } from "../journal/store.ts";
-import { loadWork } from "../journal/work.ts";
-import { recordsOnOtherBranches } from "../journal/branches.ts";
-import { missingCommits } from "../journal/commits.ts";
-import type { Decision, Enactment, JournalRecord } from "../journal/record.ts";
+import { loadJournal, loadWork, missingCommits, recordsOnOtherBranches, type Decision, type Enactment, type JournalRecord } from "../records/index.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
+import { PACKAGE_ROOT } from "../core/index.ts";
 
 /** Where Coherence itself is installed: its own checkout, or the package in an adopter. */
-export const COHERENCE_ROOT = resolve(here, "..", "..");
+export const COHERENCE_ROOT = PACKAGE_ROOT;
 
 /** The name an id carries before a kernel practice, as an adopter reads it. */
 export const KERNEL_PREFIX = "coherence:";

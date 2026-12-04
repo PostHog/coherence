@@ -19,68 +19,46 @@
  * session ran on.
  */
 
-import { execFileSync } from "../lifecycle/work-meter.ts";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync, markRefreshDeferred, readerNaming, refreshInBackgroundSlot, SESSION_TOKEN, sessionRefusal, type ToolEvent } from "../core/index.ts";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
-import { withWarmAdapter } from "../enforcement/run.ts";
-import { refreshFoundNoServer, refreshInBackground } from "../readings/scope/gaps.ts";
-import { serverRecorded } from "../enforcement/server.ts";
-import { escapeRegExp } from "../enforcement/totality.ts";
+import type { withWarmAdapter } from "../enforcement/run.ts";
+import { escapeRegExp } from "../core/pure.ts";
 import { configIgnore, fileIdentity, keepProjectFiles, projectListing, underIgnored } from "../adapters/project-files.ts";
-import type { HookInput } from "../lifecycle/hook.ts";
-import { readerNaming } from "../lifecycle/host-tools.ts";
+import {
+  filesRead,
+  filesWritten,
+  loadTraces,
+  parseTraceLine,
+  TRACES_DIR,
+  traceFile,
+  tracesDir,
+  type LoadedTraces,
+  type ReadLine,
+  type SessionTrace,
+  type Snapshot,
+  type TraceLine,
+  type WriteLine,
+} from "../records/index.ts";
 import type { SpecModel } from "../spec/model.ts";
-import { predictClosure, type Instrument } from "./closure.ts";
+import type { Instrument } from "./closure.ts";
 import { toRelative } from "./source.ts";
 
-export const TRACES_DIR = join(".coherence", "traces");
-
-
-const SESSION_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
-export interface ReadLine {
-  kind: "read";
-  at: string;
-  session: string;
-  file: string;
-}
-
-export interface Snapshot {
-  kind: "snapshot";
-  at: string;
-  session: string;
-  commit: string | null;
-  /** The patch: the files the session wrote (a snapshot older than write lines holds the working tree against HEAD, plus untracked). */
-  changed: string[];
-  /** The distinct files the session read before this snapshot. */
-  read: string[];
-  /** The closure predicted for the changed files. */
-  predicted: string[];
-  tokens: number;
-  instrument: Instrument;
-  /** The patch's fingerprint when the snapshot read it; a stop whose fingerprint differs reports this snapshot as of an earlier patch. */
-  fingerprint?: string;
-}
-
-/** Files one tool use wrote: the session's own patch, as the hook saw it, never another session's or a person's edits. */
-export interface WriteLine {
-  kind: "write";
-  at: string;
-  session: string;
-  files: string[];
-}
-
-export type TraceLine = ReadLine | WriteLine | Snapshot;
-
-export function tracesDir(root: string): string {
-  return join(root, TRACES_DIR);
-}
-
-export function traceFile(root: string, session: string): string {
-  if (!SESSION_TOKEN.test(session)) throw new Error(`session "${session}" cannot name a file; use letters, digits, dot, dash, or underscore`);
-  return join(tracesDir(root), `${session}.jsonl`);
-}
+export {
+  filesRead,
+  filesWritten,
+  loadTraces,
+  TRACES_DIR,
+  traceFile,
+  tracesDir,
+  type LoadedTraces,
+  type ReadLine,
+  type SessionTrace,
+  type Snapshot,
+  type TraceLine,
+  type WriteLine,
+};
 
 function append(root: string, line: TraceLine): string {
   const file = traceFile(root, line.session);
@@ -90,7 +68,7 @@ function append(root: string, line: TraceLine): string {
 }
 
 /** The project-relative file a reading tool event read, or undefined when the event read no file under the root. */
-export function readFileOf(root: string, input: HookInput): string | undefined {
+export function readFileOf(root: string, input: ToolEvent): string | undefined {
   // Which tools read, and the field each names its file in, is host-tools.ts's.
   const field = readerNaming(input.tool_name);
   const toolInput = input.tool_input;
@@ -115,7 +93,7 @@ export interface TraceOptions {
  * Record one read from a PostToolUse event. Returns the file recorded, or
  * undefined when the event was not a read of a file under the root.
  */
-export function recordReadTrace(root: string, session: string, input: HookInput, options: TraceOptions = {}): string | undefined {
+export function recordReadTrace(root: string, session: string, input: ToolEvent, options: TraceOptions = {}): string | undefined {
   const file = readFileOf(root, input);
   if (file === undefined) return undefined;
   const at = (options.now ?? (() => new Date()))().toISOString();
@@ -130,18 +108,7 @@ export function recordWriteTrace(root: string, session: string, files: readonly 
   append(root, { kind: "write", at, session, files: [...files] });
 }
 
-/** The distinct files a session's trace says it wrote, sorted. */
-export function filesWritten(root: string, session: string): string[] {
-  const file = traceFile(root, session);
-  if (!existsSync(file)) return [];
-  const found = new Set<string>();
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (line.trim() === "") continue;
-    const parsed = parseLine(line);
-    if (typeof parsed !== "string" && parsed.kind === "write") for (const f of parsed.files) found.add(f);
-  }
-  return [...found].sort();
-}
+
 
 /**
  * The session's own patch at a stop: the files its tool uses wrote that are
@@ -182,75 +149,13 @@ export function patchFiles(root: string): string[] {
   return all.filter((f) => own.has(f) || !existsSync(join(root, f))).sort();
 }
 
-export interface SessionTrace {
-  session: string;
-  reads: ReadLine[];
-  writes: WriteLine[];
-  snapshots: Snapshot[];
-}
 
-export interface LoadedTraces {
-  sessions: SessionTrace[];
-  damaged: { file: string; line: number; reason: string }[];
-}
-
-export function loadTraces(root: string): LoadedTraces {
-  const dir = tracesDir(root);
-  const loaded: LoadedTraces = { sessions: [], damaged: [] };
-  if (!existsSync(dir)) return loaded;
-  for (const name of readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort()) {
-    const session: SessionTrace = { session: name.slice(0, -".jsonl".length), reads: [], writes: [], snapshots: [] };
-    readFileSync(join(dir, name), "utf8").split("\n").forEach((line, index) => {
-      if (line.trim() === "") return;
-      const parsed = parseLine(line);
-      if (typeof parsed === "string") loaded.damaged.push({ file: join(TRACES_DIR, name), line: index + 1, reason: parsed });
-      else if (parsed.kind === "read") session.reads.push(parsed);
-      else if (parsed.kind === "write") session.writes.push(parsed);
-      else session.snapshots.push(parsed);
-    });
-    loaded.sessions.push(session);
-  }
-  return loaded;
-}
-
-function parseLine(line: string): TraceLine | string {
-  let value: unknown;
-  try {
-    value = JSON.parse(line);
-  } catch (error) {
-    return `not JSON (${error instanceof Error ? error.message : String(error)})`;
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return "not a trace line";
-  const record = value as Record<string, unknown>;
-  for (const field of ["kind", "at", "session"]) if (typeof record[field] !== "string") return `missing ${field}`;
-  if (Number.isNaN(Date.parse(record["at"] as string))) return `unreadable time "${String(record["at"])}"`;
-  if (record["kind"] === "read") return typeof record["file"] === "string" ? (value as ReadLine) : "read line names no file";
-  if (record["kind"] === "write") return Array.isArray(record["files"]) && record["files"].every((f) => typeof f === "string") ? (value as WriteLine) : "write line names no files";
-  if (record["kind"] === "snapshot") {
-    for (const field of ["changed", "read", "predicted"]) if (!Array.isArray(record[field])) return `snapshot missing ${field}`;
-    return value as Snapshot;
-  }
-  return `unknown kind "${String(record["kind"])}"`;
-}
-
-/** The distinct files a session's trace says it read, sorted. */
-export function filesRead(root: string, session: string): string[] {
-  const file = traceFile(root, session);
-  if (!existsSync(file)) return [];
-  const found = new Set<string>();
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (line.trim() === "") continue;
-    const parsed = parseLine(line);
-    if (typeof parsed !== "string" && parsed.kind === "read") found.add(parsed.file);
-  }
-  return [...found].sort();
-}
 
 /** The newest snapshot a session's trace holds, or undefined when it holds none. */
 export function lastSnapshot(root: string, session: string): Snapshot | undefined {
   const file = traceFile(root, session);
   if (!existsSync(file)) return undefined;
-  const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "").map(parseLine);
+  const lines = readFileSync(file, "utf8").split("\n").filter((line) => line.trim() !== "").map(parseTraceLine);
   return lines.findLast((line): line is Snapshot => typeof line !== "string" && line.kind === "snapshot");
 }
 
@@ -285,6 +190,7 @@ export async function snapshotTrace(root: string, session: string, options: Snap
   let instrument: Instrument = { language: "unknown", server: "none", reason: options.instrumentReason ?? "no adapter" };
   if (changed.length > 0) {
     try {
+      const { predictClosure } = await import("./closure.ts");
       const closure = await predictClosure(root, changed, { adapter: options.adapter, server: options.server, instrumentReason: options.instrumentReason, model: options.model });
       predicted = closure.entries.map((e) => e.file);
       tokens = closure.tokens;
@@ -313,15 +219,16 @@ export function patchFingerprint(root: string, patch: readonly string[], filesRe
  * server loaded marks its slot so: a later stop on the same patch starts none
  * while no server is recorded, and takes it again once one is.
  */
-export async function snapshotSession(root: string, session: string, door: typeof withWarmAdapter = withWarmAdapter, model?: SpecModel, changed: readonly string[] = sessionPatch(root, session)): Promise<Snapshot | undefined> {
+export async function snapshotSession(root: string, session: string, door?: typeof withWarmAdapter, model?: SpecModel, changed: readonly string[] = sessionPatch(root, session)): Promise<Snapshot | undefined> {
   let foundNoServer = false;
-  const snapshot = await door(root, (adapter, server, reason) => snapshotTrace(root, session, { adapter, server, instrumentReason: reason, changed, model }), {
+  const openDoor = door ?? (await import("../enforcement/run.ts")).withWarmAdapter;
+  const snapshot = await openDoor(root, (adapter, server, reason) => snapshotTrace(root, session, { adapter, server, instrumentReason: reason, changed, model }), {
     onNoServer: () => {
       foundNoServer = true;
       return SNAPSHOT_WITHOUT_SERVER;
     },
   });
-  if (foundNoServer) refreshFoundNoServer(process.pid, snapshotSlot(root, session));
+  if (foundNoServer) markRefreshDeferred(process.pid, snapshotSlot(root, session));
   return snapshot;
 }
 
@@ -337,9 +244,10 @@ export function snapshotSlot(root: string, session: string): string {
  * loaded, and only once a server is recorded for the project. Returns
  * whether one started.
  */
-export function snapshotInBackground(root: string, session: string, fingerprint: string, command: readonly string[]): boolean {
+export async function snapshotInBackground(root: string, session: string, fingerprint: string, command: readonly string[]): Promise<boolean> {
+  const { serverRecorded } = await import("../enforcement/server.ts");
   const ownCommand = new RegExp(`(?:^|\\s)economy\\s+--snapshot\\s+${escapeRegExp(session)}\\s*$`);
-  return refreshInBackground(root, command, fingerprint, Date.now, { path: snapshotSlot(root, session), command: ownCommand, retry: () => serverRecorded(root) });
+  return refreshInBackgroundSlot(root, command, fingerprint, { path: snapshotSlot(root, session), command: ownCommand, retry: () => serverRecorded(root) });
 }
 
 const SNAPSHOT_WITHOUT_SERVER = "no language server was loaded for this project, and a snapshot starts none";

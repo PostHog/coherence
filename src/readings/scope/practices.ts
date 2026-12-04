@@ -12,7 +12,7 @@
  * disagree with them. `query practice` reads the same story.
  */
 
-import { KINDS, WORK_KINDS } from "../../journal/kinds.ts";
+import { KINDS, WORK_KINDS } from "../../records/pure.ts";
 import { slug } from "./html.ts";
 import { ENACTMENT_WINDOW, citesOf, componentOfFile } from "./derive.ts";
 import type { JournalRecord, PracticeTrigger, ScopePractice, ShellState, SpecComponent } from "./model.ts";
@@ -47,6 +47,7 @@ export function whenText(trigger: PracticeTrigger): string {
   if (trigger.kind === "command") return `When you run \`${trigger.words}\``;
   if (trigger.kind === "edit") return `When you edit \`${trigger.glob}\`${trigger.adding ? ` adding \`${trigger.adding}\`` : ""}`;
   if (trigger.kind === "defect") return `When a defect is recorded, classified or closed as \`${trigger.class}\``;
+  if (trigger.kind === "revise") return "When a commit changes code again with no defect or decision recorded";
   return "On purpose";
 }
 
@@ -68,7 +69,7 @@ export function whenYou(practices: readonly Pick<ScopePractice, "id" | "triggers
       lines.set(when, line);
     }
   }
-  const order: Record<PracticeTrigger["kind"], number> = { command: 0, edit: 1, defect: 2, explicit: 3 };
+  const order: Record<PracticeTrigger["kind"], number> = { command: 0, edit: 1, defect: 2, revise: 3, explicit: 4 };
   return [...lines.values()].sort((a, b) => order[a.kind] - order[b.kind] || a.when.localeCompare(b.when));
 }
 

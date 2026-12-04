@@ -27,22 +27,23 @@ import { TypeScriptAdapter } from "../../../plugins/typescript/typescript.ts";
 import { RpcError } from "../../adapters/jsonrpc.ts";
 import { projectFiles } from "../../adapters/project-files.ts";
 import { oldGit } from "../../adapters/old-git-fixture.ts";
-import { COHERENCE_LEXICON } from "../../lifecycle/project.ts";
+import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 import { answerStructure } from "../query/query.ts";
 import { buildScopePage } from "./build.ts";
 import { proposeClosures, renderProposal, type Proposal } from "../../scaffold/control.ts";
-import { callArguments, readComponentInterfaces, switchesOff } from "./component-interfaces.ts";
+import { callArguments, readComponentInterfaces, switchesOff } from "../../structure/index.ts";
 import { predictClosure } from "../../economy/closure.ts";
 import { readInterfaceMap } from "../../observation/interfaces.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 import { parseSpec } from "../../spec/grammar.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
-import { adapterCode, keptLine } from "./kept-answers.ts";
-import { sharedStructureDir } from "./shared-structure.ts";
-import { STRUCTURE_DIR, lastReading, recordReading, structureFingerprint, structureState } from "./gaps.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
+import { adapterCode, keptLine } from "../../structure/index.ts";
+import { sharedStructureDir } from "../../structure/index.ts";
+import { lastReading, recordReading, structureFingerprint, structureState } from "./gaps.ts";
+import { STRUCTURE_DIR } from "../../structure/refresh.ts";
 import { readInterfacesApart } from "./apart.ts";
 import type { InterfaceReading } from "./model.ts";
-import { bothWays, sameMap } from "./both-ways.ts";
+import { bothWays, sameMap } from "../../../bench/interfaces/both-ways.ts";
 import { checked, ROUTED, routedProject } from "./routed-fixture.ts";
 import { scopedUnsettled } from "./scoped-route.ts";
 import { reliefNotes } from "./relief/data.ts";
@@ -799,5 +800,5 @@ test("the kept answers rest on every module the language adapters reach: their e
       assert.ok(held.has(target), `${file} imports ${specifier}, so a change to it may change an answer`);
     }
   }
-  for (const reached of ["adapters/installed.ts", "../plugins/python/tach.ts", "adapters/toml.ts", "adapters/project-config.ts", "lifecycle/work-meter.ts"]) assert.ok(held.has(join(src, reached)), reached);
+  for (const reached of ["adapters/installed.ts", "../plugins/python/tach.ts", "adapters/toml.ts", "adapters/project-config.ts", "core/work-meter.ts"]) assert.ok(held.has(join(src, reached)), reached);
 });
