@@ -468,7 +468,7 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
       coldRunner,
       [
         'import assert from "node:assert/strict";',
-        `import { cli } from ${JSON.stringify(resolve(HERE, "cli-fixture.ts"))};`,
+        `import { cli } from ${JSON.stringify(resolve(HERE, "..", "cli-fixture.ts"))};`,
         "const notStartedLog = [];",
         'globalThis[Symbol.for("coherence.parser.notStarted")] = notStartedLog;',
         "const spec = JSON.parse(process.env.COHERENCE_COLD_CASE);",
