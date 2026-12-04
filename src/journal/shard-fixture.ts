@@ -5,7 +5,7 @@
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { isPacked, sessionOfStoreFile } from "./stores.ts";
+import { isPacked, sessionOfStoreFile } from "../records/index.ts";
 
 /**
  * The session's store files in `dir`, oldest first: by the time of the first

@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { loadRuns, type RunRecord } from "../enforcement/record.ts";
-import { appendWhole } from "../journal/append.ts";
+import { appendWhole } from "../records/index.ts";
 import { loadJournal } from "../journal/store.ts";
-import { storeDir } from "../journal/stores.ts";
+import { storeDir } from "../records/index.ts";
 import { loadWork } from "../journal/work.ts";
 import type { Decision, WorkOrderRecord } from "../journal/record.ts";
 import { RECORD_STORES } from "./project.ts";
@@ -201,7 +201,7 @@ test("install and every session start keep .coherence/.gitattributes: written wh
 });
 
 test("a command that makes .coherence writes its git files with it, so a project without hooks commits only its records; one already there keeps what its adopter left", async () => {
-  const { cli } = await import("./cli-fixture.ts");
+  const { cli } = await import("../cli-fixture.ts");
   const root = fixture("first-command");
   ok(root, "init", "-q");
   writeFileSync(join(root, "coherence.config.json"), JSON.stringify({ language: "typescript" }));

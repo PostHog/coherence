@@ -24,7 +24,7 @@
  */
 
 import { readHowItWorks } from "./how-it-works.ts";
-import { readAllSaid } from "../../lifecycle/hook-said.ts";
+import { readAllSaid } from "../../records/index.ts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -33,7 +33,7 @@ import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { instrumentFor } from "../../adapters/index.ts";
 import { languageDataTable } from "../../plugins/languages.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import type { LoadedPlugin } from "../../plugins/plugin.ts";
 import { loadRuns } from "../../enforcement/record.ts";
 import { loadJournal } from "../../journal/store.ts";

@@ -26,7 +26,7 @@ import { CAUGHT as JOURNAL_CAUGHT } from "../journal/record.ts";
 import { LANGUAGES } from "../adapters/index.ts";
 import { effectiveConfig, registryForLeaf } from "../adapters/project-config.ts";
 import { projectFiles } from "../adapters/project-files.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { HOOK_TIMES_DIR, parseHookTimes, type HookTime } from "./hook-latency.ts";
 import { TELEMETRY_TARGET, TELEMETRY_TIMEOUT_MS, type TelemetryTarget } from "./telemetry-config.ts";

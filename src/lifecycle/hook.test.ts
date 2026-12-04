@@ -19,7 +19,7 @@ import { installedRoot } from "./project.ts";
 import { ATTRIBUTES_FILE, ATTRIBUTES_TEXT, EARLIER_IGNORE_TEXTS, IGNORE_FILE, IGNORE_TEXT } from "./state-files.ts";
 import { PACKAGE_NAME } from "../core/index.ts";
 import { COHERENCE_LEXICON, loadLexicon, rejectedNames, tokenEstimate } from "../lexicon/index.ts";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { gapProject } from "../readings/scope/gaps-fixture.ts";
 import { undeclaredProject } from "../readings/scope/undeclared-fixture.ts";
 import { orientUndeclaredText } from "../structure/index.ts";

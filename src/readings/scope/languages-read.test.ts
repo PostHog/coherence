@@ -23,7 +23,7 @@ import { test } from "node:test";
 import { computeMass, formatMass } from "../../economy/mass.ts";
 import { formatObservationSummary } from "../../observation/observed.ts";
 import { buildObservation } from "../../observation/observe.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { answerStructure } from "../query/query.ts";
 import { readComponentInterfaces } from "../../structure/index.ts";
 import { structureState } from "./gaps.ts";

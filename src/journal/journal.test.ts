@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cli } from "../lifecycle/cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { journalVerbs, type Io } from "./cli.ts";
 import { INSTRUMENT_IS_WRONG, type JournalRecord } from "./record.ts";
 import { onlyFile, sessionText } from "./shard-fixture.ts";

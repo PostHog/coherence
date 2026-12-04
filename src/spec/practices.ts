@@ -19,11 +19,7 @@ import { basename, join, resolve } from "node:path";
 import { PRACTICE_SUFFIX, RECORD_ID, globMatches, parsePractices, type Practice } from "./practice.ts";
 import { keepProjectFiles, nestedFolder, projectFilesUnder, repositoryTop } from "../adapters/project-files.ts";
 import type { Problem } from "./grammar.ts";
-import { loadJournal } from "../journal/store.ts";
-import { loadWork } from "../journal/work.ts";
-import { recordsOnOtherBranches } from "../journal/branches.ts";
-import { missingCommits } from "../journal/commits.ts";
-import type { Decision, Enactment, JournalRecord } from "../journal/record.ts";
+import { loadJournal, loadWork, missingCommits, recordsOnOtherBranches, type Decision, type Enactment, type JournalRecord } from "../records/index.ts";
 
 import { PACKAGE_ROOT } from "../core/index.ts";
 

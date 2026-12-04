@@ -24,12 +24,12 @@ import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { verdictText } from "../spec/report.ts";
 import { loadSeed, shapeNamed } from "../spec/seed.ts";
 import { governedBy } from "./check.ts";
-import { readEnforcementConfig } from "./config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { latencyLines } from "./latency.ts";
 import { RUNS_DIR, appendRefutation, entryKey, latestByEnforcement, loadRuns, type Form, type RefutationRecord, type RunEntry, type RunRecord } from "./record.ts";
 import { performRun, UnknownInvariants, type EachOutcome, type EntryDetail, type RunOutcome } from "./run.ts";
 import { DEFAULT_IDLE_MS, serve, type ServeOptions } from "./server.ts";
-import { gitState } from "../journal/store.ts";
+import { gitState } from "../records/index.ts";
 import { formatObservationSummary } from "../observation/observed.ts";
 
 export const REFUTE_USAGE = '  refute <component>/<name> --broke "<what you changed>" [--session <id>] [--agent <name>] [--timeout <seconds>]   run the bullet\'s totality oracle with the break staged; it must fail, and a detector that does not finish in time (default 600 s) refutes nothing';

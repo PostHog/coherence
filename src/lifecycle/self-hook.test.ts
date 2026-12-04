@@ -409,7 +409,7 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
       [
         'import assert from "node:assert/strict";',
         'import { existsSync, readFileSync } from "node:fs";',
-        `import { cli } from ${JSON.stringify(resolve(HERE, "cli-fixture.ts"))};`,
+        `import { cli } from ${JSON.stringify(resolve(HERE, "..", "cli-fixture.ts"))};`,
         `const repo = ${JSON.stringify(REPO_ROOT)};`,
         `const project = ${JSON.stringify(project)};`,
         `const dangling = ${JSON.stringify(danglingGitProj)};`,

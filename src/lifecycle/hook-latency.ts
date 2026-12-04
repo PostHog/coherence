@@ -12,10 +12,10 @@
 
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { TOOL_HOOKS } from "./hook-events.ts";
 import { fileStemOf, HOOK_TIMES_DIR, PACKAGE_ROOT, parseHookTimes, type HookTime } from "../core/index.ts";
-import { LINE_EXTENSION } from "../journal/stores.ts";
+import { LINE_EXTENSION } from "../records/index.ts";
 
 export { HOOK_TIMES_DIR, parseHookTimes, type HookTime };
 /** The latency budget when the config declares none: the most seconds a tool hook or a stop may take. */

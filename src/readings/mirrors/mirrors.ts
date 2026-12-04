@@ -25,7 +25,7 @@ import { basename, dirname, extname, join, posix } from "node:path";
 import { declaredLanguageOf, type DeclaredLanguage } from "../../adapters/declared-config.ts";
 import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
-import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../enforcement/config.ts";
+import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../records/index.ts";
 import { activeLanguages, forProject, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
 import { MANIFEST } from "../../plugins/plugin.ts";
 import { moduleOf } from "../../plugins/registry.ts";

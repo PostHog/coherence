@@ -36,15 +36,17 @@
  *                     layer of the stack between Coherence's and the project's.
  */
 
-import type { AdapterBounds, LanguageAdapter, Ladder } from "../adapters/adapter.ts";
-import type { DeclaredLanguage } from "../adapters/declared-config.ts";
-import type { EntranceSyntax } from "../adapters/entrance-candidates.ts";
 import type {
+  AdapterBounds,
   AdviceListMatch,
   AdviceOverlayHomes,
   BoundarySource,
+  DeclaredLanguage,
+  EntranceSyntax,
   FileMirrorFacts,
   ImportTarget,
+  Ladder,
+  LanguageAdapter,
   Literal,
   MirrorAdviceInput,
   MirrorAdviceSyntax,

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CONFIG_NAME } from "../core/index.ts";
-import { parsePeerFile } from "./peers.ts";
+import { parsePeerFile } from "../records/index.ts";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 

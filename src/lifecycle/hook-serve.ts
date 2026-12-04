@@ -31,7 +31,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { codeFingerprint } from "../enforcement/code-fingerprint.ts";
+import { codeFingerprint } from "../records/index.ts";
 import { withWarmAdapter } from "../enforcement/run.ts";
 import { isHookEvent, runHook, type EditVerdict, type HookInput, type HookOptions } from "./hook.ts";
 import { coherenceVersion } from "./hook-latency.ts";

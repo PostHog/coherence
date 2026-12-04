@@ -39,7 +39,7 @@ import type { Io } from "../core/index.ts";
 import { writeStructurePreview } from "../readings/scope/build.ts";
 import type { StructurePreview } from "../readings/scope/derive.ts";
 import { loadSeed } from "../spec/seed.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { languagesReadLine, scannedLanguagesRead } from "../structure/pure.ts";
 import { cliName } from "../lifecycle/hook.ts";
 import { BUDGET_FLAG_NAMES, BUDGET_FLAGS, budgetFlags, readComponentInterfaces, readingAdapters } from "../structure/index.ts";

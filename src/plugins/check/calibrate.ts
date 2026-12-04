@@ -19,8 +19,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { LanguageAdapter } from "../../adapters/adapter.ts";
 import { configIgnore } from "../../adapters/project-files.ts";
-import { declarationsOf, sourceFiles } from "../../economy/source.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { declarationsOf, sourceFiles } from "../../adapters/source.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { coreAdapter, forProject } from "../languages.ts";
 
 /** LSP SymbolKind names, by number. */

@@ -7,7 +7,7 @@
 import { CONFIG_FILE, perProcess, real, realpathOr, spawnSync, within } from "../core/index.ts";
 import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { STORE_FOLDERS } from "../journal/stores.ts";
+import { STORE_FOLDERS } from "../records/index.ts";
 import { leafOf, registryOf, under, type Registry } from "../adapters/project-config.ts";
 import { LOCAL_SETTINGS_FILE, SETTINGS_FILE } from "./hosts.ts";
 export { HOST_FOLDER, HOSTS, isHost, LOCAL_SETTINGS_FILE, SETTINGS_FILE, type Host } from "./hosts.ts";

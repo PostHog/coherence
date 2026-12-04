@@ -150,13 +150,13 @@ export type SpecChecklistLine =
 /** The lifecycle state of a bullet and what it lacks, as src/spec derives them: its own types, imported as types, which the bundle strips. */
 export type { State as LifecycleState, Lack } from "../../spec/state.ts";
 import type { State as LifecycleState, Lack } from "../../spec/state.ts";
-import type { HookSaid } from "../../lifecycle/hook-said.ts";
+import type { HookSaid } from "../../records/pure.ts";
 import type { PracticeState } from "../../spec/practices.ts";
 import type { Reach } from "../../spec/practice.ts";
 
-export type { Form, Verdict, Grade, Governed, RefutationState, Bypass, RecordedSite, ReferenceForm, ReferenceTarget, RunEntry, RunRecord, SiteClass } from "../../enforcement/record.ts";
-import type { ChokepointFrom } from "../../spec/grammar.ts";
-import type { Bypass, Form, Grade, RecordedSite, RefutationState, RunEntry, RunRecord, Verdict } from "../../enforcement/record.ts";
+export type { Form, Verdict, Grade, Governed, RefutationState, Bypass, RecordedSite, ReferenceForm, ReferenceTarget, RunEntry, RunRecord, SiteClass } from "../../records/pure.ts";
+import type { ChokepointFrom } from "../../core/pure.ts";
+import type { Bypass, Form, Grade, RecordedSite, RefutationState, RunEntry, RunRecord, Verdict } from "../../records/pure.ts";
 
 /**
  * Reference sites of one entry a page does not carry, counted by what every
@@ -323,7 +323,7 @@ export type PageEntry = RunEntry & { sitesLeft?: SiteTally[] };
 
 /* The journal, as src/journal records it. */
 
-import type { Kind } from "../../journal/kinds.ts";
+import type { Kind } from "../../records/pure.ts";
 import type { Outcome, StepResult } from "../../journal/record.ts";
 
 /** The journal's kinds, as its minter's table names them: a kind added there is one every Record<JournalKind, …> here must name. */
@@ -372,7 +372,7 @@ export type JournalStepOutcome = { result: "done"; evidence?: string } | { resul
  * The shape is the journal's own; the page never re-derives an order from
  * the raw store.
  */
-import type { WorkOrder } from "../../journal/work.ts";
+import type { WorkOrder } from "../../records/pure.ts";
 import type { ReliefReading } from "../relief/relief.ts";
 import type { ReliefLayout } from "./relief/layout.ts";
 import type {

@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { userCacheDir, writeAtomically } from "../core/index.ts";
-import type { JournalRecord } from "./record.ts";
+import type { JournalRecord } from "./record-types.ts";
 
 const VERSION = 1;
 

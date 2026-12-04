@@ -19,7 +19,7 @@ import { dirname, join, relative } from "node:path";
 import { after, before, test } from "node:test";
 import { projectFiles, walkBounds, walkedProjectFiles } from "./project-files.ts";
 import { pythonFiles } from "../../plugins/python/python.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { sourceFiles } from "../economy/source.ts";
 import { collectFiles } from "../lexicon/check.ts";
 import { COHERENCE_LEXICON, loadLexicon } from "../lexicon/index.ts";

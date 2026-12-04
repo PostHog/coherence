@@ -18,7 +18,7 @@ import { keepProjectFiles, nestedCheckouts, projectFiles, projectFilesEnding } f
 import { ejectPlugin } from "../plugins/sdk/eject.ts";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import { checkChokepoint } from "../enforcement/check.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { computeMass } from "../economy/mass.ts";
 import { sourceFiles } from "../economy/source.ts";
 import { collectFiles } from "../lexicon/check.ts";

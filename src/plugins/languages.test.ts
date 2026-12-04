@@ -17,7 +17,7 @@ import { after, test } from "node:test";
 import ts from "typescript";
 import { isTestPath } from "../adapters/adapter.ts";
 import { instrumentFor } from "../adapters/index.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf } from "./registry.ts";
 import { moduleSpecifiers } from "./specifiers.ts";
 import { writeParserPlugin } from "./fixtures/parser-plugin.ts";
@@ -65,7 +65,7 @@ const ALLOWED: readonly { file: string; texts: readonly string[]; why: string }[
   { file: "src/build.ts", texts: ['/(from\\s+["\']\\.{1,2}\\/[^"\']+)\\.ts(["\'])/g', "/\\.(test|e2e)\\.ts$/", '".ts"', '/((?:\\bfrom|\\bimport)\\s*\\(?\\s*["\']\\.{1,2}\\/[^"\']+)\\.ts(["\'])/g', "/\\.ts$/", '".js"', '/("[A-Za-z]+":\\s*"[^"#/]+)\\.ts(["#])/g'], why: "Coherence's own build compiles its own TypeScript sources" },
   { file: "src/plugins/sdk/eject.ts", texts: ["/\\.[cm]?[jt]sx?$/"], why: "an eject rewrites the bundled plugins' sources, Coherence's own TypeScript" },
   { file: "src/plugins/specifiers.ts", texts: ['"typescript"'], why: "the TypeScript compiler's package, which reads the imports of the bundled plugins' sources, Coherence's own TypeScript" },
-  { file: "src/enforcement/code-fingerprint.ts", texts: ["/\\.(ts|mts|cts|js|mjs|cjs)$/", "/\\.js$/", "/\\.ts$/"], why: "the identity of Coherence's own code, its sources or the compiled modules" },
+  { file: "src/records/code-fingerprint.ts", texts: ["/\\.(ts|mts|cts|js|mjs|cjs)$/", "/\\.js$/", "/\\.ts$/"], why: "the identity of Coherence's own code, its sources or the compiled modules" },
   { file: "src/readings/scope/build.ts", texts: ["/\\.ts$/", '".js"'], why: "the Scope page is built from Coherence's own TypeScript sources" },
   { file: "src/enforcement/check.ts", texts: ["/^(.*)\\/(?:__init__\\.py|mod\\.rs)$/", "/^((?:.*\\/)?src)\\/(?:lib|main)\\.rs$/", "/^(.*)\\.rs$/"], why: "not yet a plugin's: which files a module owns (a Python package's __init__, a Rust module's folder)" },
   { file: "src/lexicon/check.ts", texts: ['".ts"', '".tsx"', '".js"', '".jsx"', '".mjs"', '".cjs"', '".mts"', '".cts"', '".py"', '".pyi"', '".rs"'], why: "not yet a plugin's: the vocabulary check's list of code extensions, which names many languages besides the bundled ones" },

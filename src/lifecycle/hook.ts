@@ -79,15 +79,15 @@ import { lastNamed, loadProjectLexicons, renderCompactWithin, type CheckReport, 
 import type { coverageChanges } from "../lexicon/work.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
 import type { NoServerAnswer, withWarmAdapter } from "../enforcement/run.ts";
-import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../enforcement/run-index.ts";
+import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../records/index.ts";
 import { carried, dropCarry, rememberSaid, unsaid } from "./regulate-memory.ts";
 import { HOOK_EVENTS, START_EVENTS, TOOL_HOOKS, isHookEvent, type HookEvent } from "./hook-events.ts";
 import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLine, recordHookTime } from "./hook-latency.ts";
-import { keepSaid, saidIn, toolOf } from "./hook-said.ts";
+import { keepSaid, saidIn, toolOf } from "../records/index.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
 import { languageOfFile, syntaxOf } from "../plugins/languages.ts";
 import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";
-import { enforcedLanguageOf, readEnforcementConfig } from "../enforcement/config.ts";
+import { enforcedLanguageOf, readEnforcementConfig } from "../records/index.ts";
 import { viaForm } from "../plugins/verify.ts";
 import { readPlugins } from "../plugins/registry.ts";
 import { changesSince, PLUGIN_API } from "../plugins/plugin.ts";
@@ -96,7 +96,7 @@ import { readConfigFile } from "../adapters/project-config.ts";
 import { keepProjectFiles } from "../adapters/project-files.ts";
 import { returnFeed, leaveReturn, markChildStart, openFeed, peerFeed } from "../journal/feed.ts";
 import { namedLine, openEscalations } from "../journal/read.ts";
-import { deadEndBlock, readDeadEnds } from "../journal/dead-ends.ts";
+import { deadEndBlock, readDeadEnds } from "../spec/dead-ends.ts";
 import { filesRead, lastSnapshot, patchFingerprint, recordReadTrace, recordWriteTrace, sessionPatch, snapshotInBackground, snapshotSession, snapshotTrace, type Snapshot } from "../economy/trace.ts";
 import { chokepointIndex, loadSpecModel, type ChokepointEntry, type SpecModel } from "../spec/model.ts";
 import { loadJournal } from "../journal/store.ts";
@@ -105,7 +105,7 @@ import { loadOrders, loadWork, ownedIn, type WorkOrder } from "../journal/work.t
 import { DURABLE_FOLDERS, hookProject, installedRoot, type HookProject } from "./project.ts";
 import { keepStateFiles } from "./state-files.ts";
 
-import { cacheDir } from "../enforcement/kept-parse.ts";
+import { cacheDir } from "../records/index.ts";
 import { mirrorBlock, refreshMirrorsInBackground } from "../readings/mirrors/recorded.ts";
 import type { GapState } from "../readings/scope/gaps.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
@@ -686,7 +686,7 @@ async function boundaryStopText(root: string, changed: readonly string[], walls:
   try {
     const { analyzeBoundaries } = await import("../economy/boundaries.ts");
     const { importsOf } = await import("../economy/source.ts");
-    const { languageOfFile } = await import("../enforcement/config.ts");
+    const { languageOfFile } = await import("../records/index.ts");
     const report = analyzeBoundaries(root, { model, writeCache: true });
     if (report.components.length < 2) return { text: "", owed: 0 };
     const changedSet = new Set(changed);

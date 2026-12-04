@@ -108,7 +108,7 @@ export interface Charged {
 }
 
 const CLI_INSTEAD = `Run the command in the file's own process instead, which pays the load once per file:
-    import { cli } from "<src>/lifecycle/cli-fixture.ts";
+    import { cli } from "<src>/cli-fixture.ts";
     const { status, stdout, stderr } = await cli(["spec", "--check"], { cwd: root, env, stdin });
   A spawned end-to-end test of a command family belongs in a *.e2e.ts file, which has no spawn budget.`;
 
@@ -174,7 +174,7 @@ export function declaredBudget(fullName: string): DeclaredBudget | undefined {
 
 /** Whether the journal of this repository holds a decision with this id. */
 export async function decisionHeld(id: string): Promise<boolean> {
-  const { loadJournal } = await import("../journal/store.ts");
+  const { loadJournal } = await import("../records/index.ts");
   return loadJournal(REPOSITORY).records.some((record) => record.kind === "decision" && record.id === id);
 }
 
@@ -182,7 +182,7 @@ export async function decisionHeld(id: string): Promise<boolean> {
 export function overCeiling(name: string, seconds: number, ceiling: number, declared: DeclaredBudget | undefined): string {
   const limit = declared === undefined ? `the unit suite's ceiling of ${ceiling} s (src/enforcement/test-budgets.ts)` : `its declared budget of ${declared.budget} s (${declared.because})`;
   return (
-    `time budget: "${name}" took ${seconds.toFixed(1)} s, over ${limit}. A unit test pays for its own work: run commands with cli() from src/lifecycle/cli-fixture.ts rather than spawning node src/cli.ts, shrink the fixture, or move the test to the bench job. ` +
+    `time budget: "${name}" took ${seconds.toFixed(1)} s, over ${limit}. A unit test pays for its own work: run commands with cli() from src/cli-fixture.ts rather than spawning node src/cli.ts, shrink the fixture, or move the test to the bench job. ` +
     `A test that must take longer says so and why: budget(t, <seconds>, "<decision id>") from src/enforcement/test-budgets.ts, first in its body, citing a decision recorded with coherence decide.`
   );
 }

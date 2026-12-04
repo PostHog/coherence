@@ -14,11 +14,11 @@ import { runHook } from "./hook.ts";
 import { vocabularyFacts } from "../lexicon/index.ts";
 import { projectRoot } from "./project.ts";
 import { adopt, AdoptError, adoptText } from "./adopt.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { configIgnore, configReferences } from "../adapters/project-files.ts";
 import { countingGit } from "../adapters/git-count-fixture.ts";
 import { stopWarmServers } from "../enforcement/server-fixture.ts";
-import { cli as inProcess } from "./cli-fixture.ts";
+import { cli as inProcess } from "../cli-fixture.ts";
 
 const spec = (name: string) => `# ${name}\n\nThe ${name} product.\n\n## invariants\n- ${name} door: ${name.toUpperCase()}_ROWS leave only through door.\n  protects: ${name.toUpperCase()}_ROWS\n  chokepoint: door\n  because: a fixture\n  kinds: none\n`;
 const practice = (name: string) => `- ${name}: Look before a change.\n  when: edit **/*.ts\n  step: list the folder\n  learned: d-0000abcd\n  because: a fixture\n`;

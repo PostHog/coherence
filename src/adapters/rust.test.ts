@@ -19,7 +19,7 @@ import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import { checkChokepoint, classifySite } from "../enforcement/check.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import type { Definition } from "./adapter.ts";
 import { locateRustAnalyzer } from "../../plugins/rust/rust-analyzer.ts";
 import { RUST_LADDER, RustAdapter, locateServer, marksTest, readHeader, scopeOf, useForm, type RustLanguageClient } from "../../plugins/rust/rust.ts";

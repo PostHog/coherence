@@ -6,9 +6,7 @@
  * its view.
  */
 
-import { isDeferredEntry } from "../../enforcement/deferred.ts";
-import { defectStates, type DefectState } from "../../journal/defect-states.ts";
-import { pointsAt, type PointingKind } from "../../journal/kinds.ts";
+import { defectStates, isDeferredEntry, pointsAt, type DefectState, type PointingKind } from "../../records/pure.ts";
 import type { JournalRecord as StoredRecord } from "../../journal/record.ts";
 import { slug } from "./html.ts";
 import type {

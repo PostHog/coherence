@@ -28,7 +28,7 @@
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { cacheDir, storeVersion, withLock, writeKept } from "./kept-parse.ts";
-import { RECORD_SEPARATOR, isPacked, isStoreFile, storeDir } from "../journal/stores.ts";
+import { RECORD_SEPARATOR, isPacked, isStoreFile, storeDir } from "./stores.ts";
 import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDeferredEntry } from "./deferred.ts";
 
 export { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDeferredEntry };
@@ -36,7 +36,7 @@ export { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDefer
 /** The shape of the index; one of another shape, or one other code made, is rebuilt. */
 const INDEX_SHAPE = "run-index-4";
 /** The code the index is made by: this module, the deferred predicate, and the run records' parser. */
-const INDEX_CODE = ["enforcement/run-index.ts", "enforcement/deferred.ts", "enforcement/record.ts"];
+const INDEX_CODE = ["records/run-index.ts", "records/deferred.ts", "records/run-types.ts", "records/run-read.ts"];
 
 const RUN_FILES = storeDir("runs");
 
@@ -211,7 +211,7 @@ export function noteRunAppend(root: string, name: string, before: string | undef
  * never something false: one started at any line holds from there.
  */
 const SITES_SHAPE = "run-sites-1";
-const SITES_CODE = ["enforcement/run-index.ts", "enforcement/record.ts"];
+const SITES_CODE = ["records/run-index.ts", "records/run-types.ts", "records/run-read.ts"];
 
 export interface HeldSites {
   hash: string;

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
-import { readEnforcementConfig } from "../../src/enforcement/config.ts";
+import { readEnforcementConfig } from "../../src/records/index.ts";
 
 const USAGE = `tsgo against tsserver: the TypeScript adapter's answers through each engine on real projects, and each engine's cost.
 For each project: a spread of source files' top-level symbols, then for a spread of the symbols tsserver reports, the

@@ -16,8 +16,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, describe, it } from "node:test";
-import { cli, type CliResult } from "./lifecycle/cli-fixture.ts";
-import { SHARD_SUFFIX } from "./journal/stores.ts";
+import { cli, type CliResult } from "./cli-fixture.ts";
+import { SHARD_SUFFIX } from "./records/index.ts";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "cli.ts");
 const made: string[] = [];

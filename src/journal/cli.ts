@@ -49,7 +49,7 @@ import {
   type Written,
 } from "./verbs.ts";
 import { WORK_USAGE, work } from "./workVerbs.ts";
-import { recordsOnOtherBranches } from "./branches.ts";
+import { recordsOnOtherBranches } from "../records/index.ts";
 
 export type { Io } from "../core/index.ts";
 

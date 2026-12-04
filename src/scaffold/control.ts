@@ -34,9 +34,9 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { declarationsOf } from "../economy/source.ts";
+import { declarationsOf } from "../adapters/source.ts";
 import type { Language } from "../adapters/index.ts";
-import { languageOfFile } from "../enforcement/config.ts";
+import { languageOfFile } from "../records/index.ts";
 import { NO_CONTROL, NO_CONTROL_FORM } from "../spec/grammar.ts";
 import { resolveCovered } from "../spec/covers.ts";
 import { declaresAtTop } from "../spec/model.ts";

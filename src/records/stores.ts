@@ -24,6 +24,9 @@
 
 import { join } from "node:path";
 
+/** Coherence's own folder in a project. */
+export const STATE_DIR = ".coherence";
+
 export const STORES = {
   /** Decisions, defects, conjectures and the rest of the journal's kinds. */
   journal: { folder: "journal", prose: true },

@@ -14,7 +14,7 @@ import { singularForms as coverageSingulars } from "../lexicon/lexicon-coverage.
 import { LOCKFILES } from "../core/index.ts";
 import { HOSTS as TELEMETRY_HOSTS, SUMMARY_EVENTS } from "./telemetry.ts";
 import { packageManager } from "./version.ts";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 

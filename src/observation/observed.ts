@@ -9,7 +9,7 @@
 import { spawnSync } from "../core/index.ts";
 import { resolve } from "node:path";
 import type { Io } from "../core/index.ts";
-import { gitState } from "../journal/store.ts";
+import { gitState } from "../records/index.ts";
 import { languagesReadLine } from "../plugins/languages-read.ts";
 import { freshness, freshnessLabel, loadObservations, RELATION, type ObservationRecord, type ObservedInterface } from "./record.ts";
 

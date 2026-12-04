@@ -57,7 +57,7 @@ import { pathToFileURL } from "node:url";
 import type { Definition, ReferenceSite, ResolveHint, Resolved } from "../adapters/adapter.ts";
 import type { Language } from "../adapters/index.ts";
 import { RpcError } from "../adapters/jsonrpc.ts";
-import { closureOf } from "../enforcement/code-fingerprint.ts";
+import { closureOf } from "../records/index.ts";
 import { isBasisFile, languageCode, parsedOf, serverExtensions } from "../plugins/languages.ts";
 import type { KeptReport } from "./types.ts";
 import { sharedStructureDir } from "./shared-structure.ts";

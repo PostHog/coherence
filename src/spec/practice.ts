@@ -27,8 +27,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { CLASS_NAME } from "../journal/defect-states.ts";
-import { KINDS, WORK_KINDS } from "../journal/kinds.ts";
+import { CLASS_NAME, KINDS, WORK_KINDS } from "../records/pure.ts";
 
 export const PRACTICE_SUFFIX = ".practice.md";
 

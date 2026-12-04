@@ -20,8 +20,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { isModuleHandler, parseSpec, type Entrance, type FoldedFolder, type Invariant, type LayerDeclaration, type Mirror, type Problem, type TrustLevel } from "./grammar.ts";
 import { applicableShapes, loadSeed, type Seed } from "./seed.ts";
 import { creditedByCrossingAlone, crossingChecksTrust, resolveCovered } from "./covers.ts";
-import { entryKey, latestByEnforcement, latestFor, loadRuns, parseLine as parseRunLine, pendingDeferredChecks, witnessedRefutations, type Latest, type LoadedRuns, type PendingDeferredCheck, type RunRecord } from "../enforcement/record.ts";
-import { latestSeeing } from "../enforcement/run-index.ts";
+import { entryKey, latestByEnforcement, latestFor, latestSeeing, loadRuns, parseLine as parseRunLine, pendingDeferredChecks, witnessedRefutations, type Latest, type LoadedRuns, type PendingDeferredCheck, type RunRecord } from "../records/index.ts";
 import { deriveState, type Lack, type State } from "./state.ts";
 import { exclusionOf, projectFilesEnding, walkBounds, walkedProjectFiles, type Walked } from "../adapters/project-files.ts";
 import { configuredName, effectiveConfig, lexiconFileOf, readConfigFile } from "../adapters/project-config.ts";
@@ -29,13 +28,13 @@ import { coreLanguageOfExtension, LANGUAGES, languageOfFile } from "../adapters/
 import { parsedOf } from "../plugins/languages.ts";
 import type { LoadedPlugin } from "../plugins/plugin.ts";
 import { readPlugins } from "../plugins/registry.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { viaFormProblem } from "../plugins/verify.ts";
 import { clashText, COHERENCE_LEXICON, composeStack, parseLexicon, pluginLayers } from "../plugins/lexicon.ts";
 import { PRACTICE_SUFFIX, parsePractices } from "./practice.ts";
 import { readLexiconSources } from "../adapters/lexicon-sources.ts";
 import { invariantFloorGaps, invariantFloorProblems, rawFloorGaps } from "./floor.ts";
-import { declaredClasses, declaredFamilies, defectFloor, defectStates, type DefectFloor, type GuardStanding } from "../journal/defects.ts";
+import { declaredClasses, declaredFamilies, defectFloor, defectStates, type DefectFloor, type GuardStanding } from "../records/index.ts";
 import { kernelPractices, enactmentsIn, isCoherenceTree, journalRecords, modelPractice, practiceProblems, stemOf, type ModelPractice } from "./practices.ts";
 import { NAMED_SYMBOL } from "./named.ts";
 

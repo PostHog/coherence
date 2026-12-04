@@ -21,11 +21,11 @@ import { DeclaredAdapter } from "../../plugins/declared/declared.ts";
 import { readDeclaredLanguages, type DeclaredLanguage } from "./declared-config.ts";
 import { instrumentFor } from "./index.ts";
 import { checkChokepoint } from "../enforcement/check.ts";
-import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../enforcement/config.ts";
+import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../records/index.ts";
 import { enforcementLanguages, performRun } from "../enforcement/run.ts";
 import { loadRuns } from "../enforcement/record.ts";
 import { DECLARED_NOT_READ, languagesReadLine, scannedLanguagesRead } from "../structure/pure.ts";
-import { cli } from "../lifecycle/cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 
 const STUB = fileURLToPath(new URL("./declared-stub-server.ts", import.meta.url));
 

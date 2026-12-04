@@ -12,7 +12,7 @@ import type { Io } from "../core/index.ts";
 import { KEYS } from "../spec/grammar.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { applicableShapes, loadSeed } from "../spec/seed.ts";
-import { cli } from "../lifecycle/cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { scaffoldCommand } from "./cli.ts";
 import { componentDir, scaffoldComponent } from "./scaffold.ts";
 import { renderInvariant } from "./scaffold.ts";

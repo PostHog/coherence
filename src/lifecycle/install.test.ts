@@ -12,7 +12,7 @@ import { PACKAGE_NAME } from "../core/index.ts";
 import { ANTIGRAVITY_WRITER_MATCHER, CLAUDE_WRITER_MATCHER } from "./host-tools.ts";
 import { ANTIGRAVITY_EVENTS } from "./hook-events.ts";
 import { modInstalled, ownModLinked } from "./mod-install.ts";
-import { cli as inProcess } from "./cli-fixture.ts";
+import { cli as inProcess } from "../cli-fixture.ts";
 import { driftOf, EARLIER_SEARCH, earlierHookLines, formatCheck, formatStatus, formatUninstall, IGNORE_TEXT, install, LOCATED_PREFIX, locatedPrefix, searchesCheckoutFirst, locate, MISSING_CONTEXT, mergeHooks, NO_NODE, NOT_INSTALLED, status, stripHooks, uninstall } from "./install.ts";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "..", "cli.ts");

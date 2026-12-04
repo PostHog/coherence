@@ -1,0 +1,154 @@
+/**
+ * What economy, mass, observation, structure, and plugin checks read from the
+ * tree without an instrument: which files are source, which top-level names a
+ * file declares, which names it imports and from where, and which component a
+ * file lies in. A language is read through the parser its plugin names
+ * (syntax-trees.ts), and one whose plugin names none is not read. Neither asks
+ * a server: the adapter confirms what matters through resolve and references,
+ * and mass says when a number came from the scan alone.
+ */
+
+import { readFileSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { Declares, ImportTarget, SourceSyntax } from "../core/pure.ts";
+export type { ImportTarget, SourceSyntax };
+import { isTestPath } from "./adapter.ts";
+import { walkBounds, walkedProjectFiles } from "./project-files.ts";
+import type { Language } from "./index.ts";
+import { languageOfFile } from "./language-files.ts";
+import { leftOutOfSource, parsedOf, treeReaderFor } from "../plugins/languages.ts";
+
+/**
+ * Whether a file is source the plain scan reads for the language: one of the
+ * language's files (languageOfFile), less what its plugin's manifest leaves
+ * out of the source scan (TypeScript's JavaScript, so its source is the files
+ * the TypeScript adapter reads as source; Python's stubs, which restate the
+ * names their module declares and would count each one twice).
+ */
+export function isSourceFile(file: string, language: Language): boolean {
+  return languageOfFile(file, [language]) === language && !leftOutOfSource(file, language);
+}
+
+/**
+ * Every source file of the project for the language, project-relative with
+ * forward slashes, sorted: the files the walk reads (walkedProjectFiles),
+ * which leaves a folder out only by a named rule.
+ */
+export function sourceFiles(root: string, language: Language, ignore: readonly string[] = []): string[] {
+  return walkedProjectFiles(walkBounds(root, ignore)).files.filter((rel) => isSourceFile(rel, language));
+}
+
+/** A path as project-relative with forward slashes, or undefined when it lies outside the root. */
+export function toRelative(root: string, path: string): string | undefined {
+  const absolute = isAbsolute(path) ? path : resolve(root, path);
+  const rel = relative(resolve(root), absolute).split(sep).join("/");
+  if (rel === "" || rel === ".." || rel.startsWith("../")) return undefined;
+  return rel;
+}
+
+/** The language's source scan, through its plugin's parser; one that reads nothing for a language whose plugin names none. */
+function sourceSyntax(language: Language): SourceSyntax {
+  return parsedOf(language, "source") ?? NO_SOURCE;
+}
+
+const NO_SOURCE: SourceSyntax = { resolveModule: () => undefined, importsOf: () => {} };
+
+export interface Declaration {
+  name: string;
+  /** One-based. */
+  line: number;
+  exported: boolean;
+  /** What it declares, when the language is read through a parser, which says it in the same parse. */
+  declares?: Declares;
+  /** Whether it is its module's default export, when the language is read through a parser, which says it in the same parse. */
+  isDefault?: boolean;
+}
+
+/** The top-level names a file declares, through the language's parser; none when its plugin names no parser. */
+export function declarationsOf(text: string, language: Language): Declaration[] {
+  return treeReaderFor(language)?.declarations(text) ?? [];
+}
+
+export interface Import {
+  /** The imported name, or undefined for a whole-module import (namespace or side effect). */
+  name: string | undefined;
+  /** The module file, project-relative, when it resolves to a file under the root. */
+  module: string;
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * Resolve a module specifier from a file to what it names under the root,
+ * or undefined for a package or a file not under the root. A path in
+ * `vanished` (a file the working change deleted or renamed away) resolves as
+ * though it were still on disk, so its importers can be found.
+ */
+export function resolveModule(root: string, from: string, specifier: string, language: Language, vanished: ReadonlySet<string> = NONE): ImportTarget | undefined {
+  return sourceSyntax(language).resolveModule(root, from, specifier, vanished);
+}
+
+/** The names a module file declares at its top level, read once per file and again when it changes; none for a file gone from disk. */
+const DECLARED = new Map<string, { stamp: string; names: Set<string> }>();
+function declaredIn(root: string, file: string, language: Language): Set<string> {
+  const path = resolve(root, file);
+  let stamp: string;
+  try {
+    const stat = statSync(path, { bigint: true });
+    stamp = `${stat.mtimeNs} ${stat.ctimeNs} ${stat.size}`;
+  } catch {
+    return new Set();
+  }
+  const known = DECLARED.get(path);
+  if (known !== undefined && known.stamp === stamp) return known.names;
+  const names = new Set(declarationsOf(readFileSync(path, "utf8"), language).map((d) => d.name));
+  DECLARED.set(path, { stamp, names });
+  return names;
+}
+
+/**
+ * The names a file imports from files under the root, with the file each comes
+ * from; `vanished` as for resolveModule. An import that resolves to a module
+ * reaches, of the module's files, those that declare the name it imports, and
+ * every one of them when it imports the module whole or no file of it
+ * declares the name: in a language whose module is several files, any of them
+ * can answer for the module, and no plugin picks one.
+ */
+export function importsOf(root: string, file: string, text: string, language: Language, vanished: ReadonlySet<string> = NONE): Import[] {
+  const found: Import[] = [];
+  const add = (name: string | undefined, specifier: string): void => {
+    const resolved = resolveModule(root, file, specifier, language, vanished);
+    if (resolved === undefined) return;
+    if (typeof resolved === "string") {
+      if (resolved !== file) found.push({ name, module: resolved });
+      return;
+    }
+    const files = resolved.files.filter((f) => f !== file);
+    const declaring = name === undefined ? [] : files.filter((f) => declaredIn(root, f, language).has(name));
+    for (const module of declaring.length > 0 ? declaring : files) found.push({ name, module });
+  };
+  sourceSyntax(language).importsOf(text, add);
+  const seen = new Set<string>();
+  return found.filter((i) => {
+    const key = `${i.name ?? "*"} ${i.module}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** The component whose folder is the nearest ancestor of the file, or undefined when no spec lies above it. */
+export function componentOf<C extends { folder: string }>(model: { components: readonly C[] }, file: string): C | undefined {
+  let best: C | undefined;
+  for (const component of model.components) {
+    const inside = component.folder === "." || file === component.folder || file.startsWith(component.folder + "/");
+    if (!inside) continue;
+    if (best === undefined || component.folder.length > best.folder.length) best = component;
+  }
+  return best;
+}
+
+/** Whether a project-relative file is a test by folder or by name. */
+export function isTest(file: string, testFolders: readonly string[]): boolean {
+  return isTestPath(file, testFolders);
+}

@@ -23,7 +23,7 @@
 
 import { resolve } from "node:path";
 import { withWarmAdapter, withWarmAdapters } from "../enforcement/run.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { ChangeError, workingChange, type WorkingChange } from "./change.ts";
 import { JournalError, parseFlags } from "../core/index.ts";
 import type { Io } from "../core/index.ts";

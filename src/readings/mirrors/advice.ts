@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, posix } from "node:path";
 import { fileStemOf, writeAtomically, type Advice, type AdviceBoundaries, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Home } from "../../core/index.ts";
 export type { Advice, AdviceBoundaries, AdviceClass, AdviceIndex, AdviceRule, AdviceTuning, AdviceUniverse, AdviceUniverseKind, Home };
-import { globPattern } from "../../enforcement/config.ts";
+import { globPattern } from "../../records/index.ts";
 import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
 import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
 import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, splitImport } from "./import-scan.ts";

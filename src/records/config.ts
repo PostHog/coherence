@@ -51,7 +51,7 @@ import { isLanguage, LANGUAGES, type Language } from "../adapters/index.ts";
 import { declaredLanguageOf, readDeclaredLanguages, type DeclaredLanguage } from "../adapters/declared-config.ts";
 import { coreLanguageOfExtension, languageOfFile } from "../adapters/language-files.ts";
 import { effectiveConfig, type SetupKey } from "../adapters/project-config.ts";
-import { FROM_FORM, parseFrom, type ChokepointFrom } from "../spec/grammar.ts";
+import { FROM_FORM, parseFrom, type ChokepointFrom } from "../core/pure.ts";
 import type { LoadedPlugin } from "../plugins/plugin.ts";
 import { pluginLanguages, readPlugins } from "../plugins/registry.ts";
 import { defaultLanguage, registerProjectPlugins } from "../plugins/languages.ts";

@@ -16,23 +16,13 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { fileStemOf, writeAtomically } from "../core/index.ts";
+import type { HookSaid } from "./record-types.ts";
+
+export type { HookSaid };
 
 export const HOOK_SAID_DIR = join(".coherence", "hook-said");
 /** How many of an event's last words are kept. */
 export const SAID_KEPT = 3;
-
-export interface HookSaid {
-  at: string;
-  session: string;
-  /** What reached the host: the agent's added context, or a stop's message to the user. */
-  text: string;
-  /** Who it was said to: the agent, through its context, or the user, as a message the agent never sees. */
-  to: "agent" | "user";
-  /** For a tool moment, the tool that was about to run or had run. */
-  tool?: string;
-  /** For a tool moment, the file it was about, relative to the project. */
-  file?: string;
-}
 
 /** The words a hook's answer carries, from its stdout, and who they reach: the added context or a blocking reason reach the agent, a message reaches the user; none when it says nothing. */
 export function saidIn(stdout: string): { text: string; to: "agent" | "user" } | undefined {

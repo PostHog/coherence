@@ -53,7 +53,7 @@ import { singular } from "./inflection.ts";
 import { isCoherenceItself, LOCKFILES } from "../core/index.ts";
 import { configIgnore, exclusionOf, projectFiles, underIgnored, walkBounds, type Bounds } from "../adapters/project-files.ts";
 import { vocabularyFacts } from "./project.ts";
-import { PROSE_STORE_FOLDERS, isStoreFile, recordTexts } from "../journal/stores.ts";
+import { PROSE_STORE_FOLDERS, isStoreFile, recordTexts } from "../records/index.ts";
 import { recordWords } from "../journal/record.ts";
 import { isWellKnown, wellKnown, type WellKnown } from "./well-known.ts";
 import { proseNominations } from "./nomination.ts";

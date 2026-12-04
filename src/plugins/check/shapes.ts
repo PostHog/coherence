@@ -14,9 +14,9 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { configIgnore } from "../../adapters/project-files.ts";
-import { resolveModule, sourceFiles } from "../../economy/source.ts";
+import { resolveModule, sourceFiles } from "../../adapters/source.ts";
 import { checkProjects, inScratch } from "./check.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { forProject, sourceProvider } from "../languages.ts";
 import type { LoadedPlugin } from "../plugin.ts";
 import { capturesStatements, IMPORT_SHAPES, importShapes, type ImportShape } from "../syntax-trees.ts";

@@ -29,8 +29,8 @@
  */
 
 import { Readable } from "node:stream";
-import type { CommandCall, CommandOutput } from "../cli.ts";
-import { forgetPerProcess } from "../core/index.ts";
+import type { CommandCall, CommandOutput } from "./cli.ts";
+import { forgetPerProcess } from "./core/index.ts";
 
 export interface CliOptions {
   /** The folder the command runs in; the test process's own by default. */
@@ -47,7 +47,7 @@ export interface CliResult {
   stderr: string;
 }
 
-type CliModule = typeof import("../cli.ts");
+type CliModule = typeof import("./cli.ts");
 
 /** cli.ts runs nothing at load in a process marked so; it is loaded once, on the first call. */
 const IN_PROCESS = Symbol.for("coherence.cli.in-process");
@@ -55,7 +55,7 @@ let loaded: Promise<CliModule> | undefined;
 
 function load(): Promise<CliModule> {
   (globalThis as Record<symbol, unknown>)[IN_PROCESS] = true;
-  loaded ??= import("../cli.ts");
+  loaded ??= import("./cli.ts");
   return loaded;
 }
 

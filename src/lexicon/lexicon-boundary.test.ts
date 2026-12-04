@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { closureOf } from "../enforcement/code-fingerprint.ts";
+import { closureOf } from "../records/index.ts";
 import { parseSpec } from "../spec/grammar.ts";
 import { COHERENCE_LEXICON } from "./index.ts";
 import { WELL_KNOWN_FILE } from "./well-known.ts";

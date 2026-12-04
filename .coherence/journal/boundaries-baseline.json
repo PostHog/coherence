@@ -1,27 +1,4 @@
 {
   "version": 1,
-  "keys": [
-    "cycle:.->src/lifecycle",
-    "cycle:.->src/readings/scope",
-    "cycle:src/adapters->src/plugins",
-    "cycle:src/economy->src/enforcement",
-    "cycle:src/economy->src/journal",
-    "cycle:src/economy->src/spec",
-    "cycle:src/enforcement->src/journal",
-    "cycle:src/enforcement->src/observation",
-    "cycle:src/enforcement->src/spec",
-    "cycle:src/journal->src/economy",
-    "cycle:src/journal->src/enforcement",
-    "cycle:src/journal->src/spec",
-    "cycle:src/lifecycle->.",
-    "cycle:src/lifecycle->src/readings/scope",
-    "cycle:src/observation->src/economy",
-    "cycle:src/observation->src/enforcement",
-    "cycle:src/observation->src/journal",
-    "cycle:src/observation->src/spec",
-    "cycle:src/plugins->src/adapters",
-    "cycle:src/readings/scope->src/lifecycle",
-    "cycle:src/spec->src/enforcement",
-    "cycle:src/spec->src/journal"
-  ]
+  "keys": []
 }

@@ -12,7 +12,7 @@
  * disagree with them. `query practice` reads the same story.
  */
 
-import { KINDS, WORK_KINDS } from "../../journal/kinds.ts";
+import { KINDS, WORK_KINDS } from "../../records/pure.ts";
 import { slug } from "./html.ts";
 import { ENACTMENT_WINDOW, citesOf, componentOfFile } from "./derive.ts";
 import type { JournalRecord, PracticeTrigger, ScopePractice, ShellState, SpecComponent } from "./model.ts";

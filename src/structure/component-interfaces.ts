@@ -83,8 +83,8 @@ import { detectEntranceCandidates, escape, type EntranceCandidate } from "../ada
 import { configIgnore, exclusionOf, projectFiles, projectListing, projectSites, walkBounds, type Bounds } from "../adapters/project-files.ts";
 import { configRecord } from "../adapters/project-config.ts";
 import { instrumentFor, type Language } from "../adapters/index.ts";
-import { componentOf, declarationsOf, isSourceFile, isTest } from "../economy/source.ts";
-import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
+import { componentOf, declarationsOf, isSourceFile, isTest } from "../adapters/source.ts";
+import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { identifierTokens, KeptAnswers, lastingRefusal } from "./kept-answers.ts";
 import { DECLARED_NOT_READ, languagesRead, notScannedYet, unscannedOf } from "../plugins/languages-read.ts";
 import { parsedOf, serverExtensions, syntaxOf, type InterfaceReadings } from "../plugins/languages.ts";

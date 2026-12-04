@@ -48,7 +48,7 @@ export { serverExtensions } from "../languages.ts";
 export { exclusionOf, fileIdentity, horizonFolders, keepHorizonFiles, keepProjectFiles, nestedCheckouts, nestedFolder, neverWalkedName, projectListing, repositoryTop, walkBounds, walkedProjectFiles, type ProjectListing } from "../../adapters/project-files.ts";
 // TOML's line lookup is exported under its own name: entrance detection has a lineOf of its own.
 export { lineOf as tomlLineOf, parseToml, TomlError, type TomlTable, type TomlValue } from "../../adapters/toml.ts";
-export { isSourceFile, toRelative, type ImportTarget } from "../../economy/source.ts";
+export { isSourceFile, toRelative, type ImportTarget } from "../../adapters/source.ts";
 export { configRecord } from "../../adapters/project-config.ts";
 export { killTree } from "../../enforcement/totality.ts";
 export { readOwners, ScaffoldError, type BoundaryModule, type BoundarySource, type Exposure, type Literal } from "../../core/pure.ts";

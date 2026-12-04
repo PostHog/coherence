@@ -63,7 +63,7 @@ import { loadJournal } from "../../journal/store.ts";
 import { REVISION, TraceTail, WORKTREE, folderName, gitRecords, movesRelief, readReliefApart, reliefCommits, reliefDiff, type GitRecords, type ReliefFileLanded, type ReliefRead, type ReliefReading } from "../relief/relief.ts";
 import { LayoutKeeper } from "./relief/layout-store.ts";
 import { foldOrders, loadWork as loadWorkRecords } from "../../journal/work.ts";
-import { STORE_NAMES, storeOfPath, type RecordStore } from "../../journal/stores.ts";
+import { STORE_NAMES, storeOfPath, type RecordStore } from "../../records/index.ts";
 import { FROM_SOURCES, SOURCE_FOLDER, buildShell, forgetPageBundle, isPageSource, loadMirrorsData, loadMirrorsTuning, rootOptions, windowState, type BuildOptions, type Shell } from "./build.ts";
 import { MIRRORS_DIR } from "../mirrors/recorded.ts";
 import { coverageOffLoop, type CoverageAsk } from "./coverage-reading.ts";

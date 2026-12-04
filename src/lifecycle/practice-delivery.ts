@@ -20,7 +20,7 @@ import { PRACTICE_SUFFIX, firedBy, parsePractices, renderPractice, triggerText, 
 import { KERNEL_PREFIX, isCoherenceTree, kernelPractices, type ModelPractice } from "../spec/practices.ts";
 import { isTestPath, withinFolder } from "../adapters/adapter.ts";
 import { configIgnore, underIgnored } from "../adapters/project-files.ts";
-import { DEFAULT_TEST_FOLDERS, enforcedLanguageOf, readEnforcementConfig, type EnforcementConfig } from "../enforcement/config.ts";
+import { DEFAULT_TEST_FOLDERS, enforcedLanguageOf, readEnforcementConfig, type EnforcementConfig } from "../records/index.ts";
 import { forProject, languageOfFile } from "../plugins/languages.ts";
 import { loadJournal } from "../journal/store.ts";
 import type { Decision, Defect, Enactment, JournalRecord } from "../journal/record.ts";

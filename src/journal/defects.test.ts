@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { journalVerbs, type Io } from "./cli.ts";
-import { defectStates } from "./defects.ts";
+import { defectStates } from "../records/index.ts";
 import { convergence, convergenceText } from "./convergence.ts";
 import type { Decision, Defect, Resolution } from "./record.ts";
 import { loadJournal, loadJournalAcrossWorktrees } from "./store.ts";
@@ -22,7 +22,7 @@ import { specCommand } from "../spec/cli.ts";
 import { firedBy, parsePractices } from "../spec/practice.ts";
 import { toolUseOf } from "../lifecycle/practice-delivery.ts";
 import { escalationBlock, specBlock } from "../lifecycle/hook.ts";
-import { deadEndLine, deadEnds, placeDefect, readDeadEnds } from "./dead-ends.ts";
+import { deadEndLine, deadEnds, placeDefect, readDeadEnds } from "../spec/dead-ends.ts";
 
 // Every fixture folder this file makes is removed when the file is done; the leak guard fails a file that leaves one.
 const madeFolders: string[] = [];

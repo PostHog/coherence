@@ -29,7 +29,7 @@ import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.t
 import { readPlugins } from "../plugins/registry.ts";
 import { effectiveConfig } from "../adapters/project-config.ts";
 import { missingCommits } from "./commits.ts";
-import { CAUGHT, type Caught, type DefectOrigin } from "./record.ts";
+import { CAUGHT, type Caught, type DefectOrigin } from "./record-types.ts";
 import { CLASS_NAME, type DefectState, type OriginGiven } from "./defect-states.ts";
 
 export { defectStates, type DefectState } from "./defect-states.ts";

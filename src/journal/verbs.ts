@@ -51,13 +51,11 @@ import {
   spoken,
 } from "./record.ts";
 import { componentFolders, componentHolding, loadSpecModel, projectFile, projectPractices } from "../spec/model.ts";
-import { filesWritten } from "../economy/trace.ts";
-import { originFields } from "./defects.ts";
-import { ORIGIN_FIELDS, originText, type OriginField, type OriginGiven } from "./defect-states.ts";
+import { filesWritten, originFields, ORIGIN_FIELDS, originText, recordsOnOtherBranches, type OriginField, type OriginGiven } from "../records/index.ts";
 import { amendCommand, floorGaps, type ModelPractice } from "../spec/practices.ts";
 import { appendRecordTo, gitState, loadJournal, loadJournalAcrossWorktrees, type Loaded } from "./store.ts";
 import { describeBinding, loadWork } from "./work.ts";
-import { recordsOnOtherBranches } from "./branches.ts";
+
 
 export interface Context {
   cwd: string;

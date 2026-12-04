@@ -13,7 +13,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomically } from "../../../core/index.ts";
-import { STATE_DIR } from "../../../lifecycle/state-files.ts";
+import { STATE_DIR } from "../../../records/index.ts";
 import type { ShellState } from "../model.ts";
 import { placementInputs, reliefData, type ReliefFileLanded } from "./data.ts";
 import { fileOrder, placeComponents, type ReliefLayout, type ReliefPlace } from "./layout.ts";

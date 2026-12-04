@@ -25,6 +25,33 @@ export {
   type ToolEvent,
 } from "./host-tools.ts";
 export { readOwners, ScaffoldError } from "./scaffold-helpers.ts";
+export {
+  COHERENCE_ENFORCER,
+  type Position,
+  type Range,
+  type NameForm,
+  type Definition,
+  type SiteForm,
+  type ReferenceSite,
+  type Visibility,
+  type CheckerBoundary,
+  type Rung,
+  type ChokedGrade,
+  type StagedSite,
+  type Refutation,
+  type Ladder,
+  type Occasion,
+  type LanguageAdapter,
+  type ServerSymbol,
+  type AdapterBounds,
+  type ResolveHint,
+  type Resolved,
+  type DeclaredLanguage,
+  type EntranceCandidate,
+  type EntranceSyntax,
+} from "./adapter-types.ts";
+export { FROM_FORM, parseFrom, fromText, type ChokepointFrom } from "./chokepoint-from.ts";
+export { escapeRegExp, belongsTo, type AssertionResult, type JsonReport, type CommandSpec, type BatchObserver } from "./totality-types.ts";
 export type {
   ImportTarget,
   SourceSyntax,

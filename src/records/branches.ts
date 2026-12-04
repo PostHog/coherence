@@ -9,9 +9,9 @@
  */
 
 import { spawnSync } from "../core/index.ts";
-import { JOURNAL_DIR } from "./store.ts";
+import { JOURNAL_DIR } from "./journal-read.ts";
 import { recordTexts } from "./stores.ts";
-import { WORK_DIR } from "./work.ts";
+import { WORK_DIR } from "./work-read.ts";
 
 /** Where a record was found: the branch, the file, and the record's JSON line. */
 export interface Elsewhere {

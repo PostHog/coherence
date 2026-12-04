@@ -39,7 +39,7 @@ import { join } from "node:path";
 import type { EntranceCandidate } from "../adapters/entrance-candidates.ts";
 import type { Language } from "../adapters/index.ts";
 import { languageOfFile } from "../adapters/language-files.ts";
-import { declarationsOf, importsOf } from "../economy/source.ts";
+import { declarationsOf, importsOf } from "../adapters/source.ts";
 import { componentHolding, type SpecModel } from "../spec/model.ts";
 import { chokepointTargets } from "./component-interfaces.ts";
 import { ruleIsRemote } from "./entrance-coverage.ts";

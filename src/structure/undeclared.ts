@@ -22,7 +22,7 @@
 import { posix } from "node:path";
 import type { EntranceCandidate } from "../adapters/entrance-candidates.ts";
 import { scannedLanguagesRead, type LanguagesRead } from "../plugins/languages-read.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { detectedEntrances } from "./component-interfaces.ts";
 import { coverageOf, ruleCount } from "./entrance-coverage.ts";

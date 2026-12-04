@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { KINDS, POINTING_KINDS, pointsAt } from "./kinds.ts";
+import { KINDS, POINTING_KINDS, pointsAt } from "../records/index.ts";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 

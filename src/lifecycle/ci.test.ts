@@ -19,7 +19,7 @@ import type { Io } from "../core/index.ts";
 import type { Gap } from "../readings/scope/gaps.ts";
 import { loadSpecModel } from "../spec/model.ts";
 import { buildReport, ciReportCommand, renderReport, type GapReader, type ProjectReport } from "./ci-report.ts";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { undeclaredProject } from "../readings/scope/undeclared-fixture.ts";
 import { ciInstallCommand, ciSuggestion, CiError, planWorkflow, REPORT_MARKER, WORKFLOW_PATH, workflowText } from "./ci.ts";
 

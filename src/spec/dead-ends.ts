@@ -53,10 +53,8 @@
  * that keeps failing after the human chose trips it again.
  */
 
-import { citesOf, type Acknowledgement, type JournalRecord } from "./record.ts";
-import { defectStates, type DefectState, type GuardStanding } from "./defects.ts";
-import { loadJournalAcrossWorktrees, type WorktreeRead } from "./store.ts";
-import { componentHolding, guardStanding, projectFile, type Component } from "../spec/model.ts";
+import { citesOf, defectStates, loadJournalAcrossWorktrees, type Acknowledgement, type DefectState, type GuardStanding, type JournalRecord, type WorktreeRead } from "../records/index.ts";
+import { componentHolding, guardStanding, projectFile, type Component } from "./model.ts";
 
 /**
  * The thresholds a dead end must cross, tuned on Coherence's own journal by

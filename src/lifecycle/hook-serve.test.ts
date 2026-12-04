@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { budget } from "../enforcement/test-budgets.ts";
 import { stopWarmServers } from "../enforcement/server-fixture.ts";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { hookServer, type ServeAnswer } from "./hook-serve.ts";
 import { mirrorRefreshUnderWay } from "../readings/mirrors/recorded.ts";
 

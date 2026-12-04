@@ -27,16 +27,16 @@ import { countingFs, type FsCount } from "./fs-count-fixture.ts";
 import { countingGit } from "../adapters/git-count-fixture.ts";
 import { COHERENCE_LEXICON, loadLexicon, loadProjectLexicons } from "../lexicon/index.ts";
 import { currentReading, lexiconCoverage, pendingCandidates, treeKeys } from "../lexicon/work.ts";
-import { cacheDir } from "../enforcement/kept-parse.ts";
+import { cacheDir } from "../records/index.ts";
 import { appendRun, entryKey, latestByEnforcement, loadRuns, parseLine, type RunRecord } from "../enforcement/record.ts";
-import { latestSeeing, RunIndexUnavailable } from "../enforcement/run-index.ts";
+import { latestSeeing, RunIndexUnavailable } from "../records/index.ts";
 import { chokepointIndex } from "../spec/model.ts";
 import { peerFeed, writeCursor } from "../journal/feed.ts";
 import { appendRecord } from "../journal/store.ts";
 import type { JournalRecord } from "../journal/record.ts";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
-import { SHARD_SUFFIX } from "../journal/stores.ts";
+import { SHARD_SUFFIX } from "../records/index.ts";
 
 const SESSION = "sized";
 

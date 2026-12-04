@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { WRITERS } from "./host-tools.ts";
 import { IGNORE_FILE } from "./install.ts";
 import { installMod, localSettingsPath, MARKETPLACE_FILE, MOD_FOLDER, MOD_ID, MOD_REPOSITORY, modInstalled, type ClaudeRunner } from "./mod-install.ts";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { oldGit } from "../adapters/old-git-fixture.ts";
 
 const OWN_PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");

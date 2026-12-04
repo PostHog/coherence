@@ -36,7 +36,7 @@ import { predictClosure } from "../../economy/closure.ts";
 import { readInterfaceMap } from "../../observation/interfaces.ts";
 import { loadSpecModel } from "../../spec/model.ts";
 import { parseSpec } from "../../spec/grammar.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { adapterCode, keptLine } from "../../structure/index.ts";
 import { sharedStructureDir } from "../../structure/index.ts";
 import { lastReading, recordReading, structureFingerprint, structureState } from "./gaps.ts";

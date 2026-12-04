@@ -46,15 +46,8 @@ export interface PeerFile {
   line: number;
 }
 
-/** What a run read of one peer file: the commit the checkout stood at, whether its tree was dirty, and the file's git blob id. */
-export interface PeerReading {
-  peer: string;
-  path: string;
-  repository: string;
-  commit: string | undefined;
-  dirty: boolean;
-  blob: string;
-}
+import type { PeerReading } from "./run-types.ts";
+export type { PeerReading };
 
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ENV = /^[A-Z_][A-Z0-9_]*$/;

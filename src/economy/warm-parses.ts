@@ -11,7 +11,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync }
 import { resolve, sep } from "node:path";
 import { configIgnore } from "../adapters/project-files.ts";
 import { registryForLeaf } from "../adapters/project-config.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { forProject, sourceProvider } from "../plugins/languages.ts";
 import { warmParses } from "../plugins/syntax-trees.ts";
 import { sourceFiles } from "./source.ts";

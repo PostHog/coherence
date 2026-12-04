@@ -25,10 +25,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseSpec } from "../spec/grammar.ts";
 import { guardStanding, loadSpecModel } from "../spec/model.ts";
-import { defectStates, type DefectFloor, type DefectState } from "./defects.ts";
-import { DEAD_END, deadEndLine, readDeadEnds, readingScope, windowOf, type DeadEndReading } from "./dead-ends.ts";
+import { defectStates, type DefectFloor, type DefectState } from "../records/index.ts";
+import { DEAD_END, deadEndLine, readDeadEnds, readingScope, windowOf, type DeadEndReading } from "../spec/dead-ends.ts";
 import { loadJournal } from "./store.ts";
-import { LINE_EXTENSION } from "./stores.ts";
+import { LINE_EXTENSION } from "../records/index.ts";
 
 /** The window's default length: the dead-end reading's, since both read one window (windowOf). */
 export const DEFAULT_WINDOW_DAYS: number = DEAD_END.days;

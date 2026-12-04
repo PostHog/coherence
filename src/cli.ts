@@ -63,16 +63,16 @@ import { reachNote, refreshLatest, startUpdateCheck, versionText } from "./lifec
 
 /** Journal verbs audited to never invoke loadSpecModel/tree-sitter; every other journal verb (including any new one) defaults to starting parsers. */
 const PARSE_FREE_JOURNAL_VERBS: ReadonlySet<string> = new Set([
-  "journal",
-  "work",
-  "retract",
-  "conjecture",
-  "classify",
-  "dismiss",
-  "experiment",
-  "unable",
-  "escalate",
   "acknowledge",
+  "classify",
+  "conjecture",
+  "dismiss",
+  "escalate",
+  "experiment",
+  "journal",
+  "retract",
+  "unable",
+  "work",
 ]);
 
 /** Start the tree-sitter parser runtime lazily, only for commands that parse source trees. */
@@ -387,7 +387,7 @@ async function pluginCommand(call: CommandCall, args: string[], root: string): P
   if (verb === "compare") {
     if (given !== undefined || flags.size > 0) failWithUsage(`plugin compare: no arguments; it reads every language plugin's check project`);
     await ensureParsers();
-    const [{ compareReference, compareText }, { readEnforcementConfig }] = await Promise.all([import("./plugins/check/check.ts"), import("./enforcement/config.ts")]);
+    const [{ compareReference, compareText }, { readEnforcementConfig }] = await Promise.all([import("./plugins/check/check.ts"), import("./records/index.ts")]);
     const readings = await compareReference(readEnforcementConfig(root).plugins);
     call.stdout.write(`${compareText(readings)}\n`);
     return readings.some((r) => !("held" in r) || r.missed.length > 0) ? 1 : 0;

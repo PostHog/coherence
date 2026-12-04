@@ -30,7 +30,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "../core/index.ts";
 import { basename, join } from "node:path";
-import { cacheDir, storeVersion, withLock, writeKept } from "../enforcement/kept-parse.ts";
+import { cacheDir, storeVersion, withLock, writeKept } from "../records/index.ts";
 import { boundedTerm, buildTerm, candidacyOf, coverageFingerprint, coverageTotals, digest, lexiconReading, singularForms, type Candidate, type Contribution, type Coverage, type FileTerm, type FileTerms, type TermFacts, type VocabularyTerm, type VocabularyUse } from "./lexicon-coverage.ts";
 import { corpusFiles, NESTED_CHECKOUT, walkRules } from "./check.ts";
 import { projectFiles } from "../adapters/project-files.ts";
@@ -39,7 +39,7 @@ import { bucketAmong, bucketOf, openScanCache } from "./scan-cache.ts";
 import { vocabularyFacts } from "./project.ts";
 import { markedFolders } from "../plugins/languages.ts";
 import { journalFileKeys } from "../journal/store.ts";
-import { isStoreFile, storeDir } from "../journal/stores.ts";
+import { isStoreFile, storeDir } from "../records/index.ts";
 
 const SHAPE = "vocabulary-1";
 

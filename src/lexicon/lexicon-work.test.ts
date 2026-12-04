@@ -547,7 +547,7 @@ test("Scope and the fixed lexicon query expose the same live sense evidence and 
 test("an installed hook command locates its project from a non-git subdirectory for both hosts", async () => {
   const { spawnSync } = await import("node:child_process");
   const { fileURLToPath } = await import("node:url");
-  const { cli } = await import("../lifecycle/cli-fixture.ts");
+  const { cli } = await import("../cli-fixture.ts");
   const root = fixture();
   try {
     writeFileSync(

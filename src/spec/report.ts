@@ -3,11 +3,11 @@
  * state, every problem with its file and line, and the counts.
  */
 
-import type { Latest } from "../enforcement/record.ts";
+import type { Latest } from "../records/pure.ts";
 import { fromText } from "./grammar.ts";
 import type { Component, ModelInvariant, SpecModel } from "./model.ts";
 import { LACKS } from "./state.ts";
-import { defectFloorLines } from "../journal/defects.ts";
+import { defectFloorLines } from "../records/index.ts";
 
 /** How the latest run left one enforcement, or "declared, unverified" when no run has checked it. */
 export function verdictText(latest: Latest | undefined): string {

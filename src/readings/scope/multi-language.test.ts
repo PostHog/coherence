@@ -17,7 +17,7 @@ import { test } from "node:test";
 import type { LanguageAdapter } from "../../adapters/adapter.ts";
 import { adapterFor, type Language } from "../../adapters/index.ts";
 import { computeMass, formatMass } from "../../economy/mass.ts";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { withWarmAdapters } from "../../enforcement/run.ts";
 import { recordedServers, serve } from "../../enforcement/server.ts";
 import type { Io } from "../../core/index.ts";

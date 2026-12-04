@@ -19,8 +19,8 @@
  */
 
 import { JournalError } from "../core/index.ts";
-import type { Elsewhere } from "./branches.ts";
-import { originText } from "./defect-states.ts";
+import type { Elsewhere } from "../records/index.ts";
+import { originText } from "../records/index.ts";
 import { GLYPH, enactmentTally, anySubjectOf, citedBy, citesOf, isKind, kindLabel, pointsAt, subjectOf, type AnyRecord, type Escalation, type JournalRecord, type Kind } from "./record.ts";
 import { compareRecords, type Damaged, type Loaded } from "./store.ts";
 

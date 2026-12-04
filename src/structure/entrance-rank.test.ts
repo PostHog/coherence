@@ -16,7 +16,7 @@ import { test } from "node:test";
 import type { Io } from "../core/index.ts";
 import { scaffoldCommand } from "../scaffold/cli.ts";
 import { loadSpecModel } from "../spec/model.ts";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { rankEntrances, writesOf } from "./entrance-rank.ts";
 import { orientUndeclaredText, undeclaredOf } from "./undeclared.ts";
 

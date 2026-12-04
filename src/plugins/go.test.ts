@@ -13,7 +13,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { locateGopls } from "../../plugins/go/go.ts";
 import { checkPlugin } from "./check/check.ts";
 import { parsedOf } from "./languages.ts";

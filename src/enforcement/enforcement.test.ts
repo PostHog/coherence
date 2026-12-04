@@ -21,7 +21,7 @@ import { loadSpecModel } from "../spec/model.ts";
 import { deriveState } from "../spec/state.ts";
 import { checkChokepoint, classifySite } from "./check.ts";
 import { formatRun, formatStatus, refuteCommand, runCommand } from "./cli.ts";
-import { readEnforcementConfig } from "./config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { sessionText } from "../journal/shard-fixture.ts";
 import { appendRun, entryKey, latestByEnforcement, latestFor, loadRuns, witnessedRefutations, type RunRecord } from "./record.ts";
 import { mayTouch, performRun } from "./run.ts";

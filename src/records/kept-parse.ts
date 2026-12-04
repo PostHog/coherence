@@ -23,7 +23,7 @@ export function cacheDir(root: string): string {
  * edit to that code discards what it kept.
  */
 export function storeVersion(root: string, shape: string, entries: readonly string[]): string {
-  return `${shape}@${codeIdentity(cacheDir(root), ["enforcement/kept-parse.ts", ...entries])}`;
+  return `${shape}@${codeIdentity(cacheDir(root), ["records/kept-parse.ts", ...entries])}`;
 }
 
 /** An aside older than this was left by a process that died before its rename. */

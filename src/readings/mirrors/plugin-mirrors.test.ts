@@ -22,7 +22,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
-import { readEnforcementConfig } from "../../enforcement/config.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { runHook } from "../../lifecycle/hook.ts";
 import { checkPlugin } from "../../plugins/check/check.ts";
 import { ejectPlugin, PACKAGE_SPECIFIER } from "../../plugins/sdk/eject.ts";

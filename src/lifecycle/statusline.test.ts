@@ -10,7 +10,7 @@ import { DEFAULT_LATENCY_BUDGET, HOOK_TIMES_DIR } from "./hook-latency.ts";
 import { PRACTICES_DIR } from "./practice-delivery.ts";
 import { serverPaths } from "../enforcement/server.ts";
 import { readStatus, STATUS_DEFAULT_BUDGET, STATUS_SOURCES, STATUS_TOOL_HOOKS, statusShard, statusText } from "./statusline.ts";
-import { SHARD_SUFFIX } from "../journal/stores.ts";
+import { SHARD_SUFFIX } from "../records/index.ts";
 import { TOOL_HOOKS } from "./hook-events.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));

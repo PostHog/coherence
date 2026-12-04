@@ -57,8 +57,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { Definition, Ladder, LanguageAdapter, Occasion, Refutation, ReferenceSite, ResolveHint, Resolved, Visibility } from "../adapters/adapter.ts";
 import { instrumentFor } from "../adapters/index.ts";
-import { readEnforcementConfig } from "./config.ts";
-import { codeFingerprint } from "./code-fingerprint.ts";
+import { readEnforcementConfig } from "../records/index.ts";
+import { codeFingerprint } from "../records/index.ts";
 import { CLI_BESIDE, cliArgs } from "../core/index.ts";
 
 export const RUN_DIR = join(".coherence", "run");
@@ -107,7 +107,7 @@ export function serverFingerprint(root: string): string {
 }
 
 // The fingerprint lives beside the parses keyed by it; the server reports it and replaces a server running other code.
-export { CODE_SALT_ENV, codeFingerprint } from "./code-fingerprint.ts";
+export { CODE_SALT_ENV, codeFingerprint } from "../records/index.ts";
 
 /* ---------------------------------------------------------------- paths */
 

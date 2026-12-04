@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { configIgnore } from "../adapters/project-files.ts";
-import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
+import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
 import { loadJournal } from "../journal/store.ts";
 import { decide } from "../journal/verbs.ts";

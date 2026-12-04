@@ -7,7 +7,7 @@
 //
 //   node .github/scripts/records-summary.mjs <base> <head>
 import { execFileSync } from "node:child_process";
-import { STORES, STORE_NAMES, recordTexts } from "../../src/journal/stores.ts";
+import { STORES, STORE_NAMES, recordTexts } from "../../src/records/stores.ts";
 
 const [base, head] = process.argv.slice(2);
 if (!base || !head) {

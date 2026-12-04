@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { cli } from "./cli-fixture.ts";
+import { cli } from "../cli-fixture.ts";
 import { runHook } from "./hook.ts";
 import { PACKAGE_NAME } from "../core/index.ts";
 import type { Env } from "./telemetry.ts";

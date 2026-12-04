@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
-import { readEnforcementConfig } from "../enforcement/config.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { computeMass, formatMass } from "../economy/mass.ts";
 import { LOCKFILES } from "../core/index.ts";
 import { repeatedAnswers } from "./languages.ts";

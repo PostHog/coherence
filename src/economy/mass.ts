@@ -25,7 +25,7 @@ import { posix, resolve } from "node:path";
 import { parseName } from "../adapters/adapter.ts";
 import { configIgnore, exclusionSummary, walkBounds, walkedProjectFiles } from "../adapters/project-files.ts";
 import { languagesReadLine, scannedLanguagesRead, type LanguagesRead } from "../plugins/languages-read.ts";
-import { languageOfFile, readEnforcementConfig } from "../enforcement/config.ts";
+import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { loadSpecModel, type ModelInvariant, type SpecModel } from "../spec/model.ts";
 import { componentOf, declarationsOf, isSourceFile, isTest, sourceFiles } from "./source.ts";
 import { analyzeBoundaries, GRAVITY_WELL_FAN_IN, SPLIT_MIN_FILES, type GravityWell, type SplitCluster } from "./boundaries.ts";

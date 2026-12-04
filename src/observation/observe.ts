@@ -12,11 +12,11 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { componentOf, declarationsOf, isTest } from "../economy/source.ts";
-import { languageOfFile, type EnforcementConfig } from "../enforcement/config.ts";
+import { componentOf, declarationsOf, isTest } from "../adapters/source.ts";
+import { languageOfFile, type EnforcementConfig } from "../records/index.ts";
 import { primaryOnly, type LanguagesRead } from "../plugins/languages-read.ts";
 import type { SpecModel } from "../spec/model.ts";
-import { belongsTo } from "../enforcement/totality.ts";
+import { belongsTo } from "../core/pure.ts";
 import type { Capture, CapturedTest } from "./capture.ts";
 import { projectPath } from "./capture.ts";
 import { interfaceId, type InterfaceMap, type InterfaceSymbol } from "./interfaces.ts";
