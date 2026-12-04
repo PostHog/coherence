@@ -792,14 +792,13 @@ export async function boundaryStopText(root: string, changed: readonly string[],
   }
 }
 
-/** Compact orient line describing declared layers and exposed surfaces when present (reads already-loaded model only). */
+/** Compact orient line describing declared layers/surfaces, or adoption guidance for multi-component repos without them (reads cached summary only). */
 export async function boundaryBlock(root: string): Promise<string> {
   const held = specModelOrNull(root);
-  if ("error" in held) return "";
-  if ((held.layers?.length ?? 0) === 0 && !held.components.some((c) => (c.exposes?.length ?? 0) > 0)) return "";
+  if ("error" in held || held.components.length < 2) return "";
   try {
-    const { boundaryOrientText } = await import("../economy/boundaries.ts");
-    return boundaryOrientText(held);
+    const { boundaryOrientText, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    return boundaryOrientText(held, loadBoundaryCache(root));
   } catch {
     return "";
   }
@@ -1822,7 +1821,7 @@ export const boundariesContributor: HookContributor = {
   id: "boundaries",
   events: ["SessionStart", ...TOOL_EVENT_LIST, ...STOP_EVENT_LIST],
   enforces: true,
-  priority: { PostToolUse: -1 },
+  priority: { SessionStart: -1, PostToolUse: -1 },
   async run(ctx) {
     if (ctx.event === "SessionStart") {
       await startParsers();

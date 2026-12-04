@@ -904,4 +904,29 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("SessionStart orient delivers boundary adoption guidance on multi-component projects without ## layers or exposes:", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const A = B;\n',
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
+      },
+      true,
+    );
+    try {
+      const start = await runHook("SessionStart", { cwd: dir, session_id: "s-adopt-orient" }, dir);
+      assert.equal(start.exit, 0, start.stderr);
+      const ctx = (JSON.parse(start.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+      assert.match(ctx, /Boundaries: 2 components, 1 component cycle \(2 unbaselined findings\); no ## layers or exposes: declared yet\./);
+      assert.match(ctx, /`boundaries`/);
+      assert.match(ctx, /`boundaries baseline`/);
+      assert.match(ctx, /`## layers`/);
+      assert.match(ctx, /`exposes:`/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
