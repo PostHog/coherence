@@ -21,8 +21,19 @@ function specifiersOf(text: string): string[] {
   return out;
 }
 
+function walkTs(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "fixtures") continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkTs(full, out);
+    else if (entry.name.endsWith(".ts")) out.push(full);
+  }
+  return out;
+}
+
 const ALLOWED_SUBSTRATE_PREFIXES = ["core/", "adapters/", "plugins/", "records/"];
-const FORBIDDEN_CHOKEPOINT_EXPORTS = [
+const COMPOSER_PLUGIN_SUBCOMPONENTS = ["plugins/check/", "plugins/sdk/"];
+const FORBIDDEN_READ_SURFACE_EXPORTS = [
   "appendRecord",
   "appendRecordTo",
   "appendWork",
@@ -30,13 +41,26 @@ const FORBIDDEN_CHOKEPOINT_EXPORTS = [
   "appendRefutation",
   "journalDir",
   "recordId",
+  "appendWhole",
+  "shardFor",
+  "noteRunAppend",
+  "noteSitesAppend",
+  "compactRecord",
+  "sitesUpdates",
+  "keepSaid",
 ];
+const ALLOWED_WRITE_IMPORTERS = new Set([
+  "journal/store.ts",
+  "journal/work.ts",
+  "enforcement/record.ts",
+  "lifecycle/hook.ts",
+]);
 
 test("src/records/pure.ts bundles for the browser with zero node built-ins, exports no write chokepoint, and src/records/ imports nothing above substrate", async () => {
   const recordFiles = readdirSync(RECORDS_DIR)
     .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
     .sort();
-  assert.ok(recordFiles.includes("pure.ts") && recordFiles.includes("index.ts"));
+  assert.ok(recordFiles.includes("pure.ts") && recordFiles.includes("index.ts") && recordFiles.includes("write.ts"));
 
   // 1. Transitive closure of pure.ts contains zero node:* imports and stays within records/ and core/pure.ts.
   const visited = new Set<string>();
@@ -85,13 +109,29 @@ test("src/records/pure.ts bundles for the browser with zero node built-ins, expo
   assert.doesNotMatch(bundleCode, /\b(?:process|Buffer)\s*\./, "browser bundle of pure.ts must not reference Node-only globals (process, Buffer)");
   assert.doesNotMatch(bundleCode, /\brequire\s*\(/, "browser bundle of pure.ts must not contain require() calls");
 
-  // 3. Neither index.ts nor pure.ts exports any protected write chokepoint.
-  for (const name of FORBIDDEN_CHOKEPOINT_EXPORTS) {
-    assert.equal(name in recordsIndex, false, `src/records/index.ts must not export write chokepoint ${name}`);
-    assert.equal(name in recordsPure, false, `src/records/pure.ts must not export write chokepoint ${name}`);
+  // 3. Neither index.ts nor pure.ts exports any protected write chokepoint or low-level store writer.
+  for (const name of FORBIDDEN_READ_SURFACE_EXPORTS) {
+    assert.equal(name in recordsIndex, false, `src/records/index.ts must not export write primitive/chokepoint ${name}`);
+    assert.equal(name in recordsPure, false, `src/records/pure.ts must not export write primitive/chokepoint ${name}`);
   }
 
-  // 4. Every module under src/records/ imports only node:*, core, adapters, plugins, or sibling records/ files (never ./index.ts, never engines/composers).
+  // 4. Only the audited chokepointed writers in src/ import src/records/write.ts.
+  const writeCallers: string[] = [];
+  for (const file of walkTs(SRC_DIR)) {
+    if (/\.(?:test|e2e)\.ts$|-fixture\.ts$/.test(file)) continue;
+    const rel = relative(SRC_DIR, file).replace(/\\/g, "/");
+    if (rel.startsWith("records/")) continue;
+    for (const spec of specifiersOf(readFileSync(file, "utf8"))) {
+      if (!spec.startsWith(".")) continue;
+      const target = relative(SRC_DIR, resolve(dirname(file), spec)).replace(/\\/g, "/");
+      if (target === "records/write.ts" && !ALLOWED_WRITE_IMPORTERS.has(rel)) {
+        writeCallers.push(`${rel} -> ${target}`);
+      }
+    }
+  }
+  assert.deepEqual(writeCallers, [], "only the chokepointed writers may import src/records/write.ts");
+
+  // 5. Every module under src/records/ imports only node:*, core, adapters, substrate plugins (never plugins/check or plugins/sdk), or sibling records/ files.
   const badImports: string[] = [];
   for (const name of recordFiles) {
     const file = join(RECORDS_DIR, name);
@@ -101,13 +141,16 @@ test("src/records/pure.ts bundles for the browser with zero node built-ins, expo
         badImports.push(`${name} -> ${spec} (external package)`);
         continue;
       }
-      if (spec === "./index.ts") {
-        badImports.push(`${name} -> ./index.ts (cycles into barrel)`);
+      if (spec === "./index.ts" || spec === "./write.ts") {
+        badImports.push(`${name} -> ${spec} (cycles into barrel)`);
         continue;
       }
       const target = relative(SRC_DIR, resolve(RECORDS_DIR, spec)).replace(/\\/g, "/");
       if (!ALLOWED_SUBSTRATE_PREFIXES.some((prefix) => target.startsWith(prefix))) {
         badImports.push(`${name} -> ${target} (leaves core/substrate)`);
+      }
+      if (COMPOSER_PLUGIN_SUBCOMPONENTS.some((prefix) => target.startsWith(prefix))) {
+        badImports.push(`${name} -> ${target} (upward into composer plugin sub-component)`);
       }
       if (target.startsWith("core/") && target !== "core/index.ts" && target !== "core/pure.ts") {
         badImports.push(`${name} -> ${target} (reaches past src/core exposed surface)`);
@@ -116,7 +159,7 @@ test("src/records/pure.ts bundles for the browser with zero node built-ins, expo
   }
   assert.deepEqual(badImports, [], "every src/records/ module stays within core and substrate");
 
-  // 5. Every source path listed in run-index.ts's cache-version tables exists under src/.
+  // 6. Every source path listed in run-index.ts's cache-version tables exists under src/.
   const runIndexText = readFileSync(join(RECORDS_DIR, "run-index.ts"), "utf8");
   for (const table of ["INDEX_CODE", "SITES_CODE"]) {
     const match = new RegExp(`const\\s+${table}\\s*=\\s*\\[([^\\]]+)\\]`).exec(runIndexText);
@@ -127,4 +170,18 @@ test("src/records/pure.ts bundles for the browser with zero node built-ins, expo
       assert.ok(existsSync(join(SRC_DIR, rel)), `run-index.ts ${table} references missing file src/${rel}`);
     }
   }
+
+  // 7. No non-fixture TypeScript source under src/ contains raw C0 control bytes (e.g. raw NUL 0x00) outside tab/LF/CR.
+  const controlBytes: string[] = [];
+  for (const file of walkTs(SRC_DIR)) {
+    const buf = readFileSync(file);
+    for (let i = 0; i < buf.length; i++) {
+      const b = buf[i]!;
+      if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+        controlBytes.push(`${relative(SRC_DIR, file).replace(/\\/g, "/")}@${i}=0x${b.toString(16).padStart(2, "0")}`);
+        break;
+      }
+    }
+  }
+  assert.deepEqual(controlBytes, [], "use escape sequences (\\0, \\u001e) instead of raw control bytes in src/**/*.ts");
 });

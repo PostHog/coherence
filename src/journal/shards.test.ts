@@ -18,7 +18,7 @@ import { latestSeeing } from "../records/index.ts";
 import { parseLine as parseRunLine } from "../enforcement/record.ts";
 import { recordsOnOtherBranches } from "../records/index.ts";
 import type { Decision, WorkOrderRecord } from "./record.ts";
-import { PACKED_BY_DEFAULT, SHARD_LIMIT_BYTES, packedWriting } from "../records/index.ts";
+import { PACKED_BY_DEFAULT, SHARD_LIMIT_BYTES, packedWriting } from "../records/write.ts";
 import { appendRecord, gitState, journalFileKeys, loadJournal } from "./store.ts";
 import { PACKED_EXTENSION, STORE_NAMES, isPacked, sessionOfStoreFile, storeDir, type RecordStore } from "../records/index.ts";
 import { appendWork, loadWork } from "./work.ts";

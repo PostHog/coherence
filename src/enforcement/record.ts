@@ -8,24 +8,18 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import { SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 import {
-  appendWhole,
-  compactRecord,
   entryKey,
   isDeferredEntry,
   latestByEnforcement,
   latestFor,
   loadRuns,
   machineLoad,
-  noteRunAppend,
-  noteSitesAppend,
   parseLine,
   pendingDeferredChecks,
   runFileIdentity,
   RUNS_DIR,
   runsDir,
-  shardFor,
   sitesHash,
-  sitesUpdates,
   witnessedRefutations,
   type Bypass,
   type Form,
@@ -47,6 +41,7 @@ import {
   type SitesRef,
   type Verdict,
 } from "../records/index.ts";
+import { appendWhole, compactRecord, noteRunAppend, noteSitesAppend, shardFor, sitesUpdates } from "../records/write.ts";
 
 export {
   compactRecord,

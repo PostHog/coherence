@@ -31,7 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRuns, entryKey, sitesHash, type RunRecord } from "../../src/enforcement/record.ts";
 import { recordsOnOtherBranches } from "../../src/records/index.ts";
-import { appendWhole } from "../../src/records/index.ts";
+import { appendWhole } from "../../src/records/write.ts";
 import { STORE_NAMES, storeDir, type RecordStore } from "../../src/records/index.ts";
 import { journalFileKeys, loadJournal } from "../../src/journal/store.ts";
 import { loadWork } from "../../src/journal/work.ts";

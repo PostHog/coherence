@@ -286,8 +286,16 @@ export function witnessedRefutations(runs: readonly RunRecord[], refutations: re
   return witnessed;
 }
 
-export function entryKey(component: string, name: string, form: Form): string {
-  return `${component} ${name} ${form}`;
+/** NUL byte separating `(component, name, form)` in run-entry map keys. Always spelled as `\0`, never as a raw control byte. */
+export const ENTRY_KEY_SEPARATOR = "\0";
+
+export function entryKey(component: string, name: string, form: string): string {
+  return `${component}${ENTRY_KEY_SEPARATOR}${name}${ENTRY_KEY_SEPARATOR}${form}`;
+}
+
+/** Human-readable formatting of an `entryKey` (`component / name / form`), for JSON status envelopes. */
+export function formatEntryKey(key: string): string {
+  return key.split(ENTRY_KEY_SEPARATOR).join(" / ");
 }
 
 /** The latest entry per enforcement across every run, keyed by component, name, and form. */

@@ -18,7 +18,7 @@ test("the head every record in the journal and the work store shares is read by 
   assert.equal(parseStamped(JSON.stringify({ ...head, at: "yesterday" }), isKind), 'unreadable time "yesterday"');
   const spelled = readdirSync(SRC, { recursive: true })
     .map(String)
-    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("fixtures") && file !== join("journal", "record.ts"))
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts") && !file.includes("fixtures") && file !== join("records", "record-types.ts"))
     .filter((file) => readFileSync(join(SRC, file), "utf8").includes('"id", "kind", "at", "session", "agent"'));
-  assert.deepEqual(spelled, [], "read a store's line with parseStamped from src/journal/record.ts");
+  assert.deepEqual(spelled, [], "read a store's line with parseStamped from src/records/pure.ts");
 });

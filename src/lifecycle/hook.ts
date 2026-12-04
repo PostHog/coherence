@@ -83,7 +83,8 @@ import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "
 import { carried, dropCarry, rememberSaid, unsaid } from "./regulate-memory.ts";
 import { HOOK_EVENTS, START_EVENTS, TOOL_HOOKS, isHookEvent, type HookEvent } from "./hook-events.ts";
 import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLine, recordHookTime } from "./hook-latency.ts";
-import { keepSaid, saidIn, toolOf } from "../records/index.ts";
+import { saidIn, toolOf } from "../records/index.ts";
+import { keepSaid } from "../records/write.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
 import { languageOfFile, syntaxOf } from "../plugins/languages.ts";
 import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { loadRuns, type RunRecord } from "../enforcement/record.ts";
-import { appendWhole } from "../records/index.ts";
+import { appendWhole } from "../records/write.ts";
 import { loadJournal } from "../journal/store.ts";
 import { storeDir } from "../records/index.ts";
 import { loadWork } from "../journal/work.ts";

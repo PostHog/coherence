@@ -10,7 +10,6 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { JournalError, SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
 import {
-  appendWhole,
   compareRecords,
   gitBranch,
   gitState,
@@ -20,7 +19,6 @@ import {
   loadJournalAcrossWorktrees,
   loadJournalFiles,
   otherWorktrees,
-  shardFor,
   workBinding,
   type Damaged,
   type JournalRecord,
@@ -28,6 +26,7 @@ import {
   type LoadedAcross,
   type WorktreeRead,
 } from "../records/index.ts";
+import { appendWhole, shardFor } from "../records/write.ts";
 
 export {
   compareRecords,

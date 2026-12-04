@@ -66,7 +66,7 @@ test("the config's key groups, the hosts' folders and the route exports are each
   assert.deepEqual(sorted(keysIn(perSetup)), sorted(SETUP_KEYS), "the per-setup sentence names exactly the setup keys");
 
   // A test setup is read through the setup keys alone.
-  const reader = readFileSync(join(REPO, "src", "enforcement", "config.ts"), "utf8");
+  const reader = readFileSync(join(REPO, "src", "records", "config.ts"), "utf8");
   const setupReader = reader.slice(reader.indexOf("function testSetupOf"), reader.indexOf("export function readEnforcementConfig"));
   const read = new Set([...setupReader.matchAll(/record\["([A-Za-z]+)"\]/g)].map((m) => m[1]!));
   assert.deepEqual(sorted(read), sorted(SETUP_KEYS), "testSetupOf reads every setup key and no other");

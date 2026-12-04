@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { HOOK_SAID_DIR, SAID_KEPT, keepSaid, readAllSaid, readSaid, saidIn, toolOf } from "../records/index.ts";
+import { HOOK_SAID_DIR, SAID_KEPT, readAllSaid, readSaid, saidIn, toolOf } from "../records/index.ts";
+import { keepSaid } from "../records/write.ts";
 
 test("what a hook said is read from its answer with whom it reached, and silence is nothing", () => {
   assert.equal(saidIn(""), undefined);

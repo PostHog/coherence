@@ -30,6 +30,7 @@ import { join } from "node:path";
 import { cacheDir, storeVersion, withLock, writeKept } from "./kept-parse.ts";
 import { RECORD_SEPARATOR, isPacked, isStoreFile, storeDir } from "./stores.ts";
 import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDeferredEntry } from "./deferred.ts";
+import { entryKey } from "./run-types.ts";
 
 export { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON, isDeferredEntry };
 
@@ -109,8 +110,7 @@ function fold(latest: Record<string, Latest>, file: string, offset: number, line
   for (const entry of record.invariants) {
     if (entry.form !== "chokepoint") continue;
     if (isDeferredEntry(entry)) continue;
-    // entryKey's spelling (record.ts), which a lookup is made by.
-    const key = `${entry.component}\0${entry.name}\0${entry.form}`;
+    const key = entryKey(entry.component, entry.name, entry.form);
     const next: Latest = { at: record.at, file, offset, files: [...new Set(entry.files ?? [])].sort(), ...(typeof entry.language === "string" ? { language: entry.language } : {}) };
     if (later(next, latest[key])) latest[key] = next;
   }

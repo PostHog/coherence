@@ -7,20 +7,13 @@
 
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync, JournalError, SESSION_TOKEN, sessionRefusal } from "../core/index.ts";
+import { execFileSync } from "../core/index.ts";
 import { storeLines } from "./append.ts";
 import { isKind, parseStamped, type JournalRecord } from "./record-types.ts";
 import { isStoreFile, storeDir } from "./stores.ts";
 import { digestOf, identityOf, lineKey, WorktreeIndex, type IndexedLine } from "./worktree-index.ts";
 
 export const JOURNAL_DIR = storeDir("journal");
-
-export function sessionFile(cwd: string, session: string): string {
-  if (!SESSION_TOKEN.test(session)) {
-    throw new JournalError(sessionRefusal(session));
-  }
-  return join(cwd, JOURNAL_DIR, `${session}.jsonl`);
-}
 
 export interface Damaged {
   file: string;

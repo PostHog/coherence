@@ -7,14 +7,12 @@
 import { mkdirSync } from "node:fs";
 import { SESSION_TOKEN } from "../core/index.ts";
 import {
-  appendWhole,
   describeBinding,
   foldOrders,
   isTerminal,
   loadOrders,
   loadWork,
   ownedIn,
-  shardFor,
   WORK_DIR,
   workBinding,
   workDir,
@@ -25,6 +23,7 @@ import {
   type WorkOrder,
   type WorkRecord,
 } from "../records/index.ts";
+import { appendWhole, shardFor } from "../records/write.ts";
 
 export {
   describeBinding,

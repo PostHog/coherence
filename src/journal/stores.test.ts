@@ -85,7 +85,7 @@ test("every record store is committed, merged by union, followed live, read for 
     if (file === join(REPO, "src", "lifecycle", "statusline.ts")) continue;
     for (const naming of secondNamings(readFileSync(file, "utf8"))) found.push(`${relative(REPO, file)}: ${naming}`);
   }
-  assert.deepEqual(found, [], "a module names a record store's folder itself instead of importing it from journal/stores.ts");
+  assert.deepEqual(found, [], "a module names a record store's folder itself instead of importing it from records/stores.ts");
 });
 
 test("a store's folder spelled as a second list is found wherever a module writes it", () => {

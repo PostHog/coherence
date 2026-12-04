@@ -2,7 +2,7 @@
 // records and runs it adds, by kind, with each decision, defect, escalation and
 // retraction named in one line. CI writes it to the job summary, since the
 // records themselves are folded in the diff (.gitattributes). The stores it
-// reads are the table in src/journal/stores.ts, imported through node's type
+// reads are the table in src/records/stores.ts, imported through node's type
 // stripping, so a store added there is summarized here too.
 //
 //   node .github/scripts/records-summary.mjs <base> <head>

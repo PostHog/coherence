@@ -1,18 +1,22 @@
 /**
- * Layer 1 (`substrate`) public surface for Coherence's sharded append-only
- * record stores, read-only loaders, project enforcement config, peer readings,
- * run index, kept-parse cache, and transient hook/trace readers.
+ * Layer 1 (`substrate`) read-only public surface for Coherence's sharded
+ * record stores, loaders, project enforcement config, peer readings, run
+ * index, kept-parse cache, and transient hook/trace readers.
  *
- * Browser-safe pure types and folding helpers live in `src/records/pure.ts`
- * (zero `node:*` imports). Write chokepoints (`appendRecord`, `appendWork`,
- * `appendRun`, `journalDir`, `recordId`) stay in `src/journal/` and
- * `src/enforcement/` and are intentionally never exported here.
+ * - Browser-safe pure types and folding helpers live in `src/records/pure.ts`
+ *   (zero `node:*` imports).
+ * - Low-level store write primitives (`appendWhole`, `shardFor`,
+ *   `noteRunAppend`, `noteSitesAppend`, `compactRecord`, `sitesUpdates`,
+ *   `keepSaid`) live on the restricted `src/records/write.ts` surface, imported
+ *   only by the chokepointed writers (`src/journal/store.ts`,
+ *   `src/journal/work.ts`, `src/enforcement/record.ts`, `src/lifecycle/hook.ts`).
+ * - Write chokepoints (`appendRecord`, `appendWork`, `appendRun`, `journalDir`,
+ *   `recordId`) stay in `src/journal/` and `src/enforcement/`.
  */
 
 export * from "./pure.ts";
 export * from "./stores.ts";
-export * from "./append.ts";
-export * from "./shards.ts";
+export { storeLines } from "./append.ts";
 export * from "./worktree-index.ts";
 export * from "./commits.ts";
 export * from "./branches.ts";
@@ -55,8 +59,6 @@ export {
   RunIndexUnavailable,
   heldSites,
   latestSeeing,
-  noteRunAppend,
-  noteSitesAppend,
   runFileIdentity,
   type HeldSites,
   type Seeing,
@@ -66,9 +68,14 @@ export {
   runsDir,
   machineLoad,
   sitesHash,
-  compactRecord,
-  sitesUpdates,
   loadRuns,
 } from "./run-read.ts";
-export * from "./hook-said.ts";
+export {
+  HOOK_SAID_DIR,
+  SAID_KEPT,
+  readAllSaid,
+  readSaid,
+  saidIn,
+  toolOf,
+} from "./hook-said.ts";
 export * from "./trace-read.ts";

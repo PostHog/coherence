@@ -49,13 +49,13 @@ export const PROSE_STORE_FOLDERS: readonly string[] = STORE_NAMES.filter((store)
 
 /** A store's folder, relative to the project root. */
 export function storeDir(store: RecordStore): string {
-  return join(".coherence", STORES[store].folder);
+  return join(STATE_DIR, STORES[store].folder);
 }
 
 /** The store a project-relative path (with / or the platform's separator) lies in, or undefined when it lies in none. */
 export function storeOfPath(rel: string): RecordStore | undefined {
   const name = rel.split("\\").join("/");
-  return STORE_NAMES.find((store) => name.startsWith(`.coherence/${STORES[store].folder}/`));
+  return STORE_NAMES.find((store) => name.startsWith(`${STATE_DIR}/${STORES[store].folder}/`));
 }
 
 /** A shard of one record per line, and the legacy one-file-per-session name. */

@@ -29,7 +29,7 @@ import { latencyLines } from "./latency.ts";
 import { RUNS_DIR, appendRefutation, entryKey, latestByEnforcement, loadRuns, type Form, type RefutationRecord, type RunEntry, type RunRecord } from "./record.ts";
 import { performRun, UnknownInvariants, type EachOutcome, type EntryDetail, type RunOutcome } from "./run.ts";
 import { DEFAULT_IDLE_MS, serve, type ServeOptions } from "./server.ts";
-import { gitState } from "../records/index.ts";
+import { formatEntryKey, gitState } from "../records/index.ts";
 import { formatObservationSummary } from "../observation/observed.ts";
 
 export const REFUTE_USAGE = '  refute <component>/<name> --broke "<what you changed>" [--session <id>] [--agent <name>] [--timeout <seconds>]   run the bullet\'s totality oracle with the break staged; it must fail, and a detector that does not finish in time (default 600 s) refutes nothing';
@@ -126,14 +126,14 @@ export function formatStatus(root: string, model: SpecModel): string {
   if (loaded.records.length === 0) return "no run yet: every enforcement is declared, unverified; run: run";
   const latestRun = loaded.records[loaded.records.length - 1]!;
   const latest = latestByEnforcement(loaded.records);
-  const inLatest = new Set(latestRun.invariants.map((e) => `${e.component} ${e.name} ${e.form}`));
+  const inLatest = new Set(latestRun.invariants.map((e) => entryKey(e.component, e.name, e.form)));
   const lines: string[] = [];
   let defects = 0;
   for (const component of model.components) {
     for (const invariant of component.invariants) {
       for (const enforcement of invariant.enforcements) {
         const form: Form = enforcement.form;
-        const key = `${component.folder} ${invariant.name} ${form}`;
+        const key = entryKey(component.folder, invariant.name, form);
         const entry = latest.get(key);
         const what = enforcement.form === "chokepoint" ? `chokepoint ${enforcement.chokepoint}` : `totality oracle "${enforcement.via}"`;
         let text = verdictText(entry);
@@ -229,7 +229,7 @@ export async function runCommand(argv: string[], io: Io): Promise<number> {
     const model = loadSpecModel(root);
     if (parsed.switches.has("json")) {
       const loaded = loadRuns(root);
-      io.out(JSON.stringify({ latest: Object.fromEntries([...latestByEnforcement(loaded.records)].map(([k, v]) => [k.split(" ").join(" / "), v])), runs: loaded.records.length, damaged: loaded.damaged }, null, 2));
+      io.out(JSON.stringify({ latest: Object.fromEntries([...latestByEnforcement(loaded.records)].map(([k, v]) => [formatEntryKey(k), v])), runs: loaded.records.length, damaged: loaded.damaged }, null, 2));
     } else {
       io.out(formatStatus(root, model));
     }
