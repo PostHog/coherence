@@ -9,8 +9,6 @@ Every decomposed surface ships compiled ES modules (`.js`) alongside TypeScript 
 | Subpath | Runtime | Purpose |
 | --- | --- | --- |
 | `@posthog/coherence/plugin` | Node | Language and mirror plugin interface (`PLUGIN_API`, adapter helpers, mirror extractors) |
-| `@posthog/coherence/core` | Node | Shared path identity, atomic writes, process work metering, and flag parsing |
-| `@posthog/coherence/core/pure` | Browser / Node | Zero-`node:*` pure types, host tool tables, and parsing helpers |
 | `@posthog/coherence/records` | Node | Read-only journal, work order, run, config, peer, and trace loaders |
 | `@posthog/coherence/records/pure` | Browser / Node | Zero-`node:*` record shapes, defect folding, and run views |
 | `@posthog/coherence/lexicon` | Node | Lexicon loading, compact rendering, recency ordering, and schema parsing |
@@ -18,13 +16,12 @@ Every decomposed surface ships compiled ES modules (`.js`) alongside TypeScript 
 | `@posthog/coherence/structure/pure` | Browser / Node | Zero-`node:*` entrance coverage derivations and language-read helpers |
 | `@posthog/coherence/mirrors` | Node | Full mirror reading (`readMirrors`), threshold policy, and write-time advice (`adviseFile`, `sessionAdvice`) |
 | `@posthog/coherence/boundaries` | Node | Component cycle, layer, exposed surface, gravity well, and split-cluster analysis |
-| `@posthog/coherence/hooks` | Node | Composable hook contributors and `createHookRunner` |
 
-Pure subpaths (`*/pure`) import no `node:*` built-ins and are safe to bundle for browser views.
+Pure subpaths (`*/pure`) import no `node:*` built-ins and are safe to bundle for browser views. Internal utilities (`src/core/`) and the experimental hook contributor pipeline (`src/lifecycle/contributors.ts`) are intentionally held back from `package.json` `exports` until their consumer surface stabilizes and production `runHook` executes through `DEFAULT_CONTRIBUTORS`.
 
-## 2. Composable hook pipeline (`@posthog/coherence/hooks`)
+## 2. Composable hook pipeline (internal `src/lifecycle/contributors.ts`)
 
-Instead of running the whole built-in lifecycle, an adopter or custom agent host can compose a focused subset of hook checks or register its own contributors:
+Inside the repository (and ready for publication once `runHook` executes through `DEFAULT_CONTRIBUTORS`), a custom agent host can compose a focused subset of hook checks or register its own contributors:
 
 ```ts
 import {
@@ -32,7 +29,7 @@ import {
   createHookRunner,
   mirrorsAdviceContributor,
   type HookContributor,
-} from "@posthog/coherence/hooks";
+} from "./src/lifecycle/contributors.ts";
 
 const customCheck: HookContributor = {
   id: "custom-note",

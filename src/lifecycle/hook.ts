@@ -1450,6 +1450,8 @@ export interface HookOptions {
    * full built-in lifecycle runs unchanged.
    */
   contributors?: readonly HookContributor[] | undefined;
+  /** Per-contributor timeout in milliseconds for `contributors` runs (default 10000; <= 0 disables). */
+  contributorTimeoutMs?: number | undefined;
 }
 
 /** An edit's chokepoint check as data: how many invariants it checked, which failed (with their first bypass), and how many it could not check. */
@@ -1880,15 +1882,31 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     const advisories: string[] = [];
     const refuses: string[] = [];
     const commits: (() => void)[] = [];
+    const timeoutMs = options.contributorTimeoutMs ?? 10_000;
     for (const contributor of contributors) {
       if (!contributor.events.includes(event)) continue;
       let res;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        res = await contributor.run(ctx);
+        const task = Promise.resolve(contributor.run(ctx));
+        res =
+          timeoutMs > 0
+            ? await Promise.race([
+                task,
+                new Promise<never>((_, reject) => {
+                  timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs);
+                }),
+              ])
+            : await task;
       } catch (error) {
-        // Isolate a failing contributor so another contributor's context or refusal is never dropped.
-        advisories.push(`Hook contributor "${contributor.id}" failed: ${error instanceof Error ? error.message : String(error)}`);
+        if (isParsersNotStarted(error)) throw error;
+        // Isolate a failing or timing-out contributor so other contributors still run; at SubagentStop, fail closed so a refusal it carried cannot be dropped.
+        const message = `Hook contributor "${contributor.id}" failed: ${error instanceof Error ? error.message : String(error)}`;
+        if (event === "SubagentStop") refuses.push(message);
+        else advisories.push(message);
         continue;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
       }
       if (res === undefined) continue;
       if (res.context !== undefined && res.context !== "") contexts.push(res.context);

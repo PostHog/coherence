@@ -50,14 +50,6 @@
       "types": "./dist/plugins/sdk/api.d.ts",
       "default": "./dist/plugins/sdk/api.js"
     },
-    "./core": {
-      "types": "./dist/core/index.d.ts",
-      "default": "./dist/core/index.js"
-    },
-    "./core/pure": {
-      "types": "./dist/core/pure.d.ts",
-      "default": "./dist/core/pure.js"
-    },
     "./records": {
       "types": "./dist/records/index.d.ts",
       "default": "./dist/records/index.js"
@@ -85,10 +77,6 @@
     "./boundaries": {
       "types": "./dist/economy/boundaries.d.ts",
       "default": "./dist/economy/boundaries.js"
-    },
-    "./hooks": {
-      "types": "./dist/lifecycle/contributors.d.ts",
-      "default": "./dist/lifecycle/contributors.js"
     },
     "./package.json": "./package.json",
     "./dist/*": "./dist/*"

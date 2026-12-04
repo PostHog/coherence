@@ -29,7 +29,7 @@ import { latencyLines } from "./latency.ts";
 import { RUNS_DIR, appendRefutation, entryKey, latestByEnforcement, loadRuns, type Form, type RefutationRecord, type RunEntry, type RunRecord } from "./record.ts";
 import { performRun, UnknownInvariants, type EachOutcome, type EntryDetail, type RunOutcome } from "./run.ts";
 import { DEFAULT_IDLE_MS, serve, type ServeOptions } from "./server.ts";
-import { formatEntryKey, gitState } from "../records/index.ts";
+import { formatEntryKey, gitState, type EnforcementVerdict } from "../records/index.ts";
 import { formatObservationSummary } from "../observation/observed.ts";
 
 export const REFUTE_USAGE = '  refute <component>/<name> --broke "<what you changed>" [--session <id>] [--agent <name>] [--timeout <seconds>]   run the bullet\'s totality oracle with the break staged; it must fail, and a detector that does not finish in time (default 600 s) refutes nothing';
@@ -131,7 +131,7 @@ export function statusData(root: string, model: SpecModel) {
     name: string;
     form: Form;
     target: string;
-    verdict: "pass" | "fail" | "not run" | "unverified";
+    verdict: EnforcementVerdict;
     keptFromPriorRun: boolean;
     entry: (RunEntry & { at: string }) | null;
   }[] = [];

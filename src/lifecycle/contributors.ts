@@ -14,6 +14,7 @@
 
 import type { Unable } from "../journal/record.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
+import { TOOL_HOOKS } from "./hook-events.ts";
 import { writerNaming } from "./host-tools.ts";
 import {
   HOOK_EVENTS,
@@ -108,6 +109,8 @@ export function createHookRunner(contributors: readonly HookContributor[]): Hook
   return (event, input, root, options = {}) => runHook(event, input, root, { ...options, contributors: list });
 }
 
+const TOOL_EVENT_LIST: readonly HookEvent[] = [...TOOL_HOOKS] as HookEvent[];
+
 /**
  * Component boundary contributor:
  * - `SessionStart`: seeds the boundary hook cache and emits declared layer/surface summary.
@@ -117,7 +120,7 @@ export function createHookRunner(contributors: readonly HookContributor[]): Hook
  */
 export const boundariesContributor: HookContributor = {
   id: "boundaries",
-  events: ["SessionStart", "PreToolUse", "PostToolUse", "Stop", "SubagentStop"],
+  events: ["SessionStart", ...TOOL_EVENT_LIST, "Stop", "SubagentStop"],
   async run(ctx) {
     if (ctx.event === "SessionStart") {
       await startParsers();
@@ -156,7 +159,7 @@ export const boundariesContributor: HookContributor = {
  */
 export const mirrorsAdviceContributor: HookContributor = {
   id: "mirrors-advice",
-  events: ["PreToolUse", "PostToolUse", "Stop", "SubagentStop"],
+  events: [...TOOL_EVENT_LIST, "Stop", "SubagentStop"],
   async run(ctx) {
     if (ctx.event === "PreToolUse") {
       if (ctx.writtenFiles.length === 0 && ctx.writtenTexts.length === 0) return;

@@ -12,7 +12,7 @@ layer: composers
 - local-caller (outside): What a browser page or another local process sends the warm server's HTTP port. Any page the user visits can aim a request at loopback, so nothing about the caller is known until the guard admits it.
 
 ## layers
-- core: shared runtime utilities with no domain reliance
+- core: shared runtime utilities and cross-layer type definitions with zero imports from higher layers
 - substrate -> core: language parsers, adapters, and plugin loading
 - engines -> substrate, core: specs, journal, enforcement, observation, economy, and mirrors
 - composers -> engines, substrate, core: CLI, hooks, scaffold, relief, and Scope views
@@ -104,13 +104,13 @@ layer: composers
   refuted: generatedBlocks dropped the opt-in plugins from the short languages list -> "the README's lists of agent hosts and bundled plugins are the ones generated from the hosts and the bundled manifests, each file carrying every block it is owed" went red in readme.test.ts on its own assertion (README.md drifted from the hosts and the bundled plugins' manifests); restored byte for byte, green batched and alone (2026-10-30)
   kinds: none
 - package subpath exports ship valid built surfaces: Every subpath export in package.json is listed in tsconfig.exports.json and ships matching compiled .js and .d.ts files in dist/ whose transitive declaration closure has no unrewritten .ts specifiers or broken relative targets, and every pure subpath (*/pure) carries zero node:* imports across both its .js and .d.ts closures and typechecks with zero @types/node globals.
-  over: every subpath export in package.json, tsconfig.exports.json, and their compiled dist/ .js and .d.ts closures, plus browser-pure typechecking of core/pure, records/pure, and structure/pure
+  over: every subpath export in package.json, tsconfig.exports.json, and their compiled dist/ .js and .d.ts closures, plus browser-pure typechecking of records/pure and structure/pure
   via: every package subpath export ships matching built .js and .d.ts with valid relative specifiers and browser-pure declarations
   because: exposing Coherence's decomposed sub-components as standalone libraries fails silently if a subpath export drifts from tsconfig.exports.json, leaves unrewritten .ts declaration specifiers, or leaks Node-only types (such as Buffer or node:child_process) through a type-only import in a pure surface
   crossing: project-source -> reading
   refuted: imported EntranceCandidate in src/structure/entrance-coverage.ts from ../adapters/entrance-candidates.ts, leaking Node-only Buffer and node:child_process into dist/structure/pure.d.ts -> "every package subpath export ships matching built .js and .d.ts with valid relative specifiers and browser-pure declarations" went red in recomposition.test.ts on its own assertion; restored byte for byte, green batched and alone (2026-12-04)
   kinds: none
-- hook contributors run selectively and isolate failures: A hook runner created via createHookRunner runs only its registered contributors in order, preserves commit-after-write and SubagentStop refusal (exit 2, cleared by stop_hook_active) through runHook, isolates a throwing contributor into an advisory line so another contributor's refusal is never lost, and reports git failures instead of treating them as a clean tree.
+- hook contributors run selectively and isolate failures: A hook runner created via createHookRunner runs only its registered contributors in order, preserves commit-after-write and SubagentStop refusal (exit 2, cleared by stop_hook_active) through runHook, isolates throwing or timing-out contributors so other contributors still run while failing closed at SubagentStop (advisory on other events), and reports git failures instead of treating them as a clean tree.
   over: createHookRunner with a selective subset of contributors, a throwing custom contributor beside a refusing boundariesContributor, and a broken git directory
   via: createHookRunner runs only its registered contributors, isolates a throwing contributor from a refusal, and reports git failures instead of a clean tree
   because: pluggable hook orchestration must not silently run unregistered lifecycle checks, let one failing custom contributor swallow another contributor's boundary refusal, or mistake a git listing error for a clean working tree

@@ -8,6 +8,9 @@ import { isDeferredEntry } from "./deferred.ts";
 
 export type { Verdict };
 
+/** Latest status verdict for a declared enforcement: a recorded run verdict, or `"unverified"` before any run checks it. */
+export type EnforcementVerdict = Verdict | "unverified";
+
 /** What a run read of one peer file: the commit the checkout stood at, whether its tree was dirty, and the file's git blob id. */
 export interface PeerReading {
   peer: string;

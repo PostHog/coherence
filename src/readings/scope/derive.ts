@@ -6,7 +6,7 @@
  * its view.
  */
 
-import { defectStates, entryKey, isDeferredEntry, pointsAt, type DefectState, type PointingKind } from "../../records/pure.ts";
+import { defectStates, entryKey, isDeferredEntry, pointsAt, type DefectState, type EnforcementVerdict, type PointingKind } from "../../records/pure.ts";
 export { entryKey };
 import type { JournalRecord as StoredRecord } from "../../journal/record.ts";
 import { slug } from "./html.ts";
@@ -407,7 +407,7 @@ export interface StructureEdge {
   chokepoints: StructureChokepoint[];
   grade: Grade | undefined;
   enforcer: string | undefined;
-  verdict: "pass" | "fail" | "not run" | "unverified";
+  verdict: EnforcementVerdict;
   state: SpecInvariant["state"];
   bypassCount: number;
   proposed: boolean;

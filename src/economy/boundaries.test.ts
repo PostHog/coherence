@@ -815,4 +815,25 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("dynamic import() expressions are captured by boundary analysis for layers, cycles, and exposes:", () => {
+    const dir = makeTree({
+      "coherence.config.json": JSON.stringify({ language: "typescript" }),
+      "Root.spec.md": "# Root\n\nRoot.\n\n## layers\n- low: bottom\n- high -> low: top\n\n## invariants\n",
+      "src/low/Low.spec.md": "# Low\n\nLow.\nlayer: low\nexposes: api.ts\n\n## invariants\n",
+      "src/low/api.ts": "export async function bad() { return import('../high/app.ts'); }\n",
+      "src/low/secret.ts": "export const SECRET = 1;\n",
+      "src/high/High.spec.md": "# High\n\nHigh.\nlayer: high\n\n## invariants\n",
+      "src/high/app.ts": "export async function loadSecret() { return import('../low/secret.ts'); }\n",
+    });
+    try {
+      const report = analyzeBoundaries(dir, { raw: true });
+      const kinds = new Set(report.findings.map((f) => f.kind));
+      assert.ok(kinds.has("layer"), `expected layer finding from dynamic import(), got: ${JSON.stringify(report.findings)}`);
+      assert.ok(kinds.has("surface"), `expected surface finding from dynamic import(), got: ${JSON.stringify(report.findings)}`);
+      assert.ok(kinds.has("cycle"), `expected cycle finding from mutual dynamic import(), got: ${JSON.stringify(report.findings)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

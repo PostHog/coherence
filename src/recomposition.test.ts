@@ -68,7 +68,7 @@ function captureIo(cwd: string) {
 }
 
 function ensureBuiltDist(): void {
-  const sentinel = join(REPO_DIR, "dist", "lifecycle", "contributors.d.ts");
+  const sentinel = join(REPO_DIR, "dist", "economy", "boundaries.d.ts");
   const inputs = [
     join(REPO_DIR, "package.json"),
     join(REPO_DIR, "tsconfig.exports.json"),
@@ -111,7 +111,7 @@ test("every package subpath export ships matching built .js and .d.ts with valid
   const objectExports = Object.entries(pkg.exports).filter(
     (entry): entry is [string, { types?: string; default?: string }] => typeof entry[1] === "object" && entry[1] !== null,
   );
-  assert.ok(objectExports.length >= 11, `expected at least 11 subpath exports, got ${objectExports.length}`);
+  assert.ok(objectExports.length >= 8, `expected at least 8 subpath exports, got ${objectExports.length}`);
 
   const visitedDts = new Set<string>();
   const checkDtsClosure = (dtsPath: string): void => {
@@ -133,8 +133,6 @@ test("every package subpath export ships matching built .js and .d.ts with valid
 
   const expectedSymbols: Record<string, string[]> = {
     "./plugin": ["PLUGIN_API", "readMirrors", "adviceFor"],
-    "./core": ["within", "writeAtomically", "parseFlags"],
-    "./core/pure": ["WRITERS", "writtenTexts", "escapeRegExp"],
     "./records": ["loadRuns", "loadWork", "readEnforcementConfig"],
     "./records/pure": ["POINTING_KINDS", "latestByEnforcement"],
     "./lexicon": ["loadLexicon", "renderCompact", "lastNamed"],
@@ -142,7 +140,6 @@ test("every package subpath export ships matching built .js and .d.ts with valid
     "./structure/pure": ["coverageOf", "languagesRead"],
     "./mirrors": ["readMirrors", "adviseFile", "loadAdvice", "sessionAdvice"],
     "./boundaries": ["analyzeBoundaries", "checkBoundaryWrites", "boundariesCommand"],
-    "./hooks": ["createHookRunner", "boundariesContributor", "mirrorsAdviceContributor", "lexiconCheckContributor", "specAtEditContributor", "DEFAULT_CONTRIBUTORS"],
   };
 
   for (const [subpath, target] of objectExports) {
@@ -166,7 +163,6 @@ test("every package subpath export ships matching built .js and .d.ts with valid
 
   // Pure subpaths must carry zero node:* imports across BOTH compiled .js AND emitted .d.ts closures.
   const pureSubpaths = [
-    ["./dist/core/pure.js", "./dist/core/pure.d.ts"],
     ["./dist/records/pure.js", "./dist/records/pure.d.ts"],
     ["./dist/structure/pure.js", "./dist/structure/pure.d.ts"],
   ] as const;
@@ -193,17 +189,16 @@ test("every package subpath export ships matching built .js and .d.ts with valid
     checkNoNode(pureDts, ".d.ts");
   }
 
-  // Typecheck all three pure declaration surfaces with zero @types/node (`types: []`) to confirm browser purity.
+  // Typecheck the published pure declaration surfaces with zero @types/node (`types: []`) to confirm browser purity.
   const checkDir = scratch("pure-dts");
   const relFromCheck = (distRel: string): string => relative(checkDir, join(REPO_DIR, distRel)).replace(/\\/g, "/");
   write(
     checkDir,
     "consumer.ts",
     [
-      `import type { ToolEvent } from ${JSON.stringify(relFromCheck("dist/core/pure.js"))};`,
-      `import type { RunRecord } from ${JSON.stringify(relFromCheck("dist/records/pure.js"))};`,
+      `import type { EnforcementVerdict, RunRecord } from ${JSON.stringify(relFromCheck("dist/records/pure.js"))};`,
       `import type { EntranceCoverage, InterfaceReading } from ${JSON.stringify(relFromCheck("dist/structure/pure.js"))};`,
-      "export type Check = [ToolEvent, RunRecord, EntranceCoverage, InterfaceReading];",
+      "export type Check = [EnforcementVerdict, RunRecord, EntranceCoverage, InterfaceReading];",
     ].join("\n"),
   );
   write(
@@ -345,10 +340,11 @@ test("createHookRunner runs only its registered contributors, isolates a throwin
   assert.equal(stopRefuse.exit, 2, "unbaselined boundary violation refuses SubagentStop with exit 2");
   assert.match(stopRefuse.stderr, /Boundaries:/);
 
-  // A throwing contributor beside boundariesContributor must NOT drop the refusal!
+  // A throwing contributor beside boundariesContributor must NOT drop the refusal, and a lone throwing
+  // or timing-out contributor at SubagentStop fails closed (exit 2) while staying advisory on PreToolUse.
   const brokenContributor: HookContributor = {
     id: "boom",
-    events: ["SubagentStop"],
+    events: ["PreToolUse", "SubagentStop"],
     run() {
       throw new Error("simulated third-party crash");
     },
@@ -358,6 +354,39 @@ test("createHookRunner runs only its registered contributors, isolates a throwin
   assert.equal(isolatedRes.exit, 2, "a throwing contributor must never sink another contributor's SubagentStop refusal");
   assert.match(isolatedRes.stderr, /Boundaries:/);
   assert.match(isolatedRes.stderr, /Hook contributor "boom" failed: simulated third-party crash/);
+
+  const loneCrashPre = await createHookRunner([brokenContributor])("PreToolUse", { cwd: root, session_id: "sess-1" }, root);
+  assert.equal(loneCrashPre.exit, 0, "a throwing contributor on PreToolUse stays advisory");
+  const loneCrashPreCtx = (JSON.parse(loneCrashPre.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+  assert.match(loneCrashPreCtx, /Hook contributor "boom" failed: simulated third-party crash/);
+
+  const loneCrashStop = await createHookRunner([brokenContributor])("SubagentStop", { cwd: root, session_id: "sess-1" }, root);
+  assert.equal(loneCrashStop.exit, 2, "a lone throwing contributor at SubagentStop fails closed so its refusal cannot be lost");
+  assert.match(loneCrashStop.stderr, /Hook contributor "boom" failed: simulated third-party crash/);
+
+  const hangingContributor: HookContributor = {
+    id: "hang",
+    events: ["SubagentStop"],
+    run() {
+      return new Promise(() => {});
+    },
+  };
+  const trailingRefusal: HookContributor = {
+    id: "trailing-refuse",
+    events: ["SubagentStop"],
+    run() {
+      return { refuse: "Trailing refusal preserved." };
+    },
+  };
+  const timedOutRes = await createHookRunner([hangingContributor, trailingRefusal])(
+    "SubagentStop",
+    { cwd: root, session_id: "sess-1" },
+    root,
+    { contributorTimeoutMs: 40 },
+  );
+  assert.equal(timedOutRes.exit, 2, "a hanging contributor times out, fails closed, and still runs later contributors");
+  assert.match(timedOutRes.stderr, /Hook contributor "hang" failed: timed out after 40ms/);
+  assert.match(timedOutRes.stderr, /Trailing refusal preserved\./);
 
   const stopActive = await run("SubagentStop", { cwd: root, session_id: "sess-1", stop_hook_active: true }, root);
   assert.equal(stopActive.exit, 0, "stop_hook_active prevents refusal loop");
