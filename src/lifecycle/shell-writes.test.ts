@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { shellCommandOf, shellWrittenPaths } from "./shell-writes.ts";
+import { extractGitCommits, gitWorkingDir, shellCommandOf, shellWrittenPaths, simpleCommands } from "./shell-writes.ts";
 import { writtenFiles } from "./hook.ts";
 
 test("a shell command's written files are read from its words: redirects, heredocs, tee, sed -i, perl -i, cp and mv destinations and mv sources, -t target folders, touch and rm, through cd, pushd and subshells, quoted brackets and CRLF, and never a quoted > or <<, a here-string, a heredoc body, a variable or a device", () => {
@@ -61,4 +61,26 @@ test("writtenFiles counts a shell command's writes beside an edit tool's, resolv
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("git command parsing reads commit flags, -C target directories, no-op flags, and prior add/reset actions", () => {
+  const cwd = "/repo";
+  const commits = (line: string) => extractGitCommits(simpleCommands(line), cwd);
+  assert.equal(commits('git commit -am "fix"')[0]?.all, true);
+  assert.equal(commits("git commit -ma")[0]?.all, false, "-ma passes 'a' to -m, not --all");
+  assert.equal(commits("git commit -z").length, 0, "-z implies porcelain dry-run");
+  assert.equal(commits("git commit --null").length, 0, "--null implies porcelain dry-run");
+  assert.equal(commits("git commit --dry-run -m x").length, 0);
+  const moved = commits('git -C ../wt commit --amend -m "fix"');
+  assert.equal(moved.length, 1);
+  assert.equal(moved[0]!.dir, "/wt");
+  assert.equal(moved[0]!.amend, true);
+  assert.equal(gitWorkingDir(simpleCommands('git -C ../wt commit -m "x"')[0]!, cwd), "/wt");
+  assert.equal(gitWorkingDir(simpleCommands('git commit -m "x"')[0]!, cwd), undefined);
+  const resetThenAdd = commits('git reset && git add src/a.ts && git commit -m "x"');
+  assert.equal(resetThenAdd[0]?.indexReset, true);
+  assert.deepEqual(resetThenAdd[0]?.priorAdds.map((a) => a.paths), [["src/a.ts"]]);
+  const partialReset = commits('git reset HEAD src/a.test.ts && git commit -m "x"');
+  assert.equal(partialReset[0]?.indexReset, false);
+  assert.deepEqual(partialReset[0]?.unstaged, [{ dir: "/repo", paths: ["src/a.test.ts"] }]);
 });

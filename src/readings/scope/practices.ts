@@ -47,7 +47,7 @@ export function whenText(trigger: PracticeTrigger): string {
   if (trigger.kind === "command") return `When you run \`${trigger.words}\``;
   if (trigger.kind === "edit") return `When you edit \`${trigger.glob}\`${trigger.adding ? ` adding \`${trigger.adding}\`` : ""}`;
   if (trigger.kind === "defect") return `When a defect is recorded, classified or closed as \`${trigger.class}\``;
-  if (trigger.kind === "revise") return "When committing a revision without closure";
+  if (trigger.kind === "revise") return "When a commit changes code again with no defect or decision recorded";
   return "On purpose";
 }
 

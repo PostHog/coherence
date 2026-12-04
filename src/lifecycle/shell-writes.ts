@@ -25,6 +25,8 @@
  * (`python3 -c "open(...)"`), which no reading of the command line can see.
  */
 
+import { resolve } from "node:path";
+
 /** One word of a command, and whether an unquoted glob, variable or substitution in it leaves its text unknown until the shell expands it. */
 type Word = { text: string; opaque: boolean };
 
@@ -402,4 +404,291 @@ export function shellCommandOf(record: Record<string, unknown>): string | undefi
     return parts.join(" ");
   }
   return undefined;
+}
+
+/* ----------------------------------------------------------- git commands */
+
+/** Global git options before the subcommand that consume the next word as their value. */
+const GIT_GLOBAL_VALUED: ReadonlySet<string> = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--super-prefix",
+  "--list-cmds",
+]);
+
+/** `git commit` long options that require the next word when written without `=`. */
+const COMMIT_LONG_VALUED: ReadonlySet<string> = new Set([
+  "--message",
+  "--file",
+  "--reuse-message",
+  "--reedit-message",
+  "--fixup",
+  "--squash",
+  "--template",
+  "--author",
+  "--date",
+  "--cleanup",
+  "--trailer",
+  "--pathspec-from-file",
+]);
+
+/** `git commit` short options that consume the rest of the cluster or the next word. */
+const COMMIT_SHORT_VALUED = "mFCct";
+
+/** `git commit` flags that inspect without creating a commit (`-z`/`--null` imply porcelain dry-run). */
+const COMMIT_NOOP_FLAGS: ReadonlySet<string> = new Set([
+  "--dry-run",
+  "--short",
+  "--porcelain",
+  "--long",
+  "--null",
+  "-z",
+  "-h",
+  "--help",
+  "--version",
+]);
+
+export interface ParsedGitCommand {
+  subcommand: string;
+  args: string[];
+  /** Effective working directory after applying the command's `dir` and any `-C <dir>` flags. */
+  dir: string;
+  /** True when at least one `-C <dir>` flag moved git out of the command's own folder. */
+  movedByC: boolean;
+}
+
+export interface ParsedGitAdd {
+  dir: string;
+  all: boolean;
+  update: boolean;
+  paths: string[];
+}
+
+export interface ParsedGitCommit {
+  dir: string;
+  all: boolean;
+  amend: boolean;
+  include: boolean;
+  paths: string[];
+  /** True when a whole-index `git reset` appeared earlier in the same shell call. */
+  indexReset: boolean;
+  /** Specific paths unstaged by an earlier `git reset` in the same shell call. */
+  unstaged: { dir: string; paths: string[] }[];
+  /** `git add` commands appearing earlier in the same shell call (after any whole-index reset). */
+  priorAdds: ParsedGitAdd[];
+}
+
+/** Parse one simple command when it invokes `git` (past env assignments and standard wrappers). */
+export function parseGitCommand(cmd: SimpleCommand, cwd: string): ParsedGitCommand | undefined {
+  const words = cmd.words;
+  let start = 0;
+  while (start < words.length && (/^[A-Za-z_]\w*=/.test(words[start]!) || ["sudo", "command", "nohup", "time", "env"].includes(words[start]!))) start += 1;
+  const program = words[start];
+  if (program === undefined || program.split("/").at(-1) !== "git") return undefined;
+  let dir = cmd.dir === undefined || cmd.dir === "" ? cwd : resolve(cwd, cmd.dir);
+  let movedByC = false;
+  let i = start + 1;
+  while (i < words.length) {
+    const word = words[i]!;
+    if (word === "--") {
+      i += 1;
+      break;
+    }
+    if (!word.startsWith("-")) break;
+    if (word === "-C") {
+      const next = words[i + 1];
+      if (next !== undefined) {
+        dir = resolve(dir, next);
+        movedByC = true;
+      }
+      i += 2;
+      continue;
+    }
+    if (word.startsWith("-C") && word.length > 2) {
+      dir = resolve(dir, word.slice(2));
+      movedByC = true;
+      i += 1;
+      continue;
+    }
+    if (GIT_GLOBAL_VALUED.has(word)) {
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  const subcommand = words[i];
+  if (subcommand === undefined) return undefined;
+  return { subcommand, args: words.slice(i + 1), dir, movedByC };
+}
+
+/** The directory `git -C <dir>` targets when a simple command runs `git` with `-C`, else undefined. */
+export function gitWorkingDir(cmd: SimpleCommand, cwd: string): string | undefined {
+  const parsed = parseGitCommand(cmd, cwd);
+  return parsed?.movedByC ? parsed.dir : undefined;
+}
+
+function parseGitCommitArgs(
+  dir: string,
+  args: readonly string[],
+  indexReset: boolean,
+  unstaged: readonly { dir: string; paths: string[] }[],
+  priorAdds: readonly ParsedGitAdd[],
+): ParsedGitCommit | undefined {
+  let all = false;
+  let amend = false;
+  let include = false;
+  let ended = false;
+  const paths: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i]!;
+    if (ended) {
+      paths.push(word);
+      continue;
+    }
+    if (word === "--") {
+      ended = true;
+      continue;
+    }
+    if (COMMIT_NOOP_FLAGS.has(word)) return undefined;
+    if (word === "--all") {
+      all = true;
+      continue;
+    }
+    if (word === "--amend") {
+      amend = true;
+      continue;
+    }
+    if (word === "--include") {
+      include = true;
+      continue;
+    }
+    if (word === "--only") {
+      include = false;
+      continue;
+    }
+    if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      if (eq === -1 && COMMIT_LONG_VALUED.has(word)) i += 1;
+      continue;
+    }
+    if (word.startsWith("-") && word.length > 1) {
+      for (let k = 1; k < word.length; k += 1) {
+        const ch = word[k]!;
+        if (ch === "h" || ch === "z") return undefined;
+        if (ch === "a") all = true;
+        else if (ch === "i") include = true;
+        else if (ch === "o") include = false;
+        else if (COMMIT_SHORT_VALUED.includes(ch)) {
+          if (k === word.length - 1) i += 1;
+          break;
+        } else if (ch === "S" || ch === "u") {
+          // Optional inline value (-S<keyid>, -uno): never consumes next word, but stops cluster scan.
+          if (k < word.length - 1) break;
+        }
+      }
+      continue;
+    }
+    paths.push(word);
+  }
+  return { dir, all, amend, include, paths, indexReset, unstaged: [...unstaged], priorAdds: [...priorAdds] };
+}
+
+function parseGitAddArgs(dir: string, args: readonly string[]): ParsedGitAdd | undefined {
+  let all = false;
+  let update = false;
+  let ended = false;
+  const paths: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i]!;
+    if (ended) {
+      paths.push(word);
+      continue;
+    }
+    if (word === "--") {
+      ended = true;
+      continue;
+    }
+    if (word === "--dry-run" || word === "-n" || word === "-h" || word === "--help") return undefined;
+    if (word === "--all" || word === "--no-ignore-removal") {
+      all = true;
+      continue;
+    }
+    if (word === "--update") {
+      update = true;
+      continue;
+    }
+    if (word.startsWith("--")) {
+      if (word === "--pathspec-from-file" || word === "--chmod") i += 1;
+      continue;
+    }
+    if (word.startsWith("-") && word.length > 1) {
+      for (let k = 1; k < word.length; k += 1) {
+        const ch = word[k]!;
+        if (ch === "n" || ch === "h") return undefined;
+        if (ch === "A") all = true;
+        else if (ch === "u") update = true;
+      }
+      continue;
+    }
+    paths.push(word);
+  }
+  return { dir, all, update, paths };
+}
+
+function parseGitResetArgs(args: readonly string[]): { whole: boolean; paths: string[] } {
+  const dashDash = args.indexOf("--");
+  if (dashDash !== -1) {
+    const paths = args.slice(dashDash + 1);
+    return { whole: paths.length === 0, paths };
+  }
+  const positionals: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const word = args[i]!;
+    if (word === "--pathspec-from-file") {
+      i += 1;
+      continue;
+    }
+    if (word.startsWith("-")) continue;
+    positionals.push(word);
+  }
+  if (positionals.length === 0) return { whole: true, paths: [] };
+  if (positionals.length === 1) {
+    const first = positionals[0]!;
+    if (first === "HEAD" || first === "@" || /^HEAD[~^]/.test(first)) return { whole: true, paths: [] };
+    return { whole: false, paths: [first] };
+  }
+  return { whole: false, paths: positionals.slice(1) };
+}
+
+/** Extract actual `git commit` invocations from simple commands, carrying prior `git add`/`git reset` actions. */
+export function extractGitCommits(commands: readonly SimpleCommand[], cwd: string): ParsedGitCommit[] {
+  const commits: ParsedGitCommit[] = [];
+  let indexReset = false;
+  let unstaged: { dir: string; paths: string[] }[] = [];
+  let priorAdds: ParsedGitAdd[] = [];
+  for (const cmd of commands) {
+    const parsed = parseGitCommand(cmd, cwd);
+    if (parsed === undefined) continue;
+    if (parsed.subcommand === "add") {
+      const add = parseGitAddArgs(parsed.dir, parsed.args);
+      if (add !== undefined) priorAdds.push(add);
+    } else if (parsed.subcommand === "reset") {
+      const reset = parseGitResetArgs(parsed.args);
+      if (reset.whole) {
+        indexReset = true;
+        priorAdds = [];
+        unstaged = [];
+      } else if (reset.paths.length > 0) {
+        unstaged.push({ dir: parsed.dir, paths: reset.paths });
+      }
+    } else if (parsed.subcommand === "commit") {
+      const commit = parseGitCommitArgs(parsed.dir, parsed.args, indexReset, unstaged, priorAdds);
+      if (commit !== undefined) commits.push(commit);
+    }
+  }
+  return commits;
 }
