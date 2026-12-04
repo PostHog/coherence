@@ -945,6 +945,48 @@ export function adviceFor(loaded: Loaded, file: string, text: string, existing =
   return adviceForCore(loaded, file, text, existing, priorImports);
 }
 
+/** Result of a standalone write-time advice lookup for one file. */
+export interface FileAdviceResult {
+  file: string;
+  advice: Advice[];
+  indexPresent: boolean;
+}
+
+/**
+ * Evaluate write-time advice for one project-relative file against the kept
+ * `.coherence/mirrors/advice.json` index (and any configured custom Mirrors
+ * provider). Runs in milliseconds and never loads the full mirror reading or
+ * tree-sitter parsers.
+ */
+export function adviseFile(
+  root: string,
+  file: string,
+  text: string,
+  options?: { existing?: string; priorImports?: string },
+): FileAdviceResult {
+  const kept = loadAdvice(root);
+  if (kept === undefined) return { file, advice: [], indexPresent: false };
+  const tuning = tuningAt(root);
+  if (typeof tuning === "string") return { file, advice: [], indexPresent: true };
+  return forProject(root, () => {
+    const loaded: Loaded = { ...kept, tuning };
+    const custom = hasCustomMirrorsPlugin(root) ? customAdviceProvider(root) : undefined;
+    const advice =
+      custom !== undefined
+        ? custom.advise?.({
+            root,
+            file,
+            text,
+            ...(options?.existing === undefined ? {} : { existing: options.existing }),
+            ...(options?.priorImports === undefined ? {} : { priorImports: options.priorImports }),
+            index: loaded.index,
+            tuning,
+          }) ?? []
+        : adviceForCore(loaded, file, text, options?.existing ?? "", options?.priorImports);
+    return { file, advice, indexPresent: true };
+  });
+}
+
 /** Provider-shaped advice entry point for `MirrorsProvider.advise` (exported via `@posthog/coherence/plugin`). */
 export function adviceForProvider(input: MirrorAdviceInput): Advice[] {
   const loaded: Loaded = { ...loadedOf(input.index, input.root), ...(input.tuning === undefined ? {} : { tuning: input.tuning }) };

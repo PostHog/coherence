@@ -75,7 +75,11 @@ function headCommit(root: string): string | undefined {
   }
 }
 
-export async function mirrorsCommand(root: string, argv: readonly string[], io: Pick<Io, "out" | "err">): Promise<number> {
+export async function mirrorsCommand(root: string, argv: readonly string[], io: Pick<Io, "out" | "err">, stdin?: NodeJS.ReadableStream): Promise<number> {
+  if (argv[0] === "advice") {
+    const { mirrorsAdviceCommand } = await import("./advice-cli.ts");
+    return mirrorsAdviceCommand(root, argv.slice(1), io, stdin);
+  }
   const parsed = parse(argv);
   if (typeof parsed === "string") {
     io.err(`query mirrors: ${parsed}\n${MIRRORS_USAGE}`);

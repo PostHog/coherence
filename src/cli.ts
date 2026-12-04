@@ -86,7 +86,7 @@ const SELF_HOOK_ENTERED = Symbol.for("coherence.self-hook.entered");
 
 // Each verb loads its own modules when it runs: a hook pays for the hook alone, never for every command the binary knows.
 async function usage(): Promise<string> {
-  const [{ LEXICON_WORK_USAGE }, { SPEC_USAGE }, { SCAFFOLD_USAGE }, { ENFORCEMENT_USAGE }, { ECONOMY_USAGE }, { BOUNDARIES_USAGE }, { QUERY_USAGE }, { SCOPE_USAGE }, { HOOK_EVENTS, ANTIGRAVITY_EVENTS }, { HOSTS }, { CI_USAGE }, { TELEMETRY_USAGE }, { JOURNAL_USAGE }] = await Promise.all([
+  const [{ LEXICON_WORK_USAGE }, { SPEC_USAGE }, { SCAFFOLD_USAGE }, { ENFORCEMENT_USAGE }, { ECONOMY_USAGE }, { BOUNDARIES_USAGE }, { QUERY_USAGE }, { MIRRORS_ADVICE_USAGE }, { SCOPE_USAGE }, { HOOK_EVENTS, ANTIGRAVITY_EVENTS }, { HOSTS }, { CI_USAGE }, { TELEMETRY_USAGE }, { JOURNAL_USAGE }] = await Promise.all([
     import("./lexicon/work.ts"),
     import("./spec/cli.ts"),
     import("./scaffold/cli.ts"),
@@ -94,6 +94,7 @@ async function usage(): Promise<string> {
     import("./economy/cli.ts"),
     import("./economy/boundaries.ts"),
     import("./readings/query/cli.ts"),
+    import("./readings/mirrors/advice-cli.ts"),
     import("./readings/scope/cli.ts"),
     import("./lifecycle/hook-events.ts"),
     import("./lifecycle/hosts.ts"),
@@ -110,6 +111,7 @@ ${SCAFFOLD_USAGE}
 ${ENFORCEMENT_USAGE}
 ${ECONOMY_USAGE}
 ${BOUNDARIES_USAGE}
+${MIRRORS_ADVICE_USAGE}
 ${QUERY_USAGE}
 ${SCOPE_USAGE}
   coherence plugin eject <name> [--to <dir>]   copy a bundled plugin's source and its check.json into the project (coherence-plugins/<name> by default) and point the config's plugins at the copy, which then answers in the bundled plugin's place
@@ -742,7 +744,20 @@ async function dispatch(argv: string[], call: CommandCall, root: string): Promis
       const [{ boundariesCommand }] = await Promise.all([import("./economy/boundaries.ts"), ensureParsers()]);
       return boundariesCommand(rest, io);
     }
+    case "mirrors": {
+      // `mirrors advice` runs directly against the kept advice index in < 10 ms and never starts tree-sitter parsers.
+      if (rest[0] === "advice") {
+        const { mirrorsAdviceCommand } = await import("./readings/mirrors/advice-cli.ts");
+        return mirrorsAdviceCommand(root, rest.slice(1), io, call.stdin);
+      }
+      const [{ mirrorsCommand }] = await Promise.all([import("./readings/mirrors/cli.ts"), ensureParsers()]);
+      return mirrorsCommand(root, rest, io, call.stdin);
+    }
     case "query": {
+      if (rest[0] === "mirrors" && rest[1] === "advice") {
+        const { mirrorsAdviceCommand } = await import("./readings/mirrors/advice-cli.ts");
+        return mirrorsAdviceCommand(root, rest.slice(2), io, call.stdin);
+      }
       const [{ queryCommand }] = await Promise.all([import("./readings/query/cli.ts"), ensureParsers()]);
       return queryCommand(rest, io);
     }

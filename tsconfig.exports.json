@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "declaration": true,
+    "emitDeclarationOnly": true
+  },
+  "include": [
+    "src/plugins/sdk/api.ts",
+    "src/core/index.ts",
+    "src/core/pure.ts",
+    "src/records/index.ts",
+    "src/records/pure.ts",
+    "src/lexicon/index.ts",
+    "src/structure/index.ts",
+    "src/structure/pure.ts",
+    "src/readings/mirrors/index.ts",
+    "src/economy/boundaries.ts",
+    "src/lifecycle/contributors.ts"
+  ],
+  "exclude": []
+}

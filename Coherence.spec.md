@@ -51,6 +51,9 @@ layer: composers
 - boundaries: an agent checks component cycles, layers, exposed surfaces, gravity wells, and split clusters, or records a shrink-only baseline
   handler: boundariesCommand in src/economy/boundaries.ts
   trust: project-source
+- mirrors: an agent reads hand lists, restatements, migration arrows, and motifs, or asks for standalone write-time advice
+  handler: mirrorsCommand in src/readings/mirrors/cli.ts
+  trust: project-source
 - query: an agent asks one of the fixed questions Scope answers for a human
   handler: queryCommand in src/readings/query/cli.ts
   trust: project-source
@@ -99,4 +102,11 @@ layer: composers
   via: the README's lists of agent hosts and bundled plugins are the ones generated from the hosts and the bundled manifests, each file carrying every block it is owed
   because: the README listed the supported languages by hand beside plugins/README.md's own hand-written tables, and a list typed beside the plugins it names drifts the day a plugin ships or a host is supported, with nothing failing
   refuted: generatedBlocks dropped the opt-in plugins from the short languages list -> "the README's lists of agent hosts and bundled plugins are the ones generated from the hosts and the bundled manifests, each file carrying every block it is owed" went red in readme.test.ts on its own assertion (README.md drifted from the hosts and the bundled plugins' manifests); restored byte for byte, green batched and alone (2026-10-30)
+  kinds: none
+- recomposition seams ship matching surfaces and run selectively: Every subpath export in package.json ships matching compiled .js and .d.ts files in dist/ whose transitive declaration closure has no unrewritten .ts specifiers or broken relative targets, pure subpaths reach zero node:* built-ins, and createHookRunner runs only its registered contributors while preserving commit-after-write and SubagentStop refusal through runHook.
+  over: every subpath export in package.json and its compiled dist/ closure, pure subpath exports, and createHookRunner with a selective subset of contributors over a fixture repository
+  via: every package subpath export ships matching built .js and .d.ts with valid relative specifiers, and createHookRunner runs only its registered contributors
+  because: exposing Coherence's decomposed sub-components as standalone libraries and pluggable hook middleware fails silently if a subpath export drifts from tsconfig.exports.json, leaves unrewritten .ts declaration specifiers, leaks node:* imports into pure browser surfaces, or runs unregistered lifecycle checks beside a caller's contributors
+  crossing: project-source -> reading
+  refuted: ignored options.contributors in runHook so createHookRunner fell through to the full built-in lifecycle -> "every package subpath export ships matching built .js and .d.ts with valid relative specifiers, and createHookRunner runs only its registered contributors" went red in recomposition.test.ts on its own assertion; restored byte for byte, green batched and alone (2026-12-04)
   kinds: none

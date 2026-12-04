@@ -82,6 +82,7 @@ import type { NoServerAnswer, withWarmAdapter } from "../enforcement/run.ts";
 import { HANDED_ON_REASON, SERVER_STARTING_REASON, STILL_LOADING_REASON } from "../records/index.ts";
 import { carried, dropCarry, rememberSaid, unsaid } from "./regulate-memory.ts";
 import { HOOK_EVENTS, START_EVENTS, TOOL_HOOKS, isHookEvent, type HookEvent } from "./hook-events.ts";
+import type { ContributorContext, ContributorWrite, HookContributor } from "./contributors.ts";
 import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLine, recordHookTime } from "./hook-latency.ts";
 import { saidIn, toolOf } from "../records/index.ts";
 import { keepSaid } from "../records/write.ts";
@@ -330,7 +331,7 @@ function agentOf(input: HookInput): string {
 }
 
 /** The walls this session recorded as unable: a debt one of them names is advisory at the stop, never refused. */
-function unableWalls(root: string, input: HookInput): Unable[] {
+export function unableWalls(root: string, input: HookInput): Unable[] {
   const session = sessionOf(input);
   if (session === undefined) return [];
   return loadJournal(root).records.filter((r): r is Unable => r.kind === "unable" && r.session === session);
@@ -597,7 +598,7 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
 }
 
 /** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree. */
-async function boundaryBeforeWrite(root: string, input: HookInput, host: string): Promise<string> {
+export async function boundaryBeforeWrite(root: string, input: HookInput, host: string): Promise<string> {
   const raw = writtenTexts(input);
   if (raw.length === 0) return "";
   try {
@@ -627,7 +628,7 @@ async function boundaryBeforeWrite(root: string, input: HookInput, host: string)
 }
 
 /** Post-write boundary check over the full written files on disk (catches multi-line imports and shell edits); spec/config edits only invalidate the cache. */
-async function boundaryAfterWrite(root: string, written: readonly string[]): Promise<string> {
+export async function boundaryAfterWrite(root: string, written: readonly string[]): Promise<string> {
   if (written.length === 0) return "";
   try {
     const { checkBoundaryWrites, formatWriteBoundaryFindings, invalidateBoundaryCache, loadBoundaryCache } = await import("../economy/boundaries.ts");
@@ -672,7 +673,7 @@ async function boundaryAfterWrite(root: string, written: readonly string[]): Pro
 }
 
 /** Boundary check at Stop / SubagentStop over changed files; recomputes exact boundaries and refreshes the cache. */
-async function boundaryStopText(root: string, changed: readonly string[], walls: readonly Unable[], model?: SpecModel): Promise<{ text: string; owed: number }> {
+export async function boundaryStopText(root: string, changed: readonly string[], walls: readonly Unable[], model?: SpecModel): Promise<{ text: string; owed: number }> {
   if (model !== undefined && model.components.length < 2) return { text: "", owed: 0 };
   if (changed.length === 0) {
     try {
@@ -739,7 +740,7 @@ async function boundaryStopText(root: string, changed: readonly string[], walls:
 }
 
 /** Compact orient line describing declared layers and exposed surfaces when present (reads already-loaded model only). */
-async function boundaryBlock(root: string): Promise<string> {
+export async function boundaryBlock(root: string): Promise<string> {
   const held = specModelOrNull(root);
   if ("error" in held) return "";
   if ((held.layers?.length ?? 0) === 0 && !held.components.some((c) => (c.exposes?.length ?? 0) > 0)) return "";
@@ -751,8 +752,21 @@ async function boundaryBlock(root: string): Promise<string> {
   }
 }
 
+/** Seed the boundary hook cache once when absent so turn-1 PreToolUse has boundary steering. */
+export async function seedBoundaryCache(root: string): Promise<void> {
+  const heldAtStart = specModelOrNull(root);
+  if (!("error" in heldAtStart) && heldAtStart.components.length >= 2) {
+    try {
+      const { loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
+      if (loadBoundaryCache(root) === undefined) refreshBoundaryCache(root, heldAtStart);
+    } catch {
+      // Never fail SessionStart over an advisory cache seed.
+    }
+  }
+}
+
 /** Write-time advice before a writing tool's write lands: its text, and the file's text now, looked up in the kept index; silent when none is kept. */
-async function adviceBeforeWrite(root: string, session: string | undefined, input: HookInput, host: string): Promise<{ text: string; commit: () => void }> {
+export async function adviceBeforeWrite(root: string, session: string | undefined, input: HookInput, host: string): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
   const { loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
   if (session === undefined || loadAdvice(root) === undefined) return none;
@@ -772,7 +786,7 @@ async function adviceBeforeWrite(root: string, session: string | undefined, inpu
 }
 
 /** Fold the homes these written files define into the session's advice overlay; a no-op when no index is kept. */
-async function foldAfterWrite(root: string, session: string | undefined, files: readonly string[]): Promise<void> {
+export async function foldAfterWrite(root: string, session: string | undefined, files: readonly string[]): Promise<void> {
   const { foldWrites, loadAdvice } = await import("../readings/mirrors/advice.ts");
   if (session === undefined || loadAdvice(root) === undefined) return;
   const texts = files.flatMap((file) => {
@@ -786,7 +800,7 @@ async function foldAfterWrite(root: string, session: string | undefined, files: 
 }
 
 /** Write-time advice after a shell command: the project's code files it changed since this session last looked, looked up whole; silent when no index is kept. */
-async function adviceAfterShell(root: string, session: string | undefined): Promise<{ text: string; commit: () => void }> {
+export async function adviceAfterShell(root: string, session: string | undefined): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
   const { changedSince, foldWrites, loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
   const loaded = loadAdvice(root);
@@ -1357,7 +1371,7 @@ export function feedContext(root: string, input: HookInput): { text: string; com
   return { text, commit: text === "" ? () => {} : () => { returns.commit(); peers.commit(); } };
 }
 
-async function checkChanged(root: string, paths: readonly string[]): Promise<CheckReport | undefined> {
+export async function checkChanged(root: string, paths: readonly string[]): Promise<CheckReport | undefined> {
   if (paths.length === 0) return undefined;
   const { coherence, project } = await loadProjectLexicons(root);
   const { runCheck } = await import("../lexicon/work.ts");
@@ -1428,6 +1442,14 @@ export interface HookOptions {
    * that marks the tool call's row for the user. Absent (the command line), nothing is told.
    */
   onEditCheck?: ((verdict: EditVerdict) => void) | undefined;
+  /**
+   * Optional pluggable hook contributor pipeline (contributors.ts). When set,
+   * `runHook` runs ONLY these contributors in order while preserving root
+   * confinement (OUTSIDE_ROOT_EXIT), work metering, hook voice, commit-after-write,
+   * and SubagentStop refusal (REFUSE_EXIT). Absent (the default), Coherence's
+   * full built-in lifecycle runs unchanged.
+   */
+  contributors?: readonly HookContributor[] | undefined;
 }
 
 /** An edit's chokepoint check as data: how many invariants it checked, which failed (with their first bypass), and how many it could not check. */
@@ -1794,6 +1816,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
    */
   async function answer(): Promise<HookResult> {
     const result = await respond();
+    if (options.contributors !== undefined) return result;
     if (place?.kind !== "project" || within(place.root, installed ?? given) || !TOOL_HOOKS.has(event) || result.exit !== 0) return result;
     const session = sessionOf(input);
     if (session === undefined || oriented(place.root, session)) return result;
@@ -1822,6 +1845,71 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     return { ...result, stdout, commit };
   }
 
+  /** Execute a pluggable HookContributor pipeline inside runHook so REFUSE_EXIT, OUTSIDE_ROOT_EXIT, and work metering stay chokepointed. */
+  async function runContributors(contributors: readonly HookContributor[], root: string, host: string, voice: HookVoice): Promise<HookResult> {
+    const session = sessionOf(input);
+    const files =
+      event === "PreToolUse"
+        ? writtenFiles(root, input, host)
+        : event === "PostToolUse"
+          ? keepProjectFilesOf(root, writtenFiles(root, input, host))
+          : [];
+    const texts: ContributorWrite[] =
+      event === "PreToolUse" || event === "PostToolUse"
+        ? writtenTexts(input).flatMap(({ name, text }) => {
+            const absolute = resolve(host, name);
+            if (!within(root, absolute)) return [];
+            const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+            return [{ file, text }];
+          })
+        : [];
+    const ctx: ContributorContext = {
+      event,
+      root,
+      host,
+      session,
+      input,
+      writtenFiles: files,
+      writtenTexts: texts,
+    };
+    const contexts: string[] = [];
+    const advisories: string[] = [];
+    const refuses: string[] = [];
+    const commits: (() => void)[] = [];
+    for (const contributor of contributors) {
+      if (!contributor.events.includes(event)) continue;
+      const res = await contributor.run(ctx);
+      if (res === undefined) continue;
+      if (res.context !== undefined && res.context !== "") contexts.push(res.context);
+      if (res.advisory !== undefined && res.advisory !== "") advisories.push(res.advisory);
+      if (res.refuse !== undefined && res.refuse !== "") refuses.push(res.refuse);
+      if (res.commit !== undefined) commits.push(res.commit);
+    }
+    const commit = commits.length > 0 ? (): void => { for (const fn of commits) fn(); } : undefined;
+    if (refuses.length > 0 && event === "SubagentStop" && input.stop_hook_active !== true) {
+      const body = [...refuses, ...advisories, ...contexts].join("\n");
+      const { override: _unheard, ...heard } = voice;
+      const reason = await voiced(root, input, `Regulate found what this session owes; settle it before stopping.\n${body}`, heard);
+      return { stdout: "", stderr: reason, exit: REFUSE_EXIT, ...(commit !== undefined ? { commit } : {}) };
+    }
+    const allowCommit = commit !== undefined && voice.override === undefined;
+    if (event === "Stop" || event === "SubagentStop") {
+      const body = [...refuses, ...advisories, ...contexts].join("\n");
+      const message = await voiced(root, input, body === "" ? "" : `Regulate (${event}):\n${body}`, voice);
+      if (message === "") return { stdout: "", stderr: "", exit: 0, ...(allowCommit ? { commit } : {}) };
+      return { stdout: JSON.stringify({ systemMessage: message }) + "\n", stderr: "", exit: 0, ...(allowCommit ? { commit } : {}) };
+    }
+    const body = [...contexts, ...advisories, ...refuses].join("\n");
+    const context = await voiced(root, input, body, voice);
+    if (context === "") return { stdout: "", stderr: "", exit: 0, ...(allowCommit ? { commit } : {}) };
+    return {
+      stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: context } }) + "\n",
+      stderr: "",
+      exit: 0,
+      ...(allowCommit ? { commit } : {}),
+    };
+  }
+
   async function respond(): Promise<HookResult> {
     // The cwd arrives on stdin from the harness; a tree that is not the one this hook was installed for is none of its business.
     if (place === undefined) {
@@ -1831,6 +1919,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     // A tool names a relative path from where the host runs: the folder holding its settings, which is the root unless the project is nested below it.
     const host = installed ?? given;
     const voice = readHookVoice(root, event);
+    if (options.contributors !== undefined) return runContributors(options.contributors, root, host, voice);
     switch (event) {
       case "SessionStart":
       case "SubagentStart": {
@@ -1851,17 +1940,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         const context = await voiced(root, input, start.text, voice);
         await keepMirrorsFromModel(root);
         // Seed the boundary hook cache once at SessionStart when absent so turn-1 PreToolUse has boundary steering.
-        if (event === "SessionStart") {
-          const heldAtStart = specModelOrNull(root);
-          if (!("error" in heldAtStart) && heldAtStart.components.length >= 2) {
-            try {
-              const { loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
-              if (loadBoundaryCache(root) === undefined) refreshBoundaryCache(root, heldAtStart);
-            } catch {
-              // Never fail SessionStart over an advisory cache seed.
-            }
-          }
-        }
+        if (event === "SessionStart") await seedBoundaryCache(root);
         const session = sessionOf(input);
         if (session !== undefined) openFeed(root, session);
         // A subagent's start is kept so its stop can find what it wrote under the coordinator's session.

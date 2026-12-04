@@ -120,6 +120,52 @@ function formatEach(each: EachOutcome): string[] {
   return lines;
 }
 
+/** Structured status view matching formatStatus: latest verdict per declared enforcement plus the raw latest-by-key map. */
+export function statusData(root: string, model: SpecModel) {
+  const loaded = loadRuns(root);
+  const latest = latestByEnforcement(loaded.records);
+  const latestRun = loaded.records.length > 0 ? loaded.records[loaded.records.length - 1]! : undefined;
+  const inLatest = new Set(latestRun?.invariants.map((e) => entryKey(e.component, e.name, e.form)) ?? []);
+  const enforcements: {
+    component: string;
+    name: string;
+    form: Form;
+    target: string;
+    verdict: "pass" | "fail" | "not run" | "unverified";
+    keptFromPriorRun: boolean;
+    entry: (RunEntry & { at: string }) | null;
+  }[] = [];
+  let defects = 0;
+  for (const component of model.components) {
+    for (const invariant of component.invariants) {
+      for (const enforcement of invariant.enforcements) {
+        const form: Form = enforcement.form;
+        const key = entryKey(component.folder, invariant.name, form);
+        const entry = latest.get(key);
+        const target = enforcement.form === "chokepoint" ? enforcement.chokepoint : enforcement.via;
+        if (entry?.verdict === "fail") defects += 1;
+        enforcements.push({
+          component: component.folder,
+          name: invariant.name,
+          form,
+          target,
+          verdict: entry === undefined ? "unverified" : entry.verdict,
+          keptFromPriorRun: entry !== undefined && !inLatest.has(key),
+          entry: entry ?? null,
+        });
+      }
+    }
+  }
+  return {
+    latest: Object.fromEntries([...latest].map(([k, v]) => [formatEntryKey(k), v])),
+    enforcements,
+    latestRun: latestRun === undefined ? null : { at: latestRun.at, agent: latestRun.agent, session: latestRun.session, commit: latestRun.commit, dirty: latestRun.dirty },
+    defects,
+    runs: loaded.records.length,
+    damaged: loaded.damaged,
+  };
+}
+
 /** The status view: the latest verdict per enforcement in the spec, with the run it came from; a skipped enforcement keeps its prior dated verdict. */
 export function formatStatus(root: string, model: SpecModel): string {
   const loaded = loadRuns(root);
@@ -228,8 +274,7 @@ export async function runCommand(argv: string[], io: Io): Promise<number> {
   if (parsed.switches.has("status")) {
     const model = loadSpecModel(root);
     if (parsed.switches.has("json")) {
-      const loaded = loadRuns(root);
-      io.out(JSON.stringify({ latest: Object.fromEntries([...latestByEnforcement(loaded.records)].map(([k, v]) => [formatEntryKey(k), v])), runs: loaded.records.length, damaged: loaded.damaged }, null, 2));
+      io.out(JSON.stringify(statusData(root, model), null, 2));
     } else {
       io.out(formatStatus(root, model));
     }

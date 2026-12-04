@@ -34,7 +34,7 @@ function run(cwd: string, program: string, args: readonly string[], allowed: rea
 function packed(scratch: string): string {
   const copy = join(scratch, "checkout");
   mkdirSync(copy);
-  for (const name of ["src", "plugins", "docs", "package.json", "tsconfig.json", "tsconfig.build.json", "tsconfig.plugin-types.json", "README.md", "LICENSE"]) {
+  for (const name of ["src", "plugins", "docs", "package.json", "tsconfig.json", "tsconfig.build.json", "tsconfig.plugin-types.json", "tsconfig.exports.json", "README.md", "LICENSE"]) {
     if (existsSync(join(CHECKOUT, name))) cpSync(join(CHECKOUT, name), join(copy, name), { recursive: true });
   }
   symlinkSync(join(CHECKOUT, "node_modules"), join(copy, "node_modules"));
