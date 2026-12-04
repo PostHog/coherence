@@ -1,11 +1,13 @@
-# Economy, calibrate, and mass
+# Economy, calibrate, mass, and boundaries
 
-Three readings over the model, computed when asked and never stored.
+Four readings over the model, computed when asked and never stored.
 
 ```sh
 node src/cli.ts economy <path>... [--json] [--limit <n>]
 node src/cli.ts calibrate [--json]
 node src/cli.ts mass [--json]
+node src/cli.ts boundaries [--check] [--json] [--raw]
+node src/cli.ts boundaries baseline --session <id> --agent <name> [--because <reason>]
 ```
 
 ## Economy
@@ -94,4 +96,29 @@ that state: their reach is unknown, not zero.
 
 Unreached prints first. A large object with no definition is a wobbly load,
 and the way down is an invariant, not a deletion: never a threshold, never a
-baseline, never a failure on growth.
+baseline, never a failure on growth. After unreached mass, `mass` also prints
+cohesion readings when present: **gravity wells** (non-exposed files imported
+by three or more other components) and **split clusters** (components of twelve
+or more files whose internal imports separate into weakly connected clusters).
+
+## Boundaries
+
+`boundaries` checks every component's static, type-only, and literal dynamic
+`import()` statements against three rules:
+
+- **Component cycles**: strongly connected component cycles across component
+  folders (checked even when a project declares no `## layers`).
+- **Layer direction**: imports must follow the acyclic downward order declared
+  under `## layers` in the entry spec and `layer:` in each component spec.
+- **Exposed surfaces**: when a component declares `exposes:`, imports from
+  other components must target one of its exposed files rather than internals.
+
+`boundaries --check` exits 1 on any unbaselined finding and is designed to run
+in CI. Legacy codebases adopting boundaries can freeze existing findings with
+`boundaries baseline`, which writes a SHA-256 verified, shrink-only baseline to
+`.coherence/journal/boundaries-baseline.json` (linked by a journal decision);
+each subsequent `boundaries baseline` only intersects with current findings so
+the baseline can shrink as coupling is removed and never widen. The `PreToolUse`
+and `PostToolUse` hooks warn on new violations in the same turn, and
+`SubagentStop` refuses unbaselined violations (and fails closed if the baseline
+file is missing, tampered with, or widened).
