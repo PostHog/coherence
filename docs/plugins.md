@@ -564,7 +564,7 @@ statement as `@import` so the census can tell an import inside a block.
 
 The parser runtime starts once per process, before any command. Code that
 imports Coherence's modules and asks a reading itself, outside its CLI,
-first awaits `startParsers()` (`@posthog/coherence/dist/plugins/syntax-trees.js`);
+first awaits `startParsers()` (`@posthog/coherence/plugin`);
 a reading asked before then is refused saying so.
 
 ## Writing a language adapter

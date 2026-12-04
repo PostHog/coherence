@@ -82,8 +82,7 @@
       "types": "./dist/lifecycle/contributors.d.ts",
       "default": "./dist/lifecycle/contributors.js"
     },
-    "./package.json": "./package.json",
-    "./dist/*": "./dist/*"
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
