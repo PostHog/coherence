@@ -25,7 +25,8 @@ import { closeWork, countWork, lastHookWork, openWork, projectSized as projectSi
 import { sizedProject, type SizedProject } from "./size-fixture.ts";
 import { countingFs, type FsCount } from "./fs-count-fixture.ts";
 import { countingGit } from "../adapters/git-count-fixture.ts";
-import { COHERENCE_LEXICON, currentReading, lexiconCoverage, loadLexicon, loadProjectLexicons, pendingCandidates, treeKeys } from "../lexicon/index.ts";
+import { COHERENCE_LEXICON, loadLexicon, loadProjectLexicons } from "../lexicon/index.ts";
+import { currentReading, lexiconCoverage, pendingCandidates, treeKeys } from "../lexicon/work.ts";
 import { cacheDir } from "../enforcement/kept-parse.ts";
 import { appendRun, entryKey, latestByEnforcement, loadRuns, parseLine, type RunRecord } from "../enforcement/record.ts";
 import { latestSeeing, RunIndexUnavailable } from "../enforcement/run-index.ts";

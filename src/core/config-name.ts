@@ -12,3 +12,9 @@ export const CONFIG_NAME = /^[a-z][a-z0-9-]*$/;
 
 /** The form in words, for a refusal. */
 export const CONFIG_NAME_FORM = "lowercase letters, digits and hyphens, starting with a letter";
+
+/** Coherence's own package name: a root whose package.json carries it is Coherence's own checkout. */
+export const PACKAGE_NAME = "@posthog/coherence";
+
+/** The project configuration filename at a project root. */
+export const CONFIG_FILE = "coherence.config.json";

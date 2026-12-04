@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { recordProse, recordStrings } from "../lexicon/index.ts";
+import { recordProse, recordStrings } from "../lexicon/work.ts";
 import { RECORD_ROLES, type NestedRoles, type RoleTable, type WordRole } from "./record.ts";
 
 interface Marked {

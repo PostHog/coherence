@@ -4,10 +4,9 @@
  * durable. Lexicon loading and project-identity helpers live in `src/lexicon/`.
  */
 
-import { perProcess, spawnSync } from "../core/index.ts";
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { CONFIG_FILE, perProcess, real, realpathOr, spawnSync, within } from "../core/index.ts";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { CONFIG_FILE, real, within } from "../lexicon/index.ts";
 import { STORE_FOLDERS } from "../journal/stores.ts";
 import { leafOf, registryOf, under, type Registry } from "../adapters/project-config.ts";
 import { LOCAL_SETTINGS_FILE, SETTINGS_FILE } from "./hosts.ts";
@@ -195,14 +194,6 @@ export function hookProject(base: string, subjects: readonly string[], cwd: stri
   const below = nested.filter((project) => within(cwd, project));
   if (below.length === 1) return { kind: "project", root: below[0]!, above: true };
   return below.length === 0 ? { kind: "outside" } : { kind: "several", projects: below };
-}
-
-function realpathOr(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
 }
 
 /** The variable that names a checkout of Coherence a developer of Coherence runs instead of the installed package. */

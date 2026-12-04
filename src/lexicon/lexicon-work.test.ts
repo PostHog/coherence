@@ -26,7 +26,8 @@ import {
   saveBaseline,
 } from "./lexicon-cli.ts";
 import { loadJournal } from "../journal/store.ts";
-import { COHERENCE_LEXICON, PACKAGE_NAME } from "./project.ts";
+import { PACKAGE_NAME } from "../core/index.ts";
+import { COHERENCE_LEXICON } from "./project.ts";
 import { loadLexicon } from "./lexicon.ts";
 import { parseLexiconDocument as parseScopeLexicon } from "./schema.ts";
 import type { LexiconCoverage } from "../readings/scope/model.ts";

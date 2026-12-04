@@ -18,7 +18,8 @@ import { boundedProjectFiles, underIgnored, walkBounds, walkedProjectFiles } fro
 import { boundedWorkspaceConfig } from "../../plugins/python/python.ts";
 import { sourceFiles } from "../economy/source.ts";
 import { collectFiles } from "../lexicon/check.ts";
-import { COHERENCE_LEXICON, corpusFiles, lexiconCoverage, loadLexicon } from "../lexicon/index.ts";
+import { COHERENCE_LEXICON, loadLexicon } from "../lexicon/index.ts";
+import { corpusFiles, lexiconCoverage } from "../lexicon/work.ts";
 import { loadSpecModel } from "../spec/model.ts";
 
 // Bare names (a file at the root and below it, a file only below it, a folder) and paths (a file in a folder, a file at a nested path).

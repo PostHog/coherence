@@ -40,7 +40,7 @@ import { createHash, hash, type Hash } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadJournal } from "../journal/store.ts";
 import { recordWords } from "../journal/record.ts";
-import { countWork } from "../core/index.ts";
+import { countWork, isCoherenceItself, within } from "../core/index.ts";
 import {
   corpusFiles,
   readCorpus,
@@ -55,7 +55,7 @@ import {
   type Lexicon,
   type RejectedName,
 } from "./lexicon.ts";
-import { isCoherenceItself, loadProjectLexicons, vocabularyFacts, within } from "./project.ts";
+import { loadProjectLexicons, vocabularyFacts } from "./project.ts";
 import { BASELINE_CHOSE } from "./lexicon-baseline.ts";
 import { FUNCTION_WORD_SET, STOPLIST } from "./stoplist.ts";
 import { singularForms } from "./inflection.ts";

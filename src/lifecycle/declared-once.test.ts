@@ -9,7 +9,7 @@ import { BUDGET_FLAG_NAMES, BUDGET_FLAGS } from "../readings/scope/component-int
 import { flowPartialText } from "../readings/scope/structure-flow.ts";
 import { HOOK_EVENTS, TOOL_HOOKS } from "./hook-events.ts";
 import { HOSTS } from "./hosts.ts";
-import { CHANGE_ACTIONS, DISPOSITIONS, LEXICON_WORK_USAGE, singular, singularForms } from "../lexicon/index.ts";
+import { CHANGE_ACTIONS, DISPOSITIONS, LEXICON_WORK_USAGE, singular, singularForms } from "../lexicon/work.ts";
 import { singularForms as coverageSingulars } from "../lexicon/lexicon-coverage.ts";
 import { LOCKFILES } from "../core/index.ts";
 import { HOSTS as TELEMETRY_HOSTS, SUMMARY_EVENTS } from "./telemetry.ts";

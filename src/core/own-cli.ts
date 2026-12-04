@@ -7,8 +7,10 @@
  * any module may take it, telemetry.ts included, which version.ts imports.
  */
 
-import { extname } from "node:path";
+import { readFile } from "node:fs/promises";
+import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PACKAGE_NAME } from "./config-name.ts";
 
 /** This copy's cli, by the path this module is at; version.ts's OWN_CLI prefers the path it was invoked by when that is the same file. */
 export const CLI_BESIDE = fileURLToPath(new URL(`../cli${extname(fileURLToPath(import.meta.url))}`, import.meta.url));
@@ -16,4 +18,14 @@ export const CLI_BESIDE = fileURLToPath(new URL(`../cli${extname(fileURLToPath(i
 /** The arguments to node that run `cli` with `args`, as every child Coherence starts runs it. */
 export function cliArgs(cli: string, ...args: string[]): string[] {
   return ["--disable-warning=ExperimentalWarning", cli, ...args];
+}
+
+/** Whether the project at `root` is Coherence itself, whose CLI is its own source tree rather than an installed bin. */
+export async function isCoherenceItself(root: string): Promise<boolean> {
+  try {
+    const pkg: unknown = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
+    return typeof pkg === "object" && pkg !== null && (pkg as Record<string, unknown>)["name"] === PACKAGE_NAME;
+  } catch {
+    return false;
+  }
 }

@@ -57,9 +57,10 @@ import { pluginLanguages, readPlugins } from "../plugins/registry.ts";
 import { defaultLanguage, registerProjectPlugins } from "../plugins/languages.ts";
 import { peerEnvironment, readPeers, type Peer } from "./peers.ts";
 
-export { languageOfFile } from "../adapters/language-files.ts";
+import { CONFIG_FILE } from "../core/index.ts";
 
-export const CONFIG_FILE = "coherence.config.json";
+export { CONFIG_FILE };
+export { languageOfFile } from "../adapters/language-files.ts";
 export const DEFAULT_TEST_FOLDERS: readonly string[] = ["__tests__", "test", "tests"];
 
 /** One runner's test setup: how the tests it claims run, and which test files those are. */

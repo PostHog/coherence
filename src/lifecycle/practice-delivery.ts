@@ -12,7 +12,7 @@
  * method, and a refusal would train a session to work around it.
  */
 
-import { readProjectText, spawnSync } from "../core/index.ts";
+import { readProjectText, spawnSync, within } from "../core/index.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { SPEC_SUFFIX, loadSpecModel, projectPractices, type SpecModel } from "../spec/model.ts";
@@ -24,7 +24,6 @@ import { DEFAULT_TEST_FOLDERS, enforcedLanguageOf, readEnforcementConfig, type E
 import { forProject, languageOfFile } from "../plugins/languages.ts";
 import { loadJournal } from "../journal/store.ts";
 import type { Decision, Defect, Enactment, JournalRecord } from "../journal/record.ts";
-import { within } from "../lexicon/index.ts";
 import { holdsProject, projectRoot } from "./project.ts";
 import { extractGitCommits, gitWorkingDir, shellCommandOf, simpleCommands, type ParsedGitCommit, type SimpleCommand } from "./shell-writes.ts";
 import { fileStemOf } from "../core/index.ts";

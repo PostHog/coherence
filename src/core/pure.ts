@@ -6,5 +6,5 @@
 
 export type { Io } from "./io.ts";
 export { perProcess, forgetPerProcess } from "./process-caches.ts";
-export { CONFIG_NAME, CONFIG_NAME_FORM } from "./config-name.ts";
+export { CONFIG_FILE, CONFIG_NAME, CONFIG_NAME_FORM, PACKAGE_NAME } from "./config-name.ts";
 export { LOCKFILES, type PackageManager } from "./lockfiles.ts";

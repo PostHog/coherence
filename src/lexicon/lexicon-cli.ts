@@ -8,8 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, relative } from "node:path";
-import { parseFlags, SESSION_TOKEN, sessionRefusal, writeAtomically, type Io, type Parsed } from "../core/index.ts";
-import { isCoherenceItself, loadProjectLexicons } from "./project.ts";
+import { isCoherenceItself, parseFlags, SESSION_TOKEN, sessionRefusal, writeAtomically, type Io, type Parsed } from "../core/index.ts";
+import { loadProjectLexicons } from "./project.ts";
 import { runCheck } from "./check.ts";
 import { recordBaseline } from "./lexicon-baseline.ts";
 import {

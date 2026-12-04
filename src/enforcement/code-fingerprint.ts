@@ -135,7 +135,13 @@ export function closureOf(entries: readonly string[]): string[] {
     for (const m of text.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) visit(resolve(dirname(file), m[1]!.replace(/\.js$/, extname(file))));
   };
   // Entries are named as in src; compiled, each is the .js beside the others.
-  for (const entry of entries) visit(isAbsolute(entry) ? entry : resolve(CODE_DIR, entry.replace(/\.ts$/, extname(fileURLToPath(import.meta.url)))));
+  // A caller naming an entry that does not exist (e.g. a moved module whose
+  // cache key was missed) fails loudly rather than silently disabling invalidation.
+  for (const entry of entries) {
+    const resolved = isAbsolute(entry) ? entry : resolve(CODE_DIR, entry.replace(/\.ts$/, extname(fileURLToPath(import.meta.url))));
+    if (!existsSync(resolved)) throw new Error(`code-fingerprint: entry not found: ${entry} (${resolved})`);
+    visit(resolved);
+  }
   return [...seen].filter((f) => existsSync(f)).sort();
 }
 

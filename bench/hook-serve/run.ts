@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { EXCLUDED_NAMES } from "../../src/lifecycle/check.ts";
+import { EXCLUDED_NAMES } from "../../src/lexicon/work.ts";
 
 const CLI = process.env["COHERENCE_BENCH_CLI"] ?? resolve(fileURLToPath(import.meta.url), "..", "..", "..", "src", "cli.ts");
 const CHANGED_FILE = "coherence-bench-change.md";

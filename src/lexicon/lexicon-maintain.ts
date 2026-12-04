@@ -9,7 +9,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { writeAtomically } from "../core/index.ts";
+import { isCoherenceItself, writeAtomically } from "../core/index.ts";
 import { decide } from "../journal/verbs.ts";
 import { loadJournal, sessionFile } from "../journal/store.ts";
 import { workBinding } from "../journal/work.ts";
@@ -18,7 +18,6 @@ import { aliasNames, parseLexicon, rejectedNames } from "./lexicon.ts";
 import { projectName } from "../adapters/project-config.ts";
 import { normalizeTerm, runCheck } from "./check.ts";
 import {
-  isCoherenceItself,
   loadProjectLexicons,
   projectLexiconPath,
 } from "./project.ts";

@@ -8,7 +8,8 @@ import { after, before, test } from "node:test";
 import { failingRejected, formatReport, hasFindings, identifierWords, normalizeTerm, recordVetter, runCheck, type CheckReport } from "./check.ts";
 import { findingDigest, readBaseline, recordBaseline } from "./lexicon-baseline.ts";
 import { loadLexicon, parseLexicon, rejectedNames, type Lexicon } from "./lexicon.ts";
-import { COHERENCE_LEXICON, PACKAGE_NAME } from "./project.ts";
+import { PACKAGE_NAME } from "../core/index.ts";
+import { COHERENCE_LEXICON } from "./project.ts";
 
 let root: string;
 let coherence: Lexicon;

@@ -38,9 +38,10 @@ export {
   type WatchedSpawn,
 } from "./work-meter.ts";
 
-export { perProcess, forgetPerProcess, CONFIG_NAME, CONFIG_NAME_FORM, LOCKFILES, type Io, type PackageManager } from "./pure.ts";
+export { perProcess, forgetPerProcess, CONFIG_FILE, CONFIG_NAME, CONFIG_NAME_FORM, PACKAGE_NAME, LOCKFILES, type Io, type PackageManager } from "./pure.ts";
 export { JournalError, parseFlags, required, onePositional, type FlagShape, type Parsed } from "./args.ts";
 export { SESSION_TOKEN, sessionRefusal, fileStemOf } from "./session-token.ts";
 export { userCacheDir, userConfigDir, type HomeSources } from "./user-dir.ts";
-export { CLI_BESIDE, cliArgs } from "./own-cli.ts";
+export { CLI_BESIDE, cliArgs, isCoherenceItself } from "./own-cli.ts";
+export { real, within, realpathOr } from "./path-identity.ts";
 export { writeAtomically, type AtomicWriteOptions } from "./atomic-write.ts";

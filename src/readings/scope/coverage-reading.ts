@@ -30,7 +30,8 @@
  */
 
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
-import { currentReading, loadProjectLexicons } from "../../lexicon/index.ts";
+import { loadProjectLexicons } from "../../lexicon/index.ts";
+import { currentReading } from "../../lexicon/work.ts";
 import { startParsers } from "../../plugins/syntax-trees.ts";
 import { projectLexiconCoverage } from "./lexicon-projection.ts";
 import type { LexiconCoverage } from "./model.ts";

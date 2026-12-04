@@ -50,9 +50,9 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "
 import { acceptedNames, rejectedNames, type Lexicon, type RejectedName } from "./lexicon.ts";
 import { STOPLIST } from "./stoplist.ts";
 import { singular } from "./inflection.ts";
-import { LOCKFILES } from "../core/index.ts";
+import { isCoherenceItself, LOCKFILES } from "../core/index.ts";
 import { configIgnore, exclusionOf, projectFiles, underIgnored, walkBounds, type Bounds } from "../adapters/project-files.ts";
-import { isCoherenceItself, vocabularyFacts } from "./project.ts";
+import { vocabularyFacts } from "./project.ts";
 import { PROSE_STORE_FOLDERS, isStoreFile, recordTexts } from "../journal/stores.ts";
 import { recordWords } from "../journal/record.ts";
 import { isWellKnown, wellKnown, type WellKnown } from "./well-known.ts";

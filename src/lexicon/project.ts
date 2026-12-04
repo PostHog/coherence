@@ -1,49 +1,22 @@
 /**
  * Where a project keeps its lexicon, where Coherence keeps its own, and
- * project-identity / path helpers needed by the lexicon engine.
+ * loading the composed lexicon stack and vocabulary facts from config.
  *
  * `coherence.config.json` at the project root may name the project lexicon
  * under `lexicon`; otherwise `lexicon.json` at the root is used when it
  * exists. Coherence's own lexicon travels with this package.
  */
 
-import { existsSync, realpathSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
+import { CONFIG_FILE } from "../core/index.ts";
 import { loadLexicon, rejectedNames, type Lexicon } from "./lexicon.ts";
 import { COHERENCE_LEXICON, composeStack, pluginLayers, type LayerClash } from "../plugins/lexicon.ts";
 import { DEFAULT_PROJECT_LEXICON, configuredName, effectiveConfig, projectName } from "../adapters/project-config.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readPlugins } from "../plugins/registry.ts";
 
-export { COHERENCE_LEXICON };
-
-export const CONFIG_FILE = "coherence.config.json";
-export { DEFAULT_PROJECT_LEXICON };
-
-/** Coherence's own package name: a root whose package.json carries it is Coherence's own checkout. */
-export const PACKAGE_NAME = "@posthog/coherence";
-
-/** A path with its symbolic links followed where they can be, so two spellings of one directory compare equal. */
-export function real(path: string): string {
-  let existing = resolve(path);
-  const suffix: string[] = [];
-  while (!existsSync(existing) && dirname(existing) !== existing) {
-    suffix.unshift(basename(existing));
-    existing = dirname(existing);
-  }
-  try {
-    return resolve(realpathSync(existing), ...suffix);
-  } catch {
-    return resolve(path);
-  }
-}
-
-/** Whether `path` is `root` itself or lies under it, comparing the directories rather than their spellings. */
-export function within(root: string, path: string): boolean {
-  const rel = relative(real(root), real(path));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
+export { COHERENCE_LEXICON, DEFAULT_PROJECT_LEXICON };
 
 export interface ProjectLexicons {
   root: string;
@@ -144,16 +117,6 @@ export async function vocabularyFacts(root: string): Promise<VocabularyFacts> {
   const named = record["wellKnown"];
   if (Array.isArray(named)) facts.wellKnown = named.filter((n): n is string => typeof n === "string" && n.trim() !== "").map((n) => n.trim());
   return facts;
-}
-
-/** Whether the project at `root` is Coherence itself, whose CLI is its own source tree rather than an installed bin. */
-export async function isCoherenceItself(root: string): Promise<boolean> {
-  try {
-    const pkg: unknown = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
-    return typeof pkg === "object" && pkg !== null && (pkg as Record<string, unknown>)["name"] === PACKAGE_NAME;
-  } catch {
-    return false;
-  }
 }
 
 /**

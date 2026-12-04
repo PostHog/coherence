@@ -15,7 +15,7 @@
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { countWork, readProjectText, spawnSync } from "../core/index.ts";
+import { CONFIG_FILE, countWork, readProjectText, spawnSync } from "../core/index.ts";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isModuleHandler, parseSpec, type Entrance, type FoldedFolder, type Invariant, type LayerDeclaration, type Mirror, type Problem, type TrustLevel } from "./grammar.ts";
 import { applicableShapes, loadSeed, type Seed } from "./seed.ts";
@@ -40,7 +40,7 @@ import { kernelPractices, enactmentsIn, isCoherenceTree, journalRecords, modelPr
 import { NAMED_SYMBOL } from "./named.ts";
 
 export const SPEC_SUFFIX = ".spec.md";
-export const CONFIG_FILE = "coherence.config.json";
+export { CONFIG_FILE };
 
 /**
  * The project files the spec model finds by their names, each kind by the
