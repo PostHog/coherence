@@ -18,8 +18,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { registryOf } from "../adapters/project-config.ts";
 import { configIgnore } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
@@ -1098,6 +1099,30 @@ export function boundariesCommand(argv: string[], io: Io): number {
   if (json && check) {
     io.err("boundaries: --json or --check, not both");
     return 64;
+  }
+  const realRoot = (() => {
+    try {
+      return realpathSync(io.cwd);
+    } catch {
+      return resolve(io.cwd);
+    }
+  })();
+  const registry = registryOf(io.cwd);
+  if (registry !== undefined && registry.top === realRoot && !registry.leaves.includes(registry.top)) {
+    const reports: { project: string; report: BoundaryReport }[] = [];
+    let exit = 0;
+    for (const leaf of registry.leaves) {
+      const name = relative(registry.top, leaf).split(sep).join("/") || ".";
+      const report = analyzeBoundaries(leaf, { raw });
+      if (report.unbaselined > 0) exit = 1;
+      reports.push({ project: name, report });
+      if (!json) {
+        io.out(`project ${name}:`);
+        io.out(formatBoundaries(report).replace(/^/gm, "  "));
+      }
+    }
+    if (json) io.out(JSON.stringify(reports, null, 2));
+    return exit;
   }
   const report = analyzeBoundaries(io.cwd, { raw });
   if (json) io.out(JSON.stringify(report, null, 2));

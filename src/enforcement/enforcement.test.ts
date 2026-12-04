@@ -461,6 +461,10 @@ test("a run that cannot check an enforcement an earlier run checked exits 1 and 
   try {
     const first = await run("never-checked");
     assert.equal(first.code, 0, `never checked, its not run is the spec's lack, not a lapse: ${first.out}`);
+    const strictOut: string[] = [];
+    const strictCode = await runCommand(["--form", "chokepoint", "--no-server", "--fail-on-not-run", "--session", "never-checked-strict", "--agent", "enforcement"], { cwd: other, out: (l) => strictOut.push(l), err: (l) => strictOut.push(l) });
+    assert.equal(strictCode, 1, `fail-mode CI (--fail-on-not-run) must exit 1 when a chokepoint reads not run: ${strictOut.join("\n")}`);
+    assert.match(strictOut.join("\n"), /could not be checked \(--fail-on-not-run\):\n {2}○ \.\/ghost door \(chokepoint\): .*GHOST/);
     appendRun(other, {
       at: "2020-01-01T00:00:00.000Z", session: "checked", agent: "enforcement", commit: null, dirty: false,
       instrument: { language: "typescript", server: "none" }, latency: 1,
@@ -950,6 +954,80 @@ test("refute runs the bullet's totality oracle with the break staged, requires i
   assert.equal(chokepointOnly, 64);
   assert.match(errors.join("\n"), /carries no totality oracle form/);
   rmSync(join(root, ".coherence", "runs"), { recursive: true, force: true });
+});
+
+test("refute refuses a clean git checkout and binds witnessed refutations to the refuted via: detector", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "coherence-refute-bind-"));
+  const put = (path: string, text: string): void => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text, "utf8");
+  };
+  const git = (args: string[]) => {
+    const res = spawnSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+    });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+  };
+  const specWithVia = (via: string) =>
+    `# Bound\n\nA fixture.\n\n## invariants\n- bound rule: Every value is checked.\n  over: every value\n  via: ${via}\n  because: a fixture\n  kinds: none\n`;
+  // Test command fails for "detector A" when src/prod.ts holds "broken", and always passes for "detector B".
+  const testCmd = `node -e 'const fs=require("fs"); const f=process.argv[1]; if(f==="detector B") process.exit(0); process.exit(fs.readFileSync("src/prod.ts","utf8").includes("broken")?1:0);' {filter}`;
+  try {
+    put("coherence.config.json", JSON.stringify({ language: "typescript", testDir: "__tests__", test: testCmd }));
+    put("Bound.spec.md", specWithVia("detector A"));
+    put("src/prod.ts", "export const state = 'broken';\n");
+    git(["init", "-q"]);
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", "initial"]);
+
+    // 1. Clean checkout with an already-failing test must be refused and record nothing.
+    const cleanErr: string[] = [];
+    const cleanCode = await refuteCommand(["./bound rule", "--broke", "claimed break", "--session", "s1", "--agent", "tester"], { cwd: dir, out: () => {}, err: (l) => cleanErr.push(l) });
+    assert.equal(cleanCode, 1);
+    assert.match(cleanErr.join("\n"), /no staged break in the working tree/);
+    assert.equal(loadRuns(dir).refutations.length, 0);
+
+    // 2. Spec-only edit (still no code change) must also be refused.
+    put("Bound.spec.md", specWithVia("detector A") + "\n");
+    const specOnlyErr: string[] = [];
+    const specOnlyCode = await refuteCommand(["./bound rule", "--broke", "spec only", "--session", "s1", "--agent", "tester"], { cwd: dir, out: () => {}, err: (l) => specOnlyErr.push(l) });
+    assert.equal(specOnlyCode, 1);
+    assert.match(specOnlyErr.join("\n"), /no staged break in the working tree/);
+    assert.equal(loadRuns(dir).refutations.length, 0);
+
+    // 3. Real staged break in production code succeeds and records the exact via:.
+    put("src/prod.ts", "export const state = 'broken-staged';\n");
+    const okOut: string[] = [];
+    const okErr: string[] = [];
+    const okCode = await refuteCommand(["./bound rule", "--broke", "broke prod", "--session", "s1", "--agent", "tester"], { cwd: dir, out: (l) => okOut.push(l), err: (l) => okErr.push(l) });
+    assert.equal(okCode, 0, okErr.join("\n"));
+    const refs = loadRuns(dir).refutations;
+    assert.equal(refs.length, 1);
+    assert.equal(refs[0]!.via, "detector A");
+
+    // 4. Swapping spec via: from "detector A" to a different passing "detector B" must NOT witness or promote the bullet.
+    put("Bound.spec.md", specWithVia("detector B"));
+    put("src/prod.ts", "export const state = 'clean';\n");
+    const swappedRun = await performRun(dir, { session: "s1", agent: "tester", form: "totality oracle" });
+    assert.equal(swappedRun.record.invariants[0]!.verdict, "pass");
+    assert.equal(swappedRun.record.invariants[0]!.refutation, "missing");
+    const swappedBullet = loadSpecModel(dir).components[0]!.invariants.find((i) => i.name === "bound rule")!;
+    assert.equal(swappedBullet.state, "requirement", "refuting detector A must never certify detector B");
+    assert.ok(swappedBullet.lacks.includes("refutation"));
+
+    // 5. Restoring via: to "detector A" and passing it witnesses the refutation and promotes to invariant.
+    put("Bound.spec.md", specWithVia("detector A"));
+    const restoredRun = await performRun(dir, { session: "s1", agent: "tester", form: "totality oracle" });
+    assert.equal(restoredRun.record.invariants[0]!.verdict, "pass");
+    assert.equal(restoredRun.record.invariants[0]!.refutation, "witnessed");
+    const restoredBullet = loadSpecModel(dir).components[0]!.invariants.find((i) => i.name === "bound rule")!;
+    assert.equal(restoredBullet.state, "invariant");
+    assert.deepEqual(restoredBullet.lacks, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("refute reports a detector that does not finish in its time as refuting nothing, and kills every process it started", { timeout: 60_000 }, async () => {

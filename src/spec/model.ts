@@ -444,8 +444,6 @@ export function loadSpecModel(rootGiven: string, options: LoadOptions = {}): Spe
   const loadedRuns: LoadedRuns = options.runs === false ? { records: [], refutations: [], damaged: [] } : loadRuns(root);
   if (options.pending !== undefined) loadedRuns.records.push(options.pending);
   const latest = latestByEnforcement(loadedRuns.records);
-  // A totality oracle's refutation is witnessed by the record, never by the bullet's own refuted: line.
-  const witnessed = witnessedRefutations(loadedRuns.records, loadedRuns.refutations);
   const runs =
     loadedRuns.records.length === 0
       ? undefined
@@ -513,9 +511,19 @@ export function loadSpecModel(rootGiven: string, options: LoadOptions = {}): Spe
   const layerNames = new Set(layers.map((layer) => layer.name));
   if (entry !== undefined && layers.length > 0) problems.push(...layerOrderProblems(entry.specPath, layers));
 
-  // Every invariant name in the model, for declared-as lines to resolve against.
+  // Every invariant name in the model, for declared-as lines to resolve against,
+  // and each totality oracle's current via: detectors so witnessed refutations stay bound to them.
   const allNames = new Set<string>();
-  for (const { parsed } of byFolder.values()) for (const invariant of parsed.invariants) allNames.add(invariant.name);
+  const currentEnforces = new Map<string, string[]>();
+  for (const { folder, parsed } of byFolder.values()) {
+    for (const invariant of parsed.invariants) {
+      allNames.add(invariant.name);
+      const vias = invariant.enforcements.flatMap((e) => (e.form === "totality oracle" ? [e.via.trim()] : []));
+      if (vias.length > 0) currentEnforces.set(entryKey(folder, invariant.name, "totality oracle"), vias);
+    }
+  }
+  // A totality oracle's refutation is witnessed by the record, never by the bullet's own refuted: line.
+  const witnessed = witnessedRefutations(loadedRuns.records, loadedRuns.refutations, currentEnforces);
 
   const components: Component[] = [];
   for (const { folder, specPath, parsed } of byFolder.values()) {

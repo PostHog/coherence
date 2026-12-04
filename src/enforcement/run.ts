@@ -330,7 +330,11 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
   const needsAdapter = wantChokepoints && selected.some(({ invariant }) => chokepointEnforcements(invariant).length > 0);
   // A totality oracle's refutation is the record `refute` wrote, never the bullet's own refuted: line.
   // Read only when a totality oracle is checked: an edit's chokepoint check never reads the run history.
-  const recorded = wantTotality ? new Set(loadRuns(root).refutations.map((r) => entryKey(r.component, r.name, r.form))) : new Set<string>();
+  const recordedRefutations = wantTotality ? loadRuns(root).refutations : [];
+  const hasRecordedRefutation = (component: string, name: string, via: string): boolean => {
+    const trimmed = via.trim();
+    return recordedRefutations.some((r) => r.component === component && r.name === name && r.form === "totality oracle" && (r.via === undefined || r.via === trimmed));
+  };
   let listed: string[] | undefined;
   const files = (): string[] => (listed ??= projectFiles(root));
   const plans: ChokepointPlan[] = wantChokepoints
@@ -493,12 +497,13 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
               ...entryOf(component, invariant.name, "totality oracle", {
                 verdict: proved.verdict,
                 grade: undefined,
-                refutation: recorded.has(entryKey(component, invariant.name, "totality oracle")) ? "witnessed" : "missing",
+                refutation: hasRecordedRefutation(component, invariant.name, via) ? "witnessed" : "missing",
                 bypasses: [],
                 testReferences: 0,
                 files: [],
                 latency: Date.now() - t0,
                 reason: proved.reason,
+                enforces: [via.trim()],
                 ...(proved.plugins.length === 0 ? {} : { plugins: proved.plugins, evidence: proved.evidence }),
               }),
               mode: "one-at-a-time",
@@ -517,12 +522,13 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
             entry: entryOf(component, invariant.name, "totality oracle", {
               verdict: "not run",
               grade: undefined,
-              refutation: recorded.has(entryKey(component, invariant.name, "totality oracle")) ? "witnessed" : "missing",
+              refutation: hasRecordedRefutation(component, invariant.name, via) ? "witnessed" : "missing",
               bypasses: [],
               testReferences: 0,
               files: [],
               latency: Date.now() - t0,
               reason: `not run: ${peerRead.reason}`,
+              enforces: [via.trim()],
             }),
           });
           continue;
@@ -535,12 +541,13 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
             ...entryOf(component, invariant.name, "totality oracle", {
               verdict: result.verdict,
               grade: undefined,
-              refutation: recorded.has(entryKey(component, invariant.name, "totality oracle")) ? "witnessed" : "missing",
+              refutation: hasRecordedRefutation(component, invariant.name, via) ? "witnessed" : "missing",
               bypasses: [],
               testReferences: 0,
               files: [],
               latency: fromBatch === undefined ? Date.now() - t0 : (batchLatency.get(index) ?? 0),
               reason: peers === undefined ? result.reason : `${result.reason}; read ${peers.map(peerReadingText).join(", ")}`,
+              enforces: [via.trim()],
               ...(multiSetup && setup.language !== undefined ? { language: setup.language } : {}),
               ...(peers === undefined ? {} : { peers }),
             }),
@@ -615,7 +622,7 @@ export async function performRun(root: string, options: RunOptions): Promise<Run
       outcome.eachSkipped = !wantTotality ? "the run checked no totality oracle" : "no totality oracle ran in the batched invocation, so each already ran in its own";
     } else {
       // The one function that performs a pass is the only one that appends: confirmEach builds the second record, performRun writes it.
-      const each = await confirmEach(root, config, options, batchedDetails, instrument, recorded, now);
+      const each = await confirmEach(root, config, options, batchedDetails, instrument, hasRecordedRefutation, now);
       gradeRecord(root, each.record);
       outcome.each = { ...each, file: appendRun(root, each.record) };
     }
@@ -692,7 +699,7 @@ async function confirmEach(
   options: RunOptions,
   batchedDetails: readonly EntryDetail[],
   instrument: RunRecord["instrument"],
-  recorded: ReadonlySet<string>,
+  hasRecordedRefutation: (component: string, name: string, via: string) => boolean,
   now: () => Date,
 ): Promise<Omit<EachOutcome, "file">> {
   const started = Date.now();
@@ -708,17 +715,19 @@ async function confirmEach(
       const setup = config.tests[batched.setup ?? 0] ?? config;
       const result = await runTotalityOracle(root, setup, filter, options.timeoutMs);
       const reason = batched.entry.verdict === "pass" && result.verdict !== "pass" ? `passed in the batched invocation, ${result.verdict === "fail" ? "failed" : "did not run"} in its own: ${result.reason}` : result.reason;
+      const via = batched.entry.enforces?.[0] ?? filter;
       const detail: EntryDetail = {
         entry: {
           ...entryOf(component, name, "totality oracle", {
             verdict: result.verdict,
             grade: undefined,
-            refutation: recorded.has(entryKey(component, name, "totality oracle")) ? "witnessed" : "missing",
+            refutation: hasRecordedRefutation(component, name, via) ? "witnessed" : "missing",
             bypasses: [],
             testReferences: 0,
             files: [],
             latency: Date.now() - t0,
             reason,
+            ...(batched.entry.enforces === undefined ? {} : { enforces: batched.entry.enforces }),
             ...(batched.entry.language === undefined ? {} : { language: batched.entry.language }),
             ...(batched.entry.peers === undefined ? {} : { peers: batched.entry.peers }),
           }),

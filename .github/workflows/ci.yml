@@ -157,9 +157,9 @@ jobs:
       - name: Typecheck, lexicon, spec and boundary checks
         run: npm run -s typecheck && npm run -s lexicon:check && npm run -s spec:check && node --disable-warning=ExperimentalWarning src/cli.ts boundaries --check
 
-      # Every chokepoint graded in-process (no warm server); a broken one fails the run.
+      # Every chokepoint graded in-process (no warm server); a broken or unchecked one fails the run.
       - name: Chokepoints
-        run: node --disable-warning=ExperimentalWarning src/cli.ts run --form chokepoint --no-server --session "ci-${{ github.run_id }}" --agent ci
+        run: node --disable-warning=ExperimentalWarning src/cli.ts run --form chokepoint --no-server --fail-on-not-run --session "ci-${{ github.run_id }}" --agent ci
 
       # Restatements and paradigm divergence (scoped migration arrows + side-effect motifs),
       # compared against the base under one set of rules. Advisory: writes the job summary and never fails the job.

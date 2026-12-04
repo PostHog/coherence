@@ -13,6 +13,7 @@
  * or never answered, and 0 otherwise.
  */
 
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, relative, resolve, sep } from "node:path";
@@ -35,9 +36,10 @@ import { formatObservationSummary } from "../observation/observed.ts";
 export const REFUTE_USAGE = '  refute <component>/<name> --broke "<what you changed>" [--session <id>] [--agent <name>] [--timeout <seconds>]   run the bullet\'s totality oracle with the break staged; it must fail, and a detector that does not finish in time (default 600 s) refutes nothing';
 
 export const ENFORCEMENT_USAGE = [
-  "  run [--session <id>] [--agent <name>] [--form chokepoint|totality-oracle] [--invariant <name>]... [--no-server] [--observe] [--each] [--json]",
+  "  run [--session <id>] [--agent <name>] [--form chokepoint|totality-oracle] [--invariant <name>]... [--no-server] [--fail-on-not-run] [--observe] [--each] [--json]",
   "  run --status [--json]   the latest verdict per enforcement, derived from every run",
   "  run at a registry's top runs each listed project from its own folder, one after another; --json is an array of each project's",
+  "  run --fail-on-not-run    exit 1 when any checked enforcement reads not run (even with no earlier passing run); used by fail-mode CI",
   "  run --each               after the batched pass, run each totality oracle's test in its own invocation (the config's test command), append those verdicts as a second run, and name any that passed batched but fail alone",
   "  run --observe            also record an observation: per-test coverage from the same one batched invocation (.coherence/observations)",
   REFUTE_USAGE,
@@ -255,7 +257,7 @@ async function registryRun(registry: Registry, argv: string[], io: Io, json: boo
 export async function runCommand(argv: string[], io: Io): Promise<number> {
   let parsed;
   try {
-    parsed = parseFlags(argv, { session: "one", agent: "one", form: "one", invariant: "many", "no-server": "switch", json: "switch", status: "switch", observe: "switch", each: "switch" });
+    parsed = parseFlags(argv, { session: "one", agent: "one", form: "one", invariant: "many", "no-server": "switch", "fail-on-not-run": "switch", json: "switch", status: "switch", observe: "switch", each: "switch" });
   } catch (error) {
     if (error instanceof JournalError) {
       io.err(`run: ${error.message}\n${ENFORCEMENT_USAGE}`);
@@ -318,6 +320,9 @@ export async function runCommand(argv: string[], io: Io): Promise<number> {
       return 64;
     }
     const lapsed = lapsedOf(outcome.record.invariants, checked);
+    const failOnNotRun = parsed.switches.has("fail-on-not-run");
+    const notRun = failOnNotRun ? outcome.record.invariants.filter((e) => e.verdict === "not run") : [];
+    const unlapsedNotRun = notRun.filter((e) => !lapsed.some((l) => l.entry === e));
     if (parsed.switches.has("json")) {
       io.out(
         JSON.stringify(
@@ -343,11 +348,21 @@ export async function runCommand(argv: string[], io: Io): Promise<number> {
     } else {
       io.out(formatRun(outcome));
       if (lapsed.length > 0) io.out(lapsedText(lapsed));
+      if (unlapsedNotRun.length > 0) {
+        const n = unlapsedNotRun.length;
+        io.out(
+          [
+            `${n} enforcement${n === 1 ? "" : "s"} could not be checked (--fail-on-not-run):`,
+            ...unlapsedNotRun.map((e) => `  ○ ${e.component}/${e.name} (${e.form}): ${e.reason}`),
+          ].join("\n"),
+        );
+      }
     }
     // A run whose instrument never answered proved nothing; it must never read as a clean pass, nor one that lost a check it could make before.
+    // With --fail-on-not-run (used by fail-mode CI), any unchecked enforcement fails the run too.
     // With --each, a test that cannot pass alone (or cannot run alone) is not confirmed either.
     const eachFailed = outcome.each !== undefined && outcome.each.details.some((d) => d.entry.verdict !== "pass");
-    return outcome.record.invariants.some((e) => e.verdict === "fail") || outcome.instrumentDied || eachFailed || lapsed.length > 0 ? 1 : 0;
+    return outcome.record.invariants.some((e) => e.verdict === "fail") || outcome.instrumentDied || eachFailed || lapsed.length > 0 || notRun.length > 0 ? 1 : 0;
   } finally {
     for (const a of directs) await a.close();
   }
@@ -456,6 +471,13 @@ export async function refuteCommand(argv: string[], io: Io): Promise<number> {
   const session = parsed.one.get("session") ?? randomUUID();
   const agent = parsed.one.get("agent") ?? "main";
   const { commit, dirty } = gitState(root);
+  if (commit !== null && (!dirty || !hasStagedBreak(root))) {
+    io.err(
+      `refute: no staged break in the working tree, so nothing was refuted and nothing was recorded.\n` +
+        `  Refute requires a real break staged in code (not an already-failing test on a clean checkout); stage the break first, then run refute.`,
+    );
+    return 1;
+  }
   const written: RefutationRecord[] = [];
   const files = new Map<RefutationRecord, string>();
   // The verdict comes from the pass itself, so refute asks the same question a run asks, through the same
@@ -498,6 +520,7 @@ export async function refuteCommand(argv: string[], io: Io): Promise<number> {
       component: folder,
       name,
       form: "totality oracle",
+      via: via.trim(),
       broke: broke.trim(),
       verdict: "fail",
       reason: result.reason,
@@ -536,4 +559,31 @@ export function refuteGuidance(invariant: { name: string; checklist: readonly { 
   });
   if (shapes.length === 0) return [];
   return ["this bullet declares a shape whose claim joins separate checks; one break covers one of them, so stage each alone and refute again, every forged input valid on every check but the one it breaks:", ...shapes.map((s) => `  ${s.shape}: ${s.refute}`)];
+}
+
+/**
+ * Whether git reports at least one working-tree or index change outside Coherence metadata
+ * (`.coherence/`) and spec/practice files (`*.spec.md`, `*.practice.md`). Uses `--no-optional-locks`
+ * so asking never rewrites git's index.
+ */
+function hasStagedBreak(root: string): boolean {
+  let out: string;
+  try {
+    out = execFileSync("git", ["--no-optional-locks", "status", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return true;
+  }
+  for (const rawLine of out.split(/\r?\n/)) {
+    if (rawLine.length < 4) continue;
+    const entry = rawLine.slice(3).trim();
+    const candidates = entry.includes(" -> ") ? entry.split(" -> ") : [entry];
+    for (const candidate of candidates) {
+      const cleaned = candidate.replace(/^"(.*)"$/, "$1").replace(/\\/g, "/");
+      if (cleaned === "") continue;
+      if (/(^|\/)\.coherence(\/|$)/.test(cleaned)) continue;
+      if (cleaned.endsWith(".spec.md") || cleaned.endsWith(".practice.md")) continue;
+      return true;
+    }
+  }
+  return false;
 }

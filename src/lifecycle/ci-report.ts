@@ -19,8 +19,10 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { registryOf, registryProblems } from "../adapters/project-config.ts";
+import { analyzeBoundaries, type BoundaryFinding } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import type { Io } from "../core/index.ts";
+import { startParsers } from "../plugins/syntax-trees.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
 import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, structureState, type Gap } from "../readings/scope/gaps.ts";
 import { flowOf } from "../readings/scope/structure-flow.ts";
@@ -57,6 +59,9 @@ export const readGaps: GapReader = async (root, model) => {
   return { gaps: gapsOf(state, flowOf(state)).gaps };
 };
 
+/** The unbaselined component boundary findings of one project, or why they are not known. */
+export type BoundariesRead = { findings: BoundaryFinding[] } | { unread: string };
+
 export interface ProjectReport {
   /** Relative to where the report ran, with forward slashes ("." for there). */
   name: string;
@@ -66,6 +71,8 @@ export interface ProjectReport {
   gaps: GapsRead;
   /** Gap keys the adoption baseline holds. */
   baselined: Set<string>;
+  /** Unbaselined component boundary findings (cycles, layer violations, surface reach-ins), when computed. */
+  boundaries?: BoundariesRead | undefined;
   /** Undefined when the report was given no base to diff against. */
   changed?: ChangedRead | undefined;
   /** The detected entrances and how many of them no spec declares; undefined when nothing was detected. */
@@ -272,6 +279,22 @@ function projectSection(p: ProjectReport, session: string, showHeading: boolean)
     }
   }
 
+  if (p.boundaries !== undefined) {
+    if ("unread" in p.boundaries) {
+      lines.push(`${label("🧱", "Component boundaries")} Coherence could not check component boundaries: ${cell(p.boundaries.unread)}.`, "");
+    } else if (p.boundaries.findings.length > 0) {
+      const runIn = p.name === "." ? "" : ` in ${code(p.name)}`;
+      lines.push(heading("🧱", "Component boundary findings", p.boundaries.findings.length), "");
+      for (const f of p.boundaries.findings.slice(0, BOUNDARY_SHOWN)) {
+        lines.push(`- [${cell(f.kind)}] ${code(`${f.fromFile} -> ${f.toFile}`)}: ${cell(f.detail)}${mark(f.fromFile, f.toFile)}`);
+      }
+      if (p.boundaries.findings.length > BOUNDARY_SHOWN) {
+        lines.push(`- and ${p.boundaries.findings.length - BOUNDARY_SHOWN} more. Run \`npx --no -- coherence boundaries --check\`${runIn} to see all of them.`);
+      }
+      lines.push(...howToFix(`These imports cross component boundaries (cycles, declared layers, or exposed surfaces). Fix the imports or update the component specs, then run \`npx --no -- coherence boundaries --check\`${runIn} again.`));
+    }
+  }
+
   const failures = p.model.defects?.guardFailures ?? [];
   if (failures.length > 0) {
     lines.push(heading("🐛", "Bugs that came back", failures.length), "");
@@ -283,6 +306,9 @@ function projectSection(p: ProjectReport, session: string, showHeading: boolean)
 
 /** How many bypass sites one verdict lists before it counts the rest. */
 const BYPASSES = 5;
+
+/** How many component boundary findings one project lists before counting the rest. */
+const BOUNDARY_SHOWN = 12;
 
 /** Where the report read changed files: each project, and the registry top when it has problems of its own. */
 interface ChangedWhere {
@@ -302,7 +328,7 @@ function alert(kind: AlertKind, sentences: readonly string[]): string[] {
 function findingsLead(projects: readonly ProjectReport[], reads: readonly ChangedWhere[], findings: number, touched: number, unfinished: readonly string[], skipped: number): string[] {
   const unran = skipped === 0 ? [] : [`This check did not run ${plural(skipped, "rule")}, so ${skipped === 1 ? "it is" : "they are"} not counted above. ${skipped === 1 ? "It is" : "They are"} listed under 🧪 below.`];
   if (findings === 0) {
-    if (unfinished.length > 0 || projects.some((p) => "unread" in p.gaps)) return alert("WARNING", ["Coherence could not check everything. This list can be incomplete.", ...unran]);
+    if (unfinished.length > 0 || projects.some((p) => "unread" in p.gaps || (p.boundaries !== undefined && "unread" in p.boundaries))) return alert("WARNING", ["Coherence could not check everything. This list can be incomplete.", ...unran]);
     // "Nothing to fix" over rules that were never run would read as their pass: said only when every rule the specs enforce was checked.
     if (skipped > 0) return alert("NOTE", ["Nothing to fix in what this check ran.", ...unran]);
     return alert("TIP", ["Nothing to fix."]);
@@ -350,6 +376,7 @@ export function renderReport(
   const fails = byBullet.reduce((n, b) => n + [...b.values()].filter((v) => v === "fail").length, 0);
   const skipped = projects.reduce((n, p) => n + new Set(notRunHere(p.model, p.runs).map((s) => `${s.component}\u0000${s.name}`)).size, 0);
   const gaps = projects.reduce((n, p) => n + ("gaps" in p.gaps ? p.gaps.gaps.filter((g) => !p.baselined.has(`${g.component}\u0000${g.name}`)).length : 0), 0);
+  const boundaries = projects.reduce((n, p) => n + (p.boundaries !== undefined && "findings" in p.boundaries ? p.boundaries.findings.length : 0), 0);
   const guards = projects.reduce((n, p) => n + (p.model.defects?.guardFailures.length ?? 0), 0);
   const components = projects.reduce((n, p) => n + p.model.counts.components, 0);
   const rules = projects.reduce((n, p) => n + p.model.counts.bullets, 0);
@@ -363,14 +390,14 @@ export function renderReport(
   // Undeclared is the normal state of a detected entrance, never a finding: a plain count beneath the findings, no icon and no alert, so it stays in view without reading as a fault.
   const surface = undeclared === 0 ? [] : [`Specs describe ${detected - undeclared} of the ${plural(detected, "place")} where work comes into the code. The other ${undeclared} ${undeclared === 1 ? "is" : "are"} not described yet. That is normal, and ${undeclared === 1 ? "it is" : "they are"} not counted above.`, ""];
   head.push(
-    `**📄 ${plural(problems, "spec file error")} · ⛔ ${plural(fails, "broken rule")}${skipped === 0 ? "" : ` · 🧪 ${plural(skipped, "rule")} not run here`} · 🚪 ${plural(gaps, "unchecked input")} · 🐛 ${plural(guards, "bug that came back", "bugs that came back")}**${projects.length > 1 ? ` in ${plural(projects.length, "project")}` : ""}`,
+    `**📄 ${plural(problems, "spec file error")} · ⛔ ${plural(fails, "broken rule")}${skipped === 0 ? "" : ` · 🧪 ${plural(skipped, "rule")} not run here`}${boundaries === 0 ? "" : ` · 🧱 ${plural(boundaries, "boundary finding")}`} · 🚪 ${plural(gaps, "unchecked input")} · 🐛 ${plural(guards, "bug that came back", "bugs that came back")}**${projects.length > 1 ? ` in ${plural(projects.length, "project")}` : ""}`,
     "",
     ...surface,
     ...folded("What is Coherence?", ABOUT, read + ran),
   );
   const reads: ChangedWhere[] = projects.map((p) => ({ where: p.name === "." ? "" : ` in ${cell(p.name)}`, changed: p.changed }));
   if (registry !== undefined && registry.problems.length > 0) reads.push({ where: " for the list of projects in `coherence.config.json`", changed: registry.changed });
-  head.push(...findingsLead(projects, reads, problems + fails + gaps + guards, touched, unfinished, skipped));
+  head.push(...findingsLead(projects, reads, problems + fails + boundaries + gaps + guards, touched, unfinished, skipped));
   if (unfinished.length > 0) {
     head.push("> [!WARNING]", "> Coherence did not finish. This report is not complete, and the check fails:");
     for (const line of unfinished) head.push(`> - ${cell(line)}`);
@@ -397,17 +424,31 @@ export async function buildReport(given: string, session: string, readGapsOf: Ga
     const model = loadSpecModel(project);
     const runs = loadRuns(project).records.filter((r) => r.session === session);
     const baseline = readGapBaseline(project);
+    const boundaries = await readBoundariesOf(project, model);
     projects.push({
       name: relative(root, project).split(sep).join("/") || ".",
       model,
       runs,
       gaps: await readGapsOf(project, model),
       baselined: baseline?.entrances ?? new Set(),
+      ...(boundaries === undefined ? {} : { boundaries }),
       changed: base === undefined ? undefined : changedRead(changedSince(project, base)),
       entrances: entrancesOf(project, model),
     });
   }
   return renderReport(projects, session, atTop ? { problems: registryProblems(registry.top), changed: base === undefined ? undefined : changedRead(changedSince(root, base)) } : undefined);
+}
+
+/** Unbaselined component boundary findings for one project, or why boundaries could not be read; undefined for a single-component project. */
+async function readBoundariesOf(root: string, model: SpecModel): Promise<BoundariesRead | undefined> {
+  if (model.components.length < 2) return undefined;
+  try {
+    await startParsers();
+    const report = analyzeBoundaries(root, { model, writeCache: false });
+    return { findings: report.findings.filter((f) => !f.baselined) };
+  } catch (error) {
+    return { unread: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** How many entrances the rules detect in a project and how many of them no spec declares; undefined when nothing is detected or detection fails. */

@@ -223,6 +223,8 @@ export interface RefutationRecord {
   component: string;
   name: string;
   form: Form;
+  /** Totality oracle form: the via: detector title that went red; absent on records written before detector binding. */
+  via?: string;
   /** What the agent changed to break the invariant, in its own words. */
   broke: string;
   /** The verdict the enforcement gave with the break staged. A refutation is only ever recorded on a fail. */
@@ -260,6 +262,7 @@ export function parseLine(line: string): RunRecord | RefutationRecord | string {
   if (Number.isNaN(Date.parse(record["at"] as string))) return `unreadable time "${String(record["at"])}"`;
   if (record["kind"] === "refutation") {
     for (const field of ["component", "name", "form", "broke", "reason"]) if (typeof record[field] !== "string") return `refutation missing ${field}`;
+    if (record["via"] !== undefined && typeof record["via"] !== "string") return "refutation via must be a string";
     if (record["verdict"] !== "fail") return "a refutation is only ever recorded on a failing verdict";
     return value as RefutationRecord;
   }
@@ -271,20 +274,49 @@ export function parseLine(line: string): RunRecord | RefutationRecord | string {
 /**
  * The enforcements whose refutation is witnessed by the record: a refutation
  * exists for the bullet and some run at or after it found the same enforcement
- * passing. The record alone says the detector went red; the later pass says the
- * code was restored, and together they are the firing the lexicon names.
+ * passing. When a refutation names its detector (`via`), only a passing run
+ * that ran that detector restores it; when `currentEnforces` names the bullet's
+ * current detectors, every current detector must be covered so swapping `via:`
+ * to a different test never inherits an earlier refutation.
  */
-export function witnessedRefutations(runs: readonly RunRecord[], refutations: readonly RefutationRecord[]): Set<string> {
+export function witnessedRefutations(
+  runs: readonly RunRecord[],
+  refutations: readonly RefutationRecord[],
+  currentEnforces?: ReadonlyMap<string, readonly string[]>,
+): Set<string> {
   const witnessed = new Set<string>();
+  const byKey = new Map<string, RefutationRecord[]>();
   for (const refutation of refutations) {
     const key = entryKey(refutation.component, refutation.name, refutation.form);
-    if (witnessed.has(key)) continue;
-    const restored = runs.some(
-      (run) =>
-        run.at >= refutation.at &&
-        run.invariants.some((e) => e.component === refutation.component && e.name === refutation.name && e.form === refutation.form && e.verdict === "pass"),
+    const list = byKey.get(key) ?? [];
+    list.push(refutation);
+    byKey.set(key, list);
+  }
+  for (const [key, list] of byKey) {
+    const restoredPasses = (refutation: RefutationRecord): RunEntry[] => {
+      const out: RunEntry[] = [];
+      for (const run of runs) {
+        if (run.at < refutation.at) continue;
+        for (const e of run.invariants) {
+          if (e.component !== refutation.component || e.name !== refutation.name || e.form !== refutation.form || e.verdict !== "pass") continue;
+          if (refutation.via !== undefined && e.enforces !== undefined && !e.enforces.includes(refutation.via)) continue;
+          out.push(e);
+        }
+      }
+      return out;
+    };
+    const expected = currentEnforces?.get(key);
+    if (expected === undefined || expected.length === 0) {
+      if (list.some((r) => restoredPasses(r).length > 0)) witnessed.add(key);
+      continue;
+    }
+    const covered = expected.every((via) =>
+      list.some((r) => {
+        if (r.via !== undefined && r.via !== via) return false;
+        return restoredPasses(r).length > 0;
+      }),
     );
-    if (restored) witnessed.add(key);
+    if (covered) witnessed.add(key);
   }
   return witnessed;
 }
