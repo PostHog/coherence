@@ -17,6 +17,7 @@
  * fixing debt shrinks the baseline on the next `boundaries baseline` run.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -46,8 +47,9 @@ import type {
 } from "../core/pure.ts";
 import { loadJournal } from "../journal/store.ts";
 import { decide } from "../journal/verbs.ts";
+import { invokePluginSync } from "../plugins/invoke.ts";
+import type { LoadedPlugin } from "../plugins/plugin.ts";
 import { boundariesExtenderPlugins, boundariesSwapPlugin, languageDataTable, pluginRegistrationEpoch } from "../plugins/languages.ts";
-import { moduleSyncOf } from "../plugins/registry.ts";
 import type { LayerDeclaration } from "../spec/grammar.ts";
 import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
 import { componentOf, declarationsOf, importsOf, isSourceFile, isTest, sourceFiles } from "./source.ts";
@@ -781,8 +783,8 @@ function computeCoreAnalysis(rootGiven: string, options: AnalyzeBoundariesOption
   return { report, cache };
 }
 
-/** Captures the core cache built during a nested `defaultBoundariesProvider.analyze` call so wrapping plugins avoid scanning the tree twice. */
-let activeCoreCacheSink: { root: string; cache?: BoundaryCache } | undefined;
+/** Call-scoped cache capture for nested `defaultBoundariesProvider.analyze` calls so wrapping plugins avoid scanning the tree twice without mutable global state. */
+const coreCacheScope = new AsyncLocalStorage<{ root: string; cache?: BoundaryCache }>();
 
 /**
  * Pure core tree analysis of component boundaries (what `defaultBoundariesProvider` wraps).
@@ -792,14 +794,15 @@ export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundar
   const root = resolve(rootGiven);
   const { report, cache } = computeCoreAnalysis(root, options);
   // Only capture a working-tree, baseline-aware core cache so a wrapper inspecting an alternate revision (`fileOverrides`) or raw view never poisons the working-tree hook cache.
+  const sink = coreCacheScope.getStore();
   if (
-    activeCoreCacheSink !== undefined &&
-    activeCoreCacheSink.root === root &&
-    activeCoreCacheSink.cache === undefined &&
+    sink !== undefined &&
+    sink.root === root &&
+    sink.cache === undefined &&
     options.fileOverrides === undefined &&
     options.raw !== true
   ) {
-    activeCoreCacheSink.cache = cache;
+    sink.cache = cache;
   }
   return report;
 }
@@ -836,14 +839,7 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
     return report;
   }
   const sink: { root: string; cache?: BoundaryCache } = { root };
-  const prevSink = activeCoreCacheSink;
-  activeCoreCacheSink = sink;
-  let report: BoundaryReport;
-  try {
-    report = provider.analyze(root, { ...options, writeCache: false });
-  } finally {
-    activeCoreCacheSink = prevSink;
-  }
+  const report = coreCacheScope.run(sink, () => provider.analyze(root, { ...options, writeCache: false }));
   if (shouldWriteCache) {
     const baseCache = sink.cache ?? computeCoreAnalysis(root, { ...options, writeCache: false }).cache;
     writeBoundaryCache(root, overlayReportOnCache(baseCache, report));
@@ -1294,15 +1290,19 @@ function customBoundariesProvider(rootGiven: string): BoundariesProvider | undef
     return undefined;
   }
   let provider: BoundariesProvider = defaultBoundariesProvider;
-  if (swap !== undefined) {
-    const mod = moduleSyncOf(swap);
-    if (typeof mod.boundaries !== "function") throw new Error(`plugin ${swap.name} provides boundaries but its module exports no boundaries factory`);
-    provider = mod.boundaries({ root, base: provider });
-  }
-  for (const ext of extenders) {
-    const mod = moduleSyncOf(ext);
-    if (typeof mod.boundaries !== "function") throw new Error(`plugin ${ext.name} extends boundaries but its module exports no boundaries factory`);
-    provider = mod.boundaries({ root, base: provider });
+  const chain: { plugin: LoadedPlugin; role: "provides" | "extends" }[] = [
+    ...(swap === undefined ? [] : [{ plugin: swap, role: "provides" as const }]),
+    ...extenders.map((plugin) => ({ plugin, role: "extends" as const })),
+  ];
+  for (const { plugin, role } of chain) {
+    const built = invokePluginSync(plugin, (mod) => {
+      if (typeof mod.boundaries !== "function") {
+        throw new Error(`plugin ${plugin.name} ${role} boundaries but its module exports no boundaries factory`);
+      }
+      return mod.boundaries({ root, base: provider });
+    });
+    if (!built.ok) throw new Error(built.reason);
+    provider = built.value;
   }
   CACHED_PROVIDERS.set(root, { epoch, provider });
   return provider;

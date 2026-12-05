@@ -87,13 +87,14 @@ import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLi
 import { saidIn, toolOf } from "../records/index.ts";
 import { keepSaid } from "../records/write.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
-import { hasCustomBoundariesPlugin, hookContributorPlugins, languageOfFile, syntaxOf } from "../plugins/languages.ts";
-import { invokePlugin } from "../plugins/invoke.ts";
+import { languageOfFile, syntaxOf } from "../plugins/languages.ts";
 import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";
 import { enforcedLanguageOf, readEnforcementConfig } from "../records/index.ts";
 import { viaForm } from "../plugins/verify.ts";
 import { readPlugins } from "../plugins/registry.ts";
-import { changesSince, PLUGIN_API } from "../plugins/plugin.ts";
+import { changesSince, hookCapabilitiesOf, PLUGIN_API } from "../plugins/plugin.ts";
+import { boundaryAfterWrite, boundaryAfterWriteWithCommit, boundaryBeforeWrite, boundaryBlock, boundaryStopText, seedBoundaryCache } from "./hook-boundaries.ts";
+import { boundedPluginTimeoutMs, resolveActiveContributors } from "./plugin-hooks.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readConfigFile } from "../adapters/project-config.ts";
 import { keepProjectFiles } from "../adapters/project-files.ts";
@@ -120,6 +121,7 @@ import { fileStemOf } from "../core/index.ts";
 const run = promisify(execFile);
 
 export { HOOK_EVENTS, isHookEvent, type HookEvent };
+export { boundaryAfterWrite, boundaryBeforeWrite, boundaryBlock, boundaryStopText, seedBoundaryCache };
 
 /** The exit code both hosts read as a refusal with the reason on stderr. */
 export const REFUSE_EXIT = 2;
@@ -598,312 +600,6 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
     else out.push(`               ${ADVISORY(wall)}`);
   }
   return { text: out.join("\n") + "\n", owed };
-}
-
-/** Active code languages for write-time boundary filtering: prefers the hook cache, falling back to project config when a custom provider runs on a cold cache. */
-function boundaryLanguagesFor(root: string, cache: import("../core/pure.ts").BoundaryCache | undefined): readonly string[] | undefined {
-  if (cache !== undefined && cache.languages.length > 0) return cache.languages;
-  try {
-    const langs = readEnforcementConfig(root).languages;
-    return langs.length > 0 ? langs : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Single hook-time chokepoint for write-time boundary checks: unconditionally
- * starts tree-sitter parsers before calling `checkBoundaryWrites` so neither
- * built-in nor delegating custom boundaries providers can ever throw
- * `COHERENCE_PARSERS_NOT_STARTED` on a cold cache.
- */
-async function checkBoundariesWithParsers(
-  root: string,
-  writes: readonly { file: string; text: string; existing?: string }[],
-  cache: import("../core/pure.ts").BoundaryCache | undefined,
-): Promise<string> {
-  await startParsers();
-  const { checkBoundaryWrites, formatWriteBoundaryFindings } = await import("../economy/boundaries.ts");
-  return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
-}
-
-/** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree, and nudges unread high-fan-in hubs once per session. */
-export async function boundaryBeforeWrite(
-  root: string,
-  input: HookInput,
-  host: string,
-  session?: string,
-): Promise<{ text: string; commit: () => void }> {
-  const raw = writtenTexts(input);
-  const targetNames = raw.length > 0 ? raw.map((r) => r.name) : writtenPaths(input, host);
-  if (targetNames.length === 0) return { text: "", commit: () => {} };
-  try {
-    const { hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
-    const cache = loadBoundaryCache(root);
-    const hasCustomProvider = hasCustomBoundariesPlugin(root);
-    if (!hasCustomProvider && (cache === undefined || cache.components.length < 2)) return { text: "", commit: () => {} };
-    const projectTargets = [...new Set(
-      targetNames.flatMap((name) => {
-        const absolute = resolve(host, name);
-        if (!within(root, absolute)) return [];
-        return [relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/")];
-      }),
-    )];
-    const writes = raw.flatMap(({ name, text }) => {
-      const absolute = resolve(host, name);
-      if (!within(root, absolute)) return [];
-      const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
-      let existing: string | undefined;
-      try {
-        existing = readFileSync(absolute, "utf8");
-      } catch {
-        existing = undefined;
-      }
-      return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
-    });
-    const existingByFile = new Map(writes.flatMap((w) => (w.existing === undefined ? [] : [[w.file, w.existing] as const])));
-    const activeLanguages = boundaryLanguagesFor(root, cache);
-    const codeWrites = activeLanguages === undefined ? [] : writes.filter((w) => languageOfFile(w.file, activeLanguages) !== undefined);
-    const needsBoundaryCheck = codeWrites.length > 0;
-    const cleanFacadeTargets =
-      session === undefined || cache?.hubs === undefined
-        ? []
-        : projectTargets.filter((file) => {
-            const hub = cache.hubs![file];
-            return hub !== undefined && isCleanFacadeHub(hub) && languageOfFile(file, cache.languages) !== undefined;
-          });
-    const breakingExportFiles = new Set<string>();
-    if (cache !== undefined && cleanFacadeTargets.length > 0) {
-      await startParsers();
-      const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
-      for (const spec of writtenEditSpecs(input)) {
-        const absolute = resolve(host, spec.name);
-        if (!within(root, absolute)) continue;
-        const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
-        specsByFile.set(file, spec);
-      }
-      for (const file of cleanFacadeTargets) {
-        const spec = specsByFile.get(file);
-        const lang = languageOfFile(file, cache.languages);
-        if (spec === undefined || lang === undefined) continue;
-        const existing = existingByFile.get(file) ?? (() => {
-          try {
-            return readFileSync(resolve(root, file), "utf8");
-          } catch {
-            return undefined;
-          }
-        })();
-        if (existing === undefined) continue;
-        const projected = applyWrittenEdit(existing, spec);
-        if (projected !== undefined) {
-          if (hasBreakingExportEdit(root, file, existing, projected, lang)) breakingExportFiles.add(file);
-        } else if (spec.replacements !== undefined && spec.replacements.length > 0) {
-          const oldCombined = spec.replacements.map((r) => r.oldText).join("\n");
-          const newCombined = spec.replacements.map((r) => r.newText).join("\n");
-          if (hasBreakingExportEdit(root, file, oldCombined, newCombined, lang)) breakingExportFiles.add(file);
-        }
-      }
-    }
-    const hub =
-      session === undefined
-        ? { text: "", commit: () => {} }
-        : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
-    const boundaryText = needsBoundaryCheck ? await checkBoundariesWithParsers(root, codeWrites, cache) : "";
-    const text = [boundaryText, hub.text].filter((s) => s !== "").join("\n");
-    return { text, commit: hub.commit };
-  } catch (error) {
-    if (isParsersNotStarted(error)) throw error;
-    return { text: "", commit: () => {} };
-  }
-}
-
-/** Post-write boundary check over the full written files on disk (catches multi-line imports and shell edits); spec/config edits only invalidate the cache. */
-export async function boundaryAfterWrite(root: string, written: readonly string[]): Promise<string> {
-  if (written.length === 0) return "";
-  try {
-    const { invalidateBoundaryCache, loadBoundaryCache } = await import("../economy/boundaries.ts");
-    if (written.some((f) => f.endsWith(".spec.md") || f === CONFIG_FILE)) {
-      invalidateBoundaryCache(root);
-      return "";
-    }
-    const cache = loadBoundaryCache(root);
-    const hasCustomProvider = hasCustomBoundariesPlugin(root);
-    if (!hasCustomProvider && (cache === undefined || cache.components.length < 2)) return "";
-    // Filter to recognized code files before running git show HEAD:<file> or starting parsers.
-    const activeLanguages = boundaryLanguagesFor(root, cache);
-    const codeWritten = activeLanguages === undefined ? [] : written.filter((file) => languageOfFile(file, activeLanguages) !== undefined);
-    if (codeWritten.length === 0) return "";
-    const skipHead = cache === undefined || cache.baseline.length === 0;
-    const writes = (
-      await Promise.all(
-        codeWritten.map(async (file) => {
-          let text: string;
-          try {
-            text = readFileSync(resolve(root, file), "utf8");
-          } catch {
-            return undefined;
-          }
-          let existing: string | undefined;
-          if (skipHead) {
-            try {
-              existing = (await run("git", ["show", `HEAD:${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT })).stdout;
-            } catch {
-              existing = undefined;
-            }
-          }
-          return { file, text, ...(existing === undefined ? {} : { existing }) };
-        }),
-      )
-    ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
-    if (writes.length === 0) return "";
-    return await checkBoundariesWithParsers(root, writes, cache);
-  } catch (error) {
-    if (isParsersNotStarted(error)) throw error;
-    return "";
-  }
-}
-
-/** Boundary check at Stop / SubagentStop over changed files; recomputes exact boundaries and refreshes the cache. */
-export async function boundaryStopText(root: string, changed: readonly string[], walls: readonly Unable[], model?: SpecModel): Promise<{ text: string; owed: number }> {
-  if (model !== undefined && model.components.length < 2) return { text: "", owed: 0 };
-  if (changed.length === 0) {
-    try {
-      const { readBoundaryBaseline } = await import("../economy/boundaries.ts");
-      readBoundaryBaseline(root);
-      return { text: "", owed: 0 };
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      return { text: `  [error] ${detail}`, owed: 1 };
-    }
-  }
-  try {
-    const { analyzeBoundaries } = await import("../economy/boundaries.ts");
-    const { importsOf } = await import("../economy/source.ts");
-    const { languageOfFile } = await import("../records/index.ts");
-    const effectiveModel = model ?? loadedSpecModel(root);
-    const report = analyzeBoundaries(root, { model: effectiveModel, writeCache: true });
-    if (report.components.length < 2) return { text: "", owed: 0 };
-    const changedSet = new Set(changed);
-    const changedSpecs = changed.filter((f) => f.endsWith(".spec.md"));
-    const newSpecComponents = new Set<string>();
-    const exposesChangedComponents = new Set<string>();
-    const layerChangedComponents = new Set<string>();
-    let layersTableChanged = false;
-    if (changedSpecs.length > 0 && effectiveModel !== undefined) {
-      const { parseSpec } = await import("../spec/grammar.ts");
-      const bySpec = new Map(effectiveModel.components.map((c) => [c.specPath, c]));
-      for (const specFile of changedSpecs) {
-        const comp = bySpec.get(specFile);
-        if (comp === undefined) continue;
-        let headText: string | undefined;
-        try {
-          const res = await run("git", ["show", `HEAD:./${specFile}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
-          headText = res.stdout;
-        } catch {
-          headText = undefined;
-        }
-        if (headText === undefined) {
-          // Brand-new component spec (not at HEAD): can introduce new cycles, layer, or surface rules.
-          newSpecComponents.add(comp.folder);
-          if (effectiveModel.entry !== undefined && comp.folder === effectiveModel.entry && (effectiveModel.layers?.length ?? 0) > 0) {
-            layersTableChanged = true;
-          }
-          continue;
-        }
-        const nowParsed = parseSpec(readProjectText(join(root, specFile), "spec"), specFile);
-        const headParsed = parseSpec(headText, specFile);
-        if (JSON.stringify(nowParsed.exposes ?? null) !== JSON.stringify(headParsed.exposes ?? null)) {
-          exposesChangedComponents.add(comp.folder);
-        }
-        if (nowParsed.layer !== headParsed.layer) {
-          layerChangedComponents.add(comp.folder);
-        }
-        if (
-          effectiveModel.entry !== undefined &&
-          comp.folder === effectiveModel.entry &&
-          JSON.stringify(nowParsed.layers ?? null) !== JSON.stringify(headParsed.layers ?? null)
-        ) {
-          layersTableChanged = true;
-        }
-      }
-    }
-    const specTriggers = (f: { kind: string; fromComponent: string; toComponent: string }): boolean => {
-      if (newSpecComponents.has(f.fromComponent) || newSpecComponents.has(f.toComponent)) return true;
-      if (f.kind === "surface") return exposesChangedComponents.has(f.toComponent);
-      if (f.kind === "layer") return layersTableChanged || layerChangedComponents.has(f.fromComponent) || layerChangedComponents.has(f.toComponent);
-      return false;
-    };
-    const active = report.findings.filter((f) => !f.baselined && (changedSet.has(f.fromFile) || specTriggers(f)));
-    if (active.length === 0) return { text: "", owed: 0 };
-
-    // When a project has no recorded boundary baseline yet, pre-existing imports already committed at HEAD stay advisory
-    // so upgrading never refuses an unrelated edit in a legacy file; newly added violating imports (or imports made
-    // illegal by a spec edit to exposes:/layer:/## layers) still refuse.
-    const headImportsByFile = new Map<string, Set<string> | undefined>();
-    const importedAtHead = async (file: string): Promise<Set<string> | undefined> => {
-      if (headImportsByFile.has(file)) return headImportsByFile.get(file);
-      const lang = languageOfFile(file, report.languages.read);
-      if (lang === undefined) {
-        headImportsByFile.set(file, undefined);
-        return undefined;
-      }
-      try {
-        const res = await run("git", ["show", `HEAD:./${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
-        const targets = new Set(importsOf(root, file, res.stdout, lang).map((i) => i.module));
-        headImportsByFile.set(file, targets);
-        return targets;
-      } catch {
-        headImportsByFile.set(file, undefined);
-        return undefined;
-      }
-    };
-
-    const lines: string[] = [];
-    let owed = 0;
-    for (const f of active) {
-      const wall = excusedBy(walls, [f.fromFile, f.toFile, f.key]);
-      const preExisting = !specTriggers(f) && report.baseline === undefined && (await importedAtHead(f.fromFile))?.has(f.toFile) === true;
-      lines.push(`  [${f.kind}] ${f.fromFile} -> ${f.toFile}: ${f.detail}`);
-      lines.push(`    ${f.guidance}`);
-      if (wall !== undefined) {
-        lines.push(`    ${ADVISORY(wall)}`);
-      } else if (preExisting) {
-        lines.push("    (advisory: pre-existing at HEAD; run `boundaries baseline` to freeze legacy coupling)");
-      } else {
-        owed += 1;
-      }
-    }
-    return { text: lines.join("\n"), owed };
-  } catch (error) {
-    if (isParsersNotStarted(error)) throw error;
-    const detail = error instanceof Error ? error.message : String(error);
-    return { text: `  [error] ${detail}`, owed: 1 };
-  }
-}
-
-/** Compact orient line describing declared layers/surfaces, or adoption guidance for multi-component repos without them (reads cached summary only). */
-export async function boundaryBlock(root: string): Promise<string> {
-  const held = specModelOrNull(root);
-  if ("error" in held || held.components.length < 2) return "";
-  try {
-    const { boundaryOrientText, loadBoundaryCache } = await import("../economy/boundaries.ts");
-    return boundaryOrientText(held, loadBoundaryCache(root));
-  } catch {
-    return "";
-  }
-}
-
-/** Seed the boundary hook cache once when absent so turn-1 PreToolUse has boundary steering. */
-export async function seedBoundaryCache(root: string): Promise<void> {
-  const heldAtStart = specModelOrNull(root);
-  if (!("error" in heldAtStart) && heldAtStart.components.length >= 2) {
-    try {
-      const { loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
-      if (loadBoundaryCache(root) === undefined) refreshBoundaryCache(root, heldAtStart);
-    } catch {
-      // Never fail SessionStart over an advisory cache seed.
-    }
-  }
 }
 
 /** Write-time advice before a writing tool's write lands: its text, and the file's text now, looked up in the kept index; silent when none is kept. */
@@ -1387,7 +1083,7 @@ export async function startReading(root: string, input: HookInput = {}, report?:
   const journal = loadJournal(root).records;
   // What other sessions settled and left open, which this one did not see happen, rides after the work it owns.
   const carried = carryBlock(journal, loadOrders(root), sessionOf(input), commands);
-  const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + (await boundaryBlock(root)) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
+  const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + (await boundaryBlock(root, loadedSpecModel(root))) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
   const { attentionText, lexiconCoverage } = await import("../lexicon/work.ts");
   const reading=report ?? await lexiconCoverage(root);
   // The ranked short list, or nothing: a total nobody can act on trains a reader to skip the line.
@@ -1430,25 +1126,12 @@ function pluginRefusalBlock(root: string): string {
   const stale = plugins.filter((p) => p.manifest.pluginApi < PLUGIN_API);
   if (stale.length > 0) lines.push(`Plugins written for an older pluginApi (this Coherence runs ${PLUGIN_API}): ${stale.map((p) => `${p.name} (${p.manifest.pluginApi}; since: ${changesSince(p.manifest.pluginApi).join("; ")})`).join("; ")}.`);
   // A plugin's syntax slots, custom providers, or hook contributors run where the readings/hooks do (d-c18552a9): said once, for the plugins the project brings.
-  const hooked = plugins.filter(
-    (p) =>
-      p.source !== "bundled" &&
-      (Object.keys(p.manifest.syntax ?? {}).length > 0 ||
-        p.manifest.provides?.mirrors === true ||
-        p.manifest.extends === "mirrors" ||
-        p.manifest.provides?.boundaries === true ||
-        p.manifest.extends === "boundaries" ||
-        p.manifest.contributes?.hooks === true),
-  );
+  const hooked = plugins
+    .filter((p) => p.source !== "bundled")
+    .map((p) => ({ plugin: p, capabilities: hookCapabilitiesOf(p.manifest) }))
+    .filter((entry) => entry.capabilities.length > 0);
   if (hooked.length > 0) {
-    const slotsFor = (p: (typeof hooked)[number]): string =>
-      [
-        ...Object.keys(p.manifest.syntax ?? {}),
-        ...(p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors" ? ["mirrors"] : []),
-        ...(p.manifest.provides?.boundaries === true || p.manifest.extends === "boundaries" ? ["boundaries"] : []),
-        ...(p.manifest.contributes?.hooks === true ? ["hooks"] : []),
-      ].join(", ");
-    lines.push(`Plugin code in this session's hooks: ${hooked.map((p) => `${p.name} (${p.source}: ${slotsFor(p)})`).join("; ")} runs as a reading reads its language, with the project's privileges.`);
+    lines.push(`Plugin code in this session's hooks: ${hooked.map(({ plugin, capabilities }) => `${plugin.name} (${plugin.source}: ${capabilities.join(", ")})`).join("; ")} runs as a reading reads its language, with the project's privileges.`);
   }
   return lines.length === 0 ? "" : `${lines.join("\n")}\n\n`;
 }
@@ -1637,6 +1320,8 @@ export interface ContributorContext {
   input: HookInput;
   options: HookOptions;
   startedAt: number;
+  /** Shared whole-hook deadline epoch ms (computed once when `runHook` begins), or undefined when disabled. */
+  deadlineAt?: number | undefined;
   /** Additional project roots when a stop sits above several nested projects. */
   extraProjects: readonly string[];
   writtenFiles: readonly string[];
@@ -1940,22 +1625,28 @@ export const boundariesContributor: HookContributor = {
   enforces: true,
   priority: { SessionStart: -1, PostToolUse: -1 },
   async run(ctx) {
+    const budget = { deadlineAt: ctx.deadlineAt, perCapMs: ctx.options.contributorTimeoutMs };
     if (ctx.event === "SessionStart") {
       await startParsers();
-      await seedBoundaryCache(ctx.root);
-      if (ctx.hasContributor("orient")) return;
-      const context = await boundaryBlock(ctx.root);
-      return context === "" ? undefined : { context };
+      const held = ctx.model();
+      const model = "error" in held ? undefined : held;
+      const seedWarning = await seedBoundaryCache(ctx.root, model, budget);
+      const context = ctx.hasContributor("orient") ? "" : await boundaryBlock(ctx.root, model);
+      if (seedWarning === "" && context === "") return;
+      return {
+        ...(seedWarning === "" ? {} : { advisory: seedWarning }),
+        ...(context === "" ? {} : { context }),
+      };
     }
     if (ctx.event === "PreToolUse") {
       if (ctx.writtenFiles.length === 0 && ctx.writtenTexts.length === 0) return;
-      const before = await boundaryBeforeWrite(ctx.root, ctx.input, ctx.host, ctx.session);
+      const before = await boundaryBeforeWrite(ctx.root, ctx.input, ctx.host, ctx.session, budget);
       return before.text === "" ? undefined : { context: before.text, commit: before.commit };
     }
     if (ctx.event === "PostToolUse") {
       if (ctx.writtenFiles.length === 0) return;
-      const context = await boundaryAfterWrite(ctx.root, [...ctx.writtenFiles]);
-      return context === "" ? undefined : { context };
+      const after = await boundaryAfterWriteWithCommit(ctx.root, [...ctx.writtenFiles], ctx.session, budget);
+      return after.text === "" ? undefined : { context: after.text, commit: after.commit };
     }
     const parsers = startParsers();
     const changed = await ctx.changed();
@@ -2615,7 +2306,14 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
   }
 
   /** Execute a HookContributor pipeline inside runHook so REFUSE_EXIT, OUTSIDE_ROOT_EXIT, voice, Stop memory, and work metering stay chokepointed in one place. */
-  async function runContributors(contributors: readonly HookContributor[], root: string, host: string, voice: HookVoice): Promise<HookResult> {
+  async function runContributors(
+    contributors: readonly HookContributor[],
+    root: string,
+    host: string,
+    voice: HookVoice,
+    deadlineAt: number | undefined,
+    deadlineMs: number,
+  ): Promise<HookResult> {
     const session = sessionOf(input);
     const files =
       event === "PreToolUse"
@@ -2638,6 +2336,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       input,
       options,
       startedAt: began,
+      deadlineAt,
       extraProjects: routed?.kind === "several" ? routed.projects : [],
       writtenFiles: files,
       get writtenTexts(): readonly ContributorWrite[] {
@@ -2680,8 +2379,6 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     let blockStop = false;
     const commits: (() => void)[] = [];
     const alwaysCommits: (() => void)[] = [];
-    const deadlineMs = options.deadlineMs ?? DEFAULT_HOOK_DEADLINE_MS;
-    const deadlineAt = deadlineMs > 0 ? Date.now() + deadlineMs : undefined;
     const perCapMs = options.contributorTimeoutMs;
 
     for (const contributor of ordered) {
@@ -2689,9 +2386,11 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       const ctx: ContributorContext = Object.create(baseCtx, {
         signal: { value: controller.signal, enumerable: true },
       });
+      const isPluginContributor = contributor.id.startsWith("plugin:");
       const remainingDeadline = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
-      const effectiveTimeoutMs =
-        remainingDeadline !== undefined && perCapMs !== undefined && perCapMs > 0
+      const effectiveTimeoutMs = isPluginContributor
+        ? boundedPluginTimeoutMs(deadlineAt, perCapMs)
+        : remainingDeadline !== undefined && perCapMs !== undefined && perCapMs > 0
           ? Math.min(remainingDeadline, perCapMs)
           : remainingDeadline !== undefined
             ? remainingDeadline
@@ -2843,136 +2542,23 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     const voice = readHookVoice(root, event);
     const deadlineMs = options.deadlineMs ?? DEFAULT_HOOK_DEADLINE_MS;
     const deadlineAt = deadlineMs > 0 ? began + deadlineMs : undefined;
-    const activeContributors = await resolveActiveContributors(root, event, sessionOf(input), options.contributors, deadlineAt, options.contributorTimeoutMs);
-    return runContributors(activeContributors, root, host, voice);
+    const activeContributors = await resolveActiveContributors(
+      root,
+      event,
+      sessionOf(input),
+      DEFAULT_CONTRIBUTORS,
+      (ev, advisory, commit) => ({
+        id: "plugin-hook-failures",
+        events: [ev],
+        run: () => ({ advisory, ...(commit === undefined ? {} : { commit }) }),
+      }),
+      options.contributors,
+      deadlineAt,
+      options.contributorTimeoutMs,
+    );
+    return runContributors(activeContributors, root, host, voice, deadlineAt, deadlineMs);
   }
   });
-}
-
-const PLUGIN_WARN_DIR = join(".coherence", "cache", "plugin-warned");
-
-function pluginWarnPath(root: string, session: string): string {
-  return join(root, PLUGIN_WARN_DIR, `${fileStemOf(session)}.json`);
-}
-
-function loadPluginWarned(root: string, session: string): Set<string> {
-  try {
-    const raw = JSON.parse(readFileSync(pluginWarnPath(root, session), "utf8")) as unknown;
-    return Array.isArray(raw) ? new Set(raw.filter((x): x is string => typeof x === "string")) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-/**
- * Resolve the active HookContributor list for `root`: when `explicit` is given,
- * run it as-is; otherwise register project plugins and append any configured
- * `contributes: { hooks: true }` plugin contributors.
- *
- * Strictly additive and namespaced (`plugin:<pluginName>:<id>`): a hook plugin
- * can NEVER replace, remove, or shadow a built-in contributor (enforcing or
- * otherwise), and receives a frozen copy of `DEFAULT_CONTRIBUTORS`. Plugin
- * module loads and factory calls run inside the same hook deadline via
- * `invokePlugin`, and failures surface visibly (deduplicated once per session
- * on tool hooks so a broken plugin does not spam every tool call).
- */
-async function resolveActiveContributors(
-  root: string,
-  event: HookEvent,
-  session: string | undefined,
-  explicit?: readonly HookContributor[],
-  deadlineAt?: number,
-  perCapMs?: number,
-): Promise<readonly HookContributor[]> {
-  if (explicit !== undefined) return explicit;
-  try {
-    readEnforcementConfig(root);
-  } catch {
-    return DEFAULT_CONTRIBUTORS;
-  }
-  const plugins = hookContributorPlugins(root);
-  if (plugins.length === 0) return DEFAULT_CONTRIBUTORS;
-  const builtInIds = new Set(DEFAULT_CONTRIBUTORS.map((c) => c.id));
-  const frozenDefaults = Object.freeze([...DEFAULT_CONTRIBUTORS]) as unknown as readonly import("../core/pure.ts").PluginHookContributor[];
-  const merged: HookContributor[] = [...DEFAULT_CONTRIBUTORS];
-  const failureNotes: string[] = [];
-  for (const plugin of plugins) {
-    const remaining = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
-    const timeoutMs =
-      remaining !== undefined && perCapMs !== undefined && perCapMs > 0
-        ? Math.min(remaining, perCapMs)
-        : remaining !== undefined
-          ? remaining
-          : perCapMs !== undefined && perCapMs > 0
-            ? perCapMs
-            : DEFAULT_HOOK_DEADLINE_MS;
-    const result = await invokePlugin(
-      plugin,
-      (mod) => {
-        if (typeof mod.hooks !== "function") throw new Error(`module exports no hooks factory`);
-        const supplied = mod.hooks({ root, defaults: frozenDefaults });
-        if (!Array.isArray(supplied)) throw new Error(`hooks() must return an array of HookContributors`);
-        return supplied;
-      },
-      { timeoutMs },
-    );
-    if (!result.ok) {
-      failureNotes.push(`Hook plugin "${result.plugin}" failed: ${result.reason}`);
-      continue;
-    }
-    for (const item of result.value) {
-      if (item === null || typeof item !== "object" || typeof item.id !== "string" || item.id === "" || !Array.isArray(item.events) || typeof item.run !== "function") {
-        failureNotes.push(`Hook plugin "${plugin.name}" returned an invalid contributor (requires non-empty id, events, run)`);
-        continue;
-      }
-      if (builtInIds.has(item.id)) {
-        failureNotes.push(`Hook plugin "${plugin.name}" tried to claim built-in contributor id "${item.id}" — contributes.hooks is strictly additive and cannot replace built-in contributors`);
-        continue;
-      }
-      const badEvents = (item.events as readonly unknown[]).filter((e) => typeof e !== "string" || !isHookEvent(e));
-      if (badEvents.length > 0) {
-        failureNotes.push(`Hook plugin "${plugin.name}" contributor "${item.id}" names unknown hook event(s): ${badEvents.join(", ")}`);
-        continue;
-      }
-      const contrib: HookContributor = {
-        ...(item as unknown as HookContributor),
-        id: `plugin:${plugin.name}:${item.id}`,
-      };
-      merged.push(contrib);
-    }
-  }
-  if (failureNotes.length > 0) {
-    if (TOOL_HOOKS.has(event) && session !== undefined) {
-      const prior = loadPluginWarned(root, session);
-      const fresh = failureNotes.filter((note) => !prior.has(note));
-      if (fresh.length > 0) {
-        merged.push({
-          id: "plugin-hook-failures",
-          events: [event],
-          run: () => ({
-            advisory: fresh.join("\n"),
-            commit: () => {
-              try {
-                const next = new Set(prior);
-                for (const note of fresh) next.add(note);
-                mkdirSync(join(root, PLUGIN_WARN_DIR), { recursive: true });
-                writeAtomically(pluginWarnPath(root, session), JSON.stringify([...next].sort()));
-              } catch {
-                // Transient cache write failure never blocks a tool hook.
-              }
-            },
-          }),
-        });
-      }
-    } else {
-      merged.push({
-        id: "plugin-hook-failures",
-        events: [event],
-        run: () => ({ advisory: failureNotes.join("\n") }),
-      });
-    }
-  }
-  return merged;
 }
 
 /** Read and parse the event JSON the host writes to stdin; an empty or malformed stdin is an empty event. */

@@ -253,7 +253,7 @@ export interface PluginHookContributor {
 /** Context handed to a plugin's `hooks` factory (`contributes: { hooks: true }`). */
 export interface HooksPluginContext {
   root: string;
-  /** Built-in hook contributors currently active for this event, for inspection or wrapping. */
+  /** Frozen read-only snapshot of built-in hook contributors for inspection; `contributes.hooks` is strictly additive and cannot replace or modify defaults. */
   defaults: readonly PluginHookContributor[];
 }
 

@@ -328,6 +328,48 @@ type BoundariesMethodMissing = Exclude<keyof BoundariesProvider, (typeof BOUNDAR
 export const BOUNDARIES_PROVIDER_METHODS_COMPLETE: [BoundariesMethodMissing] extends [never] ? true : BoundariesMethodMissing = true;
 
 /**
+ * Replaceable/wrappable non-language engines (`provides: { <engine>: true }` /
+ * `extends: "<engine>"`), declared once so manifest validation, per-project
+ * plugin state, session-start hook notices, and `plugin check` stay in lockstep.
+ */
+export const EXTENSIBLE_ENGINES = ["mirrors", "boundaries"] as const;
+export type ExtensibleEngine = (typeof EXTENSIBLE_ENGINES)[number];
+type ExtensibleEngineMissing = Exclude<Exclude<keyof NonNullable<PluginManifest["provides"]>, "language" | "declaredLanguages">, ExtensibleEngine>;
+export const EXTENSIBLE_ENGINES_COMPLETE: [ExtensibleEngineMissing] extends [never] ? true : ExtensibleEngineMissing = true;
+
+/**
+ * Additive runtime contribution slots (`contributes: { <slot>: true }`),
+ * declared once so manifest validation, per-project plugin state, session-start
+ * hook notices, and `plugin check` stay in lockstep.
+ */
+export const CONTRIBUTION_SLOTS = ["hooks", "ciDelta"] as const;
+export type ContributionSlot = (typeof CONTRIBUTION_SLOTS)[number];
+type ContributionSlotMissing = Exclude<keyof NonNullable<PluginManifest["contributes"]>, ContributionSlot>;
+export const CONTRIBUTION_SLOTS_COMPLETE: [ContributionSlotMissing] extends [never] ? true : ContributionSlotMissing = true;
+
+/** Contribution slots whose code executes during harness hooks (surfaced in the session-start plugin notice). */
+export const HOOK_CONTRIBUTION_SLOTS: readonly ContributionSlot[] = ["hooks"];
+
+/** Whether `name` names a declared extensible engine (`EXTENSIBLE_ENGINES`). */
+export function isExtensibleEngine(name: string): name is ExtensibleEngine {
+  return (EXTENSIBLE_ENGINES as readonly string[]).includes(name);
+}
+
+/** Whether `manifest` replaces or wraps `engine`. */
+export function pluginUsesEngine(manifest: PluginManifest, engine: ExtensibleEngine): boolean {
+  return manifest.provides?.[engine] === true || manifest.extends === engine;
+}
+
+/** Every hook-active capability a manifest declares (syntax slots, extensible engines, and hook contributions), read from the single tables. */
+export function hookCapabilitiesOf(manifest: PluginManifest): string[] {
+  return [
+    ...Object.keys(manifest.syntax ?? {}),
+    ...EXTENSIBLE_ENGINES.filter((engine) => pluginUsesEngine(manifest, engine)),
+    ...HOOK_CONTRIBUTION_SLOTS.filter((slot) => manifest.contributes?.[slot] === true),
+  ];
+}
+
+/**
  * The slots a plugin once filled with a hand-written reader of its
  * language's text, which the core now derives from the language's parser
  * alone (languages.ts ParsedReadings; what kept answered is the parsed

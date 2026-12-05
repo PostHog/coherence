@@ -59,7 +59,7 @@ import { detectedEntrances, readComponentInterfaces } from "../../structure/inde
 import { HOOK_EVENTS, isHookEvent } from "../../core/pure.ts";
 import { invokePlugin } from "../invoke.ts";
 import { boundariesExtenderPlugins, boundariesSwapPlugin, bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "../languages.ts";
-import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "../plugin.ts";
+import { CONTRIBUTION_SLOTS, DUTY_SINCE, EXTENSIBLE_ENGINES, isExtensibleEngine, pluginUsesEngine, type ContributionSlot, type ExtensibleEngine, type LoadedPlugin, type SyntaxSlot } from "../plugin.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "../registry.ts";
 import { proveVia, viaForm } from "../verify.ts";
 
@@ -394,43 +394,45 @@ function isDefault(plugin: LoadedPlugin): boolean {
 
 /**
  * Run every duty the plugin owes: a language's, when it provides or extends
- * one (Convex over TypeScript), over each check project; a verifier's, one
- * per via form it declares, over its check.json's proofs; both, in that
- * order, for a plugin that does both. A plugin that does neither is refused.
+ * one (Convex over TypeScript), over each check project; an extensible engine's
+ * (`EXTENSIBLE_ENGINES`) or runtime contribution's (`CONTRIBUTION_SLOTS`); a
+ * verifier's, one per via form it declares, over its check.json's proofs; all
+ * applicable roles in order. A plugin that fills none is refused.
  */
 export async function checkPlugin(root: string, given: string): Promise<PluginCheck> {
   const plugin = pluginAt(root, given);
-  // A plugin that extends a language without providing it is held to that language's duties, as the adapter it wraps is.
-  const isMirrors = plugin.manifest.provides?.mirrors === true || plugin.manifest.extends === "mirrors";
-  const isBoundaries = plugin.manifest.provides?.boundaries === true || plugin.manifest.extends === "boundaries";
-  const contributesHooks = plugin.manifest.contributes?.hooks === true;
-  const contributesCiDelta = plugin.manifest.contributes?.ciDelta === true;
+  const engineDutyRunners: Record<ExtensibleEngine, (p: LoadedPlugin) => Promise<Duty[]>> = {
+    mirrors: mirrorsDutiesOf,
+    boundaries: boundariesDutiesOf,
+  };
+  const contributionDutyRunners: Record<ContributionSlot, (p: LoadedPlugin) => Promise<Duty[]>> = {
+    hooks: hooksDutiesOf,
+    ciDelta: ciDeltaDutiesOf,
+  };
+  const activeEngines = EXTENSIBLE_ENGINES.filter((engine) => pluginUsesEngine(plugin.manifest, engine));
+  const activeContributions = CONTRIBUTION_SLOTS.filter((slot) => plugin.manifest.contributes?.[slot] === true);
   const hasMirrorsSlots = plugin.manifest.syntax?.mirrors !== undefined || plugin.manifest.syntax?.mirrorsAdvice !== undefined;
-  const engineExtends = plugin.manifest.extends === "mirrors" || plugin.manifest.extends === "boundaries";
-  const language = plugin.manifest.provides?.language ?? (engineExtends ? undefined : plugin.manifest.extends);
+  const ext = plugin.manifest.extends;
+  const language = plugin.manifest.provides?.language ?? (ext !== undefined && !isExtensibleEngine(ext) ? ext : undefined);
   const verifies = (plugin.manifest.verifiers ?? []).length > 0;
-  if (language === undefined && !verifies && !isMirrors && !isBoundaries && !contributesHooks && !contributesCiDelta) {
-    throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language, mirrors, or boundaries, nor contributes hooks/ciDelta, nor proves a via form, so it owes no duty plugin check holds`);
+  if (language === undefined && !verifies && activeEngines.length === 0 && activeContributions.length === 0) {
+    throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language or extensible engine (${EXTENSIBLE_ENGINES.join(", ")}), nor contributes (${CONTRIBUTION_SLOTS.join(", ")}), nor proves a via form, so it owes no duty plugin check holds`);
   }
   const languageDuties = language === undefined ? [] : await languageDutiesOf(plugin, language);
   const mirrorsSlotDuties = language !== undefined && hasMirrorsSlots ? await mirrorsSlotDutiesOf(plugin, language) : [];
-  const mirrorsDuties = isMirrors ? await mirrorsDutiesOf(plugin) : [];
-  const boundariesDuties = isBoundaries ? await boundariesDutiesOf(plugin) : [];
-  const hooksDuties = contributesHooks ? await hooksDutiesOf(plugin) : [];
-  const ciDeltaDuties = contributesCiDelta ? await ciDeltaDutiesOf(plugin) : [];
+  const engineDuties = (await Promise.all(activeEngines.map((engine) => engineDutyRunners[engine](plugin)))).flat();
+  const contributionDuties = (await Promise.all(activeContributions.map((slot) => contributionDutyRunners[slot](plugin)))).flat();
   const verifierDuties = verifies ? await verifierDutiesOf(plugin) : [];
   const roles = [
     language,
-    ...(isMirrors ? ["mirrors"] : []),
-    ...(isBoundaries ? ["boundaries"] : []),
-    ...(contributesHooks ? ["hooks"] : []),
-    ...(contributesCiDelta ? ["ciDelta"] : []),
+    ...activeEngines,
+    ...activeContributions,
     ...(verifies ? ["verifier"] : []),
   ].filter((r): r is string => r !== undefined);
   return {
     plugin,
     language: roles.join(" + "),
-    duties: [...languageDuties, ...mirrorsSlotDuties, ...mirrorsDuties, ...boundariesDuties, ...hooksDuties, ...ciDeltaDuties, ...verifierDuties],
+    duties: [...languageDuties, ...mirrorsSlotDuties, ...engineDuties, ...contributionDuties, ...verifierDuties],
   };
 }
 

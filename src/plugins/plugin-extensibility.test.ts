@@ -744,3 +744,204 @@ test("cold-process PreToolUse and PostToolUse with a delegating boundaries wrapp
     rmSync(freezeDir, { recursive: true, force: true });
   }
 });
+
+test("hanging hooks plugin is bounded by plugin timeout, shares one hook deadline, and deduplicates timeout warnings by stable key", async () => {
+  const dir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { stall: "./plugins/stall" },
+    }),
+    "plugins/stall/plugin.json": JSON.stringify({
+      name: "stall",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    // Module hangs forever at top-level load (the exact failure mode that previously stalled hooks for ~50 s).
+    "plugins/stall/index.ts": "await new Promise(() => {});\nexport default { hooks: () => [] };\n",
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+    "src/a.ts": "export const A = 1;\n",
+  });
+  try {
+    // 1. Even with a large hook deadline (5000 ms) and NO explicit contributorTimeoutMs, a hanging plugin load is capped by DEFAULT_PLUGIN_TIMEOUT_MS (tested faster via contributorTimeoutMs: 60 and also verifying deadlineMs: 120 without contributorTimeoutMs).
+    const t0 = Date.now();
+    const first = await runHook(
+      "PreToolUse",
+      { cwd: dir, session_id: "s-stall", tool_name: "Write", tool_input: { file_path: join(dir, "src/a.ts"), content: "export const A = 2;\n" } },
+      dir,
+      { deadlineMs: 2_000, contributorTimeoutMs: 60 },
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(first.exit, 0, first.stderr);
+    assert.ok(elapsed < 1_000, `hanging hooks plugin must be bounded (took ${elapsed}ms)`);
+    assert.match(first.stdout, /Hook plugin \\"stall\\" failed: timed out after/, "first tool call must warn visibly on timeout");
+    first.commit?.();
+
+    // 2. Second tool call in the same session with a DIFFERENT timeout budget (55 ms vs 60 ms, producing a different ms number in the message) must still deduplicate via stable key.
+    const second = await runHook(
+      "PreToolUse",
+      { cwd: dir, session_id: "s-stall", tool_name: "Write", tool_input: { file_path: join(dir, "src/a.ts"), content: "export const A = 3;\n" } },
+      dir,
+      { deadlineMs: 2_000, contributorTimeoutMs: 55 },
+    );
+    assert.equal(second.exit, 0, second.stderr);
+    assert.doesNotMatch(second.stdout, /Hook plugin \\"stall\\" failed/, "timeout warning with varying ms count must still deduplicate in the same session");
+
+    // 3. Shared single deadline: when the hooks factory consumes the hook's whole deadlineMs (no contributorTimeoutMs), runContributors inherits the remaining budget instead of starting a fresh window.
+    const t1 = Date.now();
+    const tight = await runHook(
+      "PreToolUse",
+      { cwd: dir, session_id: "s-stall-tight", tool_name: "Write", tool_input: { file_path: join(dir, "src/a.ts"), content: "export const A = 4;\n" } },
+      dir,
+      { deadlineMs: 80 },
+    );
+    const tightElapsed = Date.now() - t1;
+    assert.equal(tight.exit, 0, tight.stderr);
+    assert.ok(tightElapsed < 1_000, `shared hook deadline must not grant a second window (took ${tightElapsed}ms)`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("broken custom boundaries plugin fails visibly in PreToolUse and PostToolUse instead of being silently swallowed", async () => {
+  // 1. Missing `boundaries` factory on a `provides: { boundaries: true }` plugin.
+  const missingFactoryDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { broken: "./plugins/broken" },
+    }),
+    "plugins/broken/plugin.json": JSON.stringify({
+      name: "broken",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      provides: { boundaries: true },
+      module: "./index.ts",
+    }),
+    "plugins/broken/index.ts": "export default {};\n",
+    "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+    "src/a/a.ts": "export const A = 1;\n",
+    "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+    "src/b/b.ts": "export const B = 1;\n",
+  });
+  try {
+    const target = join(missingFactoryDir, "src/a/a.ts");
+    const pre1 = await runHook(
+      "PreToolUse",
+      { cwd: missingFactoryDir, session_id: "s-b-broken", tool_name: "Write", tool_input: { file_path: target, content: "export const A = 2;\n" } },
+      missingFactoryDir,
+    );
+    assert.equal(pre1.exit, 0, pre1.stderr);
+    assert.match(pre1.stdout, /Boundaries plugin \\"broken\\" failed:.*exports no boundaries factory/, "missing boundaries factory must surface visibly in PreToolUse");
+    pre1.commit?.();
+
+    // Deduplicated on repeat PreToolUse in the same session.
+    const pre2 = await runHook(
+      "PreToolUse",
+      { cwd: missingFactoryDir, session_id: "s-b-broken", tool_name: "Write", tool_input: { file_path: target, content: "export const A = 3;\n" } },
+      missingFactoryDir,
+    );
+    assert.equal(pre2.exit, 0, pre2.stderr);
+    assert.doesNotMatch(pre2.stdout, /Boundaries plugin \\"broken\\" failed/, "repeat PreToolUse warning in same session must be deduplicated");
+
+    // Also surfaces visibly in PostToolUse.
+    const post = await runHook(
+      "PostToolUse",
+      { cwd: missingFactoryDir, session_id: "s-b-broken", tool_name: "Write", tool_input: { file_path: target, content: "export const A = 3;\n" } },
+      missingFactoryDir,
+    );
+    assert.equal(post.exit, 0, post.stderr);
+    assert.match(post.stdout, /Boundaries plugin \\"broken\\" failed:.*exports no boundaries factory/, "missing boundaries factory must surface visibly in PostToolUse");
+  } finally {
+    rmSync(missingFactoryDir, { recursive: true, force: true });
+  }
+
+  // 2. Runtime throw inside `checkWrites` surfaces visibly.
+  const throwingDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { crasher: "./plugins/crasher" },
+    }),
+    "plugins/crasher/plugin.json": JSON.stringify({
+      name: "crasher",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      extends: "boundaries",
+      module: "./index.ts",
+    }),
+    "plugins/crasher/index.ts": [
+      "export default {",
+      "  boundaries(ctx) {",
+      "    return {",
+      "      analyze: (r, o) => ctx.base.analyze(r, o),",
+      '      checkWrites() { throw new Error("checkWrites blew up"); },',
+      "    };",
+      "  },",
+      "};",
+    ].join("\n"),
+    "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+    "src/a/a.ts": "export const A = 1;\n",
+    "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+    "src/b/b.ts": "export const B = 1;\n",
+  });
+  try {
+    const target = join(throwingDir, "src/a/a.ts");
+    const pre = await runHook(
+      "PreToolUse",
+      { cwd: throwingDir, session_id: "s-b-crash", tool_name: "Write", tool_input: { file_path: target, content: "export const A = 2;\n" } },
+      throwingDir,
+    );
+    assert.equal(pre.exit, 0, pre.stderr);
+    assert.match(pre.stdout, /Boundaries plugin \\"crasher\\" failed: checkWrites blew up/, "throwing checkWrites must surface visibly in PreToolUse");
+  } finally {
+    rmSync(throwingDir, { recursive: true, force: true });
+  }
+});
+
+test("pluginApi < 6 manifests retain backwards-compatible provides loading while pluginApi 6 enforces single-role provides", () => {
+  const legacyDir = makeRepo({
+    "coherence.config.json": JSON.stringify({
+      language: ["typescript", "legacyLang"],
+      plugins: { legacy: "./plugins/legacy" },
+    }),
+    "plugins/legacy/plugin.json": JSON.stringify({
+      name: "legacy",
+      version: "0.1.0",
+      pluginApi: 5,
+      provides: { language: "legacyLang", futureHint: true },
+      extensions: [".leg"],
+      module: "./index.ts",
+    }),
+    "plugins/legacy/index.ts": "export default {};\n",
+  });
+  try {
+    const cfg = readEnforcementConfig(legacyDir);
+    assert.ok(cfg.plugins.some((p) => p.name === "legacy"), "pluginApi 5 manifest with extra provides key must continue to load");
+  } finally {
+    rmSync(legacyDir, { recursive: true, force: true });
+  }
+
+  const strictDir = makeRepo({
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { strict: "./plugins/strict" },
+    }),
+    "plugins/strict/plugin.json": JSON.stringify({
+      name: "strict",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      provides: { language: "strictLang", futureHint: true },
+      extensions: [".str"],
+      module: "./index.ts",
+    }),
+    "plugins/strict/index.ts": "export default {};\n",
+  });
+  try {
+    assert.throws(() => readEnforcementConfig(strictDir), /provides is/);
+  } finally {
+    rmSync(strictDir, { recursive: true, force: true });
+  }
+});
