@@ -22,12 +22,12 @@ import { gitEnvironment, registryOf, registryProblems } from "../adapters/projec
 import { analyzeBoundaries, computeBoundaryDelta, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
-import { ciDeltaContributorPlugins, customEnginePluginNames, hasCustomBoundariesPlugin } from "../plugins/languages.ts";
+import { ciDeltaContributorPlugins, customEnginePluginNames, hasCustomBoundariesPlugin, hasCustomMirrorsPlugin } from "../plugins/languages.ts";
 import { activeWorkerPlugins, callPluginWorker } from "./plugin-runner.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
-import { readMirrors } from "../readings/mirrors/mirrors.ts";
+import { readMirrorsCore } from "../readings/mirrors/mirrors.ts";
 import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, structureState, type Gap } from "../readings/scope/gaps.ts";
 import { flowOf } from "../readings/scope/structure-flow.ts";
 import { undeclaredOf } from "../structure/index.ts";
@@ -628,15 +628,44 @@ export async function readCoherenceDelta(
 
   try {
     if (trackedFileCount(root) <= DELTA_MIRRORS_MAX_FILES) {
-      const [headMirrors, baseMirrors] = await Promise.all([
-        readMirrors(root, { history: false, migrations: false }),
-        readMirrors(root, { rev: base, history: false, migrations: false }),
-      ]);
-      delta.base = baseMirrors.commit;
-      delta.restatements = { before: baseMirrors.restatements.length, after: headMirrors.restatements.length };
+      if (hasCustomMirrorsPlugin(root)) {
+        const label = customEnginePluginNames("mirrors", root).join(", ") || "mirrors";
+        const res = await callPluginWorker<{ baseCommit: string; before: number; after: number }>({
+          root,
+          scope: "mirrors",
+          pluginName: label,
+          timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+          payload: {
+            op: "mirrorsDelta",
+            root,
+            plugins: activeWorkerPlugins(root),
+            base,
+          },
+        });
+        if (!res.ok) {
+          delta.pluginLines = [...(delta.pluginLines ?? []), `Mirrors plugin ${code(res.plugin)} delta failed: ${cell(res.reason)}`];
+          hasAny = true;
+        } else {
+          delta.base = res.value.baseCommit;
+          delta.restatements = { before: res.value.before, after: res.value.after };
+          hasAny = true;
+        }
+      } else {
+        const [headMirrors, baseMirrors] = await Promise.all([
+          readMirrorsCore(root, { history: false, migrations: false }),
+          readMirrorsCore(root, { rev: base, history: false, migrations: false }),
+        ]);
+        delta.base = baseMirrors.commit;
+        delta.restatements = { before: baseMirrors.restatements.length, after: headMirrors.restatements.length };
+        hasAny = true;
+      }
+    }
+  } catch (error) {
+    if (hasCustomMirrorsPlugin(root)) {
+      const reason = error instanceof Error ? error.message : String(error);
+      delta.pluginLines = [...(delta.pluginLines ?? []), `Mirrors plugin delta failed: ${cell(reason)}`];
       hasAny = true;
     }
-  } catch {
     // Advisory only: skip mirrors delta when git/base rev is unavailable.
   }
 
