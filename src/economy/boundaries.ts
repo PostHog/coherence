@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { gitEnvironment, registryOf } from "../adapters/project-config.ts";
-import { configIgnore } from "../adapters/project-files.ts";
+import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { execFileSync, JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
 import { loadJournal } from "../journal/store.ts";
@@ -29,7 +29,7 @@ import { decide } from "../journal/verbs.ts";
 import { languageDataTable } from "../plugins/languages.ts";
 import type { LayerDeclaration } from "../spec/grammar.ts";
 import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
-import { componentOf, declarationsOf, importsOf, isTest, sourceFiles } from "./source.ts";
+import { componentOf, declarationsOf, importsOf, isSourceFile, isTest, sourceFiles } from "./source.ts";
 
 /** What languages a boundary reading scanned and which declared languages it skipped. */
 export interface BoundaryLanguagesRead {
@@ -581,9 +581,15 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
   const ignore = configIgnore(root);
   const allSet = new Set(languages.read.length === 1 ? sourceFiles(root, languages.read[0]!, ignore) : languages.read.flatMap((l) => sourceFiles(root, l, ignore)));
   if (options.fileOverrides !== undefined) {
+    // Reuse the exact same walk-bounds + source-file eligibility predicate as `sourceFiles()` so
+    // ignored folders, nested checkouts, and non-source/stub files can never enter base-revision readings.
+    const bounds = walkBounds(root, ignore);
     for (const [file, content] of options.fileOverrides) {
-      if (content === null) allSet.delete(file);
-      else if (languageOfFile(file, languages.read) !== undefined) allSet.add(file);
+      if (content === null) {
+        allSet.delete(file);
+      } else if (exclusionOf(file, bounds) === undefined && languages.read.some((l) => isSourceFile(file, l))) {
+        allSet.add(file);
+      }
     }
   }
   const code = [...allSet].sort().filter((f) => !isTest(f, config.testFolders));

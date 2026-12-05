@@ -23,7 +23,7 @@ export type { Advice, AdviceBoundaries, AdviceClass, AdviceIndex, AdviceRule, Ad
 import { globPattern } from "../../records/index.ts";
 import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
 import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
-import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, isSameFolderFacadeCaller, splitImport } from "./import-scan.ts";
+import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, isSameFolderBarrelCaller, splitImport } from "./import-scan.ts";
 import type { MigrationArrow } from "./model.ts";
 import type { MirrorAdviceInput, MirrorAdviceSyntax, MirrorsProvider } from "./plugin-types.ts";
 import { exactRegexKey, setKey } from "./predicates.ts";
@@ -720,7 +720,14 @@ function localFolderSets(root: string, file: string, testFolders: readonly strin
 }
 
 /** The default write-time advice implementation over one write, dispatching per-language syntax via `syntax.mirrorsAdvice`. */
-export function adviceForCore(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
+export function adviceForCore(
+  loaded: Loaded,
+  file: string,
+  text: string,
+  existing = "",
+  priorImports?: string,
+  postEditText?: string | null,
+): Advice[] {
   const found = adviceSyntaxForFile(file);
   if (found === undefined) return [];
   if (quietFile(loaded, file, existing === "" ? text : existing)) return [];
@@ -747,7 +754,7 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
           const [fromMod] = splitImport(arrow.from);
           const [toMod, toSym] = splitImport(arrow.to);
           if (selfMod === fromMod || selfMod === toMod) continue;
-          if (isSameFolderFacadeCaller(selfMod, fromMod, toMod, arrow.scope)) continue;
+          if (isSameFolderBarrelCaller(selfMod, fromMod, toMod)) continue;
           if (incomingImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
           const fromExternal = fromMod.startsWith("node:") || fromMod.startsWith("@") || !fromMod.includes("/");
           const targetInternal = syntax.hasProjectImport !== undefined && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));
@@ -767,14 +774,21 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
           });
         }
       }
-      // Near-finished migration nudge: this edit migrates a caller (`from` in existing -> `to` newly added)
-      // and leaves only 1..5 other callers still using `from` in scope.
-      if (existingImports.size > 0 && tuning?.off.includes("migration") !== true) {
+      // Near-finished migration nudge: only when we know the full post-edit file (`postEditText !== null`),
+      // and `oldImp` is genuinely absent from the post-edit file while `arrow.to` is newly present,
+      // leaving 1..5 other callers still using `from` in scope.
+      const postImports =
+        postEditText === null
+          ? undefined
+          : postEditText === undefined
+            ? incomingImports
+            : syntax.extractImports(file, postEditText);
+      if (postImports !== undefined && existingImports.size > 0 && tuning?.off.includes("migration") !== true) {
         for (const oldImp of existingImports) {
-          if (incomingImports.has(oldImp)) continue;
+          if (postImports.has(oldImp)) continue;
           for (const arrow of loaded.byMigration.get(`${langTag}\u0000${oldImp}`) ?? []) {
             if (!inScope(file, arrow.scope)) continue;
-            if (!incomingImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
+            if (!postImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
             if (arrow.remaining === undefined) continue;
             // Never nudge finishing a migration into a target that is itself actively migrating away (stacked chain).
             if ((loaded.byMigration.get(`${langTag}\u0000${arrow.to}`) ?? []).some((next) => inScope(file, next.scope))) continue;
@@ -973,8 +987,15 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
 }
 
 /** Backwards-compatible entry point for callers passing a Loaded index directly. */
-export function adviceFor(loaded: Loaded, file: string, text: string, existing = "", priorImports?: string): Advice[] {
-  return adviceForCore(loaded, file, text, existing, priorImports);
+export function adviceFor(
+  loaded: Loaded,
+  file: string,
+  text: string,
+  existing = "",
+  priorImports?: string,
+  postEditText?: string | null,
+): Advice[] {
+  return adviceForCore(loaded, file, text, existing, priorImports, postEditText);
 }
 
 /** Result of a standalone write-time advice lookup for one file. */
@@ -1024,7 +1045,7 @@ export function adviseFile(
 /** Provider-shaped advice entry point for `MirrorsProvider.advise` (exported via `@posthog/coherence/plugin`). */
 export function adviceForProvider(input: MirrorAdviceInput): Advice[] {
   const loaded: Loaded = { ...loadedOf(input.index, input.root), ...(input.tuning === undefined ? {} : { tuning: input.tuning }) };
-  return adviceForCore(loaded, input.file, input.text, input.existing ?? "", input.priorImports);
+  return adviceForCore(loaded, input.file, input.text, input.existing ?? "", input.priorImports, input.postEditText);
 }
 
 /** Build the active custom MirrorsProvider for hook-time `advise()` calls (never statically imports `mirrors.ts`). */
@@ -1174,7 +1195,7 @@ function keepSessionAdvice(root: string, session: string, state: SessionAdvice):
 export function sessionAdvice(
   root: string,
   session: string | undefined,
-  writes: readonly { file: string; text: string; existing?: string; priorImports?: string }[],
+  writes: readonly { file: string; text: string; existing?: string; priorImports?: string; postEditText?: string | null }[],
   now: () => number = Date.now,
   options?: { recheck?: boolean }
 ): { text: string; commit: () => void } {
@@ -1197,8 +1218,8 @@ export function sessionAdvice(
     for (const w of writes) {
       const items =
         custom !== undefined
-          ? custom.advise?.({ root, file: w.file, text: w.text, ...(w.existing === undefined ? {} : { existing: w.existing }), ...(w.priorImports === undefined ? {} : { priorImports: w.priorImports }), index: loaded.index, tuning }) ?? []
-          : adviceForCore(loaded, w.file, w.text, w.existing ?? "", w.priorImports);
+          ? custom.advise?.({ root, file: w.file, text: w.text, ...(w.existing === undefined ? {} : { existing: w.existing }), ...(w.priorImports === undefined ? {} : { priorImports: w.priorImports }), ...(w.postEditText === undefined ? {} : { postEditText: w.postEditText }), index: loaded.index, tuning }) ?? []
+          : adviceForCore(loaded, w.file, w.text, w.existing ?? "", w.priorImports, w.postEditText);
       for (const a of items) {
         if (options?.recheck === true && state.told[a.family] !== undefined && state.toldFiles?.[a.family]?.includes(w.file) === true) continue;
         state.writes[a.family] = (state.writes[a.family] ?? 0) + 1;

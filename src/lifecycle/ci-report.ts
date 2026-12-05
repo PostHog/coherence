@@ -25,8 +25,6 @@ import { execFileSync, type Io } from "../core/index.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
 import { readMirrors } from "../readings/mirrors/mirrors.ts";
-import { unfinishedCallerCount } from "../readings/mirrors/policy.ts";
-import { lastMirrorsScope } from "../readings/mirrors/recorded.ts";
 import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, structureState, type Gap } from "../readings/scope/gaps.ts";
 import { flowOf } from "../readings/scope/structure-flow.ts";
 import { undeclaredOf } from "../structure/index.ts";
@@ -65,14 +63,13 @@ export const readGaps: GapReader = async (root, model) => {
 /** The unbaselined component boundary findings of one project, or why they are not known. */
 export type BoundariesRead = { findings: BoundaryFinding[] } | { unread: string };
 
-/** Direction-of-travel coherence delta for a pull request (advisory, never blocking). */
+/** Direction-of-travel coherence delta for a pull request (advisory, never blocking). Only genuine base-vs-head deltas belong here. */
 export interface CoherenceDelta {
   base: string;
   boundaryFindings?: MetricDelta;
   cycles?: MetricDelta;
   gravityWells?: MetricDelta;
   restatements?: MetricDelta;
-  unfinishedMigrations?: { arrows: number; remaining: number; stacked: number };
   maxFanOutIncrease?: { file: string; before: number; after: number };
 }
 
@@ -346,10 +343,6 @@ function formatCoherenceDeltaLines(delta: CoherenceDelta): string[] {
   if (delta.restatements !== undefined && delta.restatements.before !== delta.restatements.after) {
     out.push(`- Unheld restatements: ${deltaArrow(delta.restatements)}`);
   }
-  if (delta.unfinishedMigrations !== undefined && delta.unfinishedMigrations.arrows > 0) {
-    const m = delta.unfinishedMigrations;
-    out.push(`- Unfinished migrations: ${plural(m.arrows, "arrow")} (${plural(m.remaining, "caller")} left${m.stacked === 0 ? "" : `, ${m.stacked} stacked`})`);
-  }
   if (delta.maxFanOutIncrease !== undefined) {
     const f = delta.maxFanOutIncrease;
     out.push(`- Cross-component fan-out increased: ${code(f.file)} (${f.before} → ${f.after} components, +${f.after - f.before})`);
@@ -560,18 +553,6 @@ export async function readCoherenceDelta(
   }
 
   try {
-    const kept = lastMirrorsScope(root);
-    if (kept !== undefined && kept.migrations.length > 0) {
-      const unfinished = kept.migrations.filter((a) => a.liveSource && (a.remaining ?? 0) > 0);
-      if (unfinished.length > 0) {
-        delta.unfinishedMigrations = {
-          arrows: unfinished.length,
-          remaining: unfinishedCallerCount(unfinished),
-          stacked: kept.stackedMigrations?.length ?? 0,
-        };
-        hasAny = true;
-      }
-    }
     if (trackedFileCount(root) <= DELTA_MIRRORS_MAX_FILES) {
       const [headMirrors, baseMirrors] = await Promise.all([
         readMirrors(root, { history: false, migrations: false }),

@@ -17,6 +17,7 @@ import {
   BASELINE_FILE,
   boundariesCommand,
   checkBoundaryWrites,
+  computeBoundaryDelta,
   detectSplitClusters,
   formatBoundaries,
   loadBoundaryCache,
@@ -1139,6 +1140,56 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       const errMid: string[] = [];
       assert.equal(boundariesCommand(["--base", "HEAD"], { cwd: dir, out: (s) => outMid.push(s), err: (s) => errMid.push(s) }), 0, errMid.join("\n"));
       assert.match(outMid.join("\n"), /delta vs [0-9a-f]{7}: .*fan-out increase: src\/mid\/work\.ts \(2 -> 3 components, \+1\)/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("computeBoundaryDelta ignores config-ignored files at base revision and apply_patch parses multi-hunk updates and deletions", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript", ignore: ["promo"] }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": "export const A = 1;\n",
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": "export const B = 2;\n",
+        // Ignored folder importing both components — must be excluded from BOTH head and base readings!
+        "promo/demo.ts": 'import { A } from "../src/a/a.ts";\nimport { B } from "../src/b/b.ts";\nexport const D = A + B;\n',
+      },
+      true,
+    );
+    try {
+      writeFileSync(join(dir, "promo/demo.ts"), "export const D = 0;\n");
+      const delta = computeBoundaryDelta(dir, "HEAD", ["promo/demo.ts"]);
+      assert.ok(delta !== undefined);
+      assert.deepEqual(delta.findings, { before: 0, after: 0 });
+      assert.deepEqual(delta.cycles, { before: 0, after: 0 });
+      assert.deepEqual(delta.gravityWells, { before: 0, after: 0 });
+      assert.equal(delta.maxFanOutIncrease, undefined);
+
+      // Multi-hunk apply_patch + *** Delete File:
+      const { applyWrittenEdit, writtenEditSpecs } = await import("../core/pure.ts");
+      const patch = [
+        "*** Begin Patch",
+        "*** Update File: src/a/a.ts",
+        "@@",
+        " export const A = 1;",
+        "-export const OLD1 = 10;",
+        "+export const NEW1 = 10;",
+        "@@",
+        " export const MID = 2;",
+        "-export const OLD2 = 20;",
+        "+export const NEW2 = 20;",
+        "*** Delete File: src/b/b.ts",
+        "*** End Patch",
+      ].join("\n");
+      const specs = writtenEditSpecs({ tool_name: "apply_patch", tool_input: { patch } });
+      assert.equal(specs.length, 2);
+      const existing = "export const A = 1;\nexport const OLD1 = 10;\nexport const MID = 2;\nexport const OLD2 = 20;\n";
+      const projected = applyWrittenEdit(existing, specs[0]!);
+      assert.equal(projected, "export const A = 1;\nexport const NEW1 = 10;\nexport const MID = 2;\nexport const NEW2 = 20;\n");
+      assert.equal(specs[1]!.name, "src/b/b.ts");
+      assert.equal(specs[1]!.fullText, "");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

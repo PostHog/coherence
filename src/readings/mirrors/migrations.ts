@@ -17,7 +17,7 @@
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "../../core/index.ts";
-import { adviceSyntaxForFile, canonicalFile, extractImports, formatMigrationImport, inScope, isIndexFile, isSameFolderFacadeCaller, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
+import { adviceSyntaxForFile, canonicalFile, extractImports, fileDelegatesToTarget, formatMigrationImport, inScope, isIndexFile, isSameFolderFacadeCaller, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
 import type { MigrationArrow, StackedMigration } from "./model.ts";
 
 export { formatMigrationImport };
@@ -732,6 +732,27 @@ export function annotateMigrationProgress(
   }
   if (liveIndices.length === 0) return [...arrows];
 
+  // Resolve each live arrow's `from` module file in `texts` so we only treat `from` as a local
+  // facade for same-folder siblings when `from`'s actual source text imports or re-exports `to`.
+  const fileByLangMod = new Map<string, string>();
+  const neededFromMods = new Set<string>();
+  for (const idx of liveIndices) neededFromMods.add(`${arrows[idx]!.language}\u0000${fromMods.get(idx)!}`);
+  for (const file of texts.keys()) {
+    const found = adviceSyntaxForFile(file);
+    if (found === undefined) continue;
+    const key = `${found.syntax.migrationLanguage}\u0000${found.syntax.canonicalFile(file)}`;
+    if (neededFromMods.has(key) && !fileByLangMod.has(key)) fileByLangMod.set(key, file);
+  }
+  const delegatesByIndex = new Map<number, boolean>();
+  for (const idx of liveIndices) {
+    const a = arrows[idx]!;
+    const fromMod = fromMods.get(idx)!;
+    const [toMod] = splitImport(a.to);
+    const fromFile = fileByLangMod.get(`${a.language}\u0000${fromMod}`);
+    const fromText = fromFile === undefined ? undefined : texts.get(fromFile);
+    delegatesByIndex.set(idx, fromFile !== undefined && fromText !== undefined && fileDelegatesToTarget(fromFile, fromText, toMod));
+  }
+
   const remainingByIndex = new Map<number, string[]>();
   for (const idx of liveIndices) remainingByIndex.set(idx, []);
 
@@ -773,7 +794,7 @@ export function annotateMigrationProgress(
         const fromMod = fromMods.get(idx)!;
         const [toMod] = splitImport(a.to);
         if (selfMod === fromMod || tMods?.has(selfMod) === true) continue;
-        if (isSameFolderFacadeCaller(selfMod, fromMod, toMod, a.scope)) continue;
+        if (isSameFolderFacadeCaller(selfMod, fromMod, toMod, a.scope, delegatesByIndex.get(idx) === true)) continue;
         remainingByIndex.get(idx)!.push(file);
       }
     }

@@ -88,19 +88,60 @@ function moduleDir(mod: string): string {
 }
 
 /**
- * Whether `selfMod` is a same-folder sibling importing an internal/facade module
- * in its own folder:
- * - external callers migrated to the folder's barrel (`toMod` normalizes to `fromDir`),
- *   where a sibling importing the barrel would introduce an intra-folder cycle; or
- * - cross-folder callers migrated `fromMod` to a different folder (`toDir !== fromDir`)
- *   under a wider scope (`scope !== fromDir`), while siblings keep using their local facade.
- * Language-agnostic across `/`, `.`, and `::` module paths.
+ * Whether `selfMod` is a same-folder sibling importing an internal module in
+ * its own folder while external callers moved to the folder's barrel (`toMod`
+ * normalizes to `fromDir`): importing the barrel from inside the same folder
+ * would introduce an intra-folder cycle. Language-agnostic across `/`, `.`, `::`.
  */
-export function isSameFolderFacadeCaller(selfMod: string, fromMod: string, toMod: string, scope: string): boolean {
+export function isSameFolderBarrelCaller(selfMod: string, fromMod: string, toMod: string): boolean {
   const fromDir = moduleDir(fromMod);
   if (fromDir === "" || moduleDir(selfMod) !== fromDir) return false;
   const toNorm = normalizeModPath(toMod).replace(/\/(?:index|__init__|mod)$/, "");
-  if (toNorm === fromDir) return true;
+  return toNorm === fromDir;
+}
+
+/**
+ * Whether `fromFile`'s actual source text delegates to `toMod` — either by
+ * importing `toMod` (detected language-agnostically via `extractImports`) or
+ * via a relative `export ... from "<spec>"` re-export shim resolving to `toMod`.
+ */
+export function fileDelegatesToTarget(fromFile: string, fromText: string, toMod: string): boolean {
+  const toNorm = normalizeModPath(toMod).replace(/\/(?:index|__init__|mod)$/, "");
+  for (const imp of extractImports(fromFile, fromText)) {
+    const [mod] = splitImport(imp);
+    if (mod === toMod || normalizeModPath(mod).replace(/\/(?:index|__init__|mod)$/, "") === toNorm) return true;
+  }
+  const fromDir = posix.dirname(fromFile);
+  for (const m of fromText.matchAll(/\bexport\s+(?:\*|\{[\s\S]*?\})\s+from\s+["']([^"']+)["']/g)) {
+    const spec = m[1]!;
+    if (!spec.startsWith(".")) continue;
+    const joined = posix.normalize(fromDir === "." ? spec : posix.join(fromDir, spec));
+    const canon = canonicalFile(joined) ?? joined.replace(/\.[^/.]+$/, "").replace(/\/index$/, "");
+    if (canon === toMod || normalizeModPath(canon).replace(/\/(?:index|__init__|mod)$/, "") === toNorm) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether `selfMod` is a same-folder sibling importing an internal/facade module
+ * in its own folder:
+ * - barrel promotion (`isSameFolderBarrelCaller`), where importing the barrel
+ *   from inside the same folder would introduce an intra-folder cycle; or
+ * - verified local facade shim (`fromDelegatesToTarget === true`), where `fromMod`
+ *   genuinely imports or re-exports `toMod` for intra-folder siblings while
+ *   cross-folder callers migrated directly to `toMod`.
+ */
+export function isSameFolderFacadeCaller(
+  selfMod: string,
+  fromMod: string,
+  toMod: string,
+  scope: string,
+  fromDelegatesToTarget = false,
+): boolean {
+  if (isSameFolderBarrelCaller(selfMod, fromMod, toMod)) return true;
+  if (!fromDelegatesToTarget) return false;
+  const fromDir = moduleDir(fromMod);
+  if (fromDir === "" || moduleDir(selfMod) !== fromDir) return false;
   const toDir = moduleDir(toMod);
   return fromDir !== toDir && scope !== fromDir;
 }

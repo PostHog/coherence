@@ -710,7 +710,7 @@ test("ci report renders advisory Coherence delta for boundary, restatement, migr
   assert.match(report.markdown, /- Component cycles: 1 → 0 \(-1\)/);
   assert.match(report.markdown, /- Unheld restatements: 1 → 0 \(-1\)/);
 
-  // Synthetic renderReport also surfaces unfinished/stacked migrations and max changed fan-out.
+  // Synthetic renderReport also surfaces cross-component fan-out increases.
   const model = loadSpecModel(root);
   const rendered = renderReport(
     [
@@ -722,7 +722,6 @@ test("ci report renders advisory Coherence delta for boundary, restatement, migr
         baselined: new Set(),
         delta: {
           base: "abcdef123456",
-          unfinishedMigrations: { arrows: 2, remaining: 5, stacked: 1 },
           maxFanOutIncrease: { file: "src/hub.ts", before: 2, after: 4 },
         },
       },
@@ -730,6 +729,5 @@ test("ci report renders advisory Coherence delta for boundary, restatement, migr
     "ci-delta",
     undefined,
   );
-  assert.match(rendered.markdown, /- Unfinished migrations: 2 arrows \(5 callers left, 1 stacked\)/);
   assert.match(rendered.markdown, /- Cross-component fan-out increased: `src\/hub\.ts` \(2 → 4 components, \+2\)/);
 });

@@ -665,8 +665,12 @@ test("unfinished migration progress excludes same-folder barrel and local-facade
   const arrows = [
     // Barrel promotion: external callers moved from src/journal/store to src/journal (index.ts).
     { ...baseArrow, from: "src/journal/store::loadJournal", to: "src/journal::loadJournal", targetFile: "src/journal/index.ts" },
-    // Local facade: external callers moved from src/economy/source to src/adapters/source.
+    // Local facade: external callers moved from src/economy/source to src/adapters/source,
+    // and src/economy/source.ts genuinely re-exports ../adapters/source.ts.
     { ...baseArrow, from: "src/economy/source::importsOf", to: "src/adapters/source::importsOf", targetFile: "src/adapters/source.ts" },
+    // Non-facade cross-folder move: src/legacy/old.ts does NOT re-export src/modern/old.ts,
+    // so a same-folder sibling src/legacy/sibling.ts MUST still count as an unfinished caller.
+    { ...baseArrow, from: "src/legacy/old::fn", to: "src/modern/old::fn", targetFile: "src/modern/old.ts" },
   ];
   const texts = new Map<string, string>([
     ["src/journal/store.ts", "export function loadJournal() {}\n"],
@@ -677,15 +681,48 @@ test("unfinished migration progress excludes same-folder barrel and local-facade
     ["src/lexicon/work.ts", 'import { loadJournal } from "../journal/store.ts";\nexport const w = loadJournal;\n'],
     ["src/adapters/source.ts", "export function importsOf() {}\n"],
     ["src/economy/source.ts", 'export { importsOf } from "../adapters/source.ts";\n'],
-    // Sibling inside src/economy importing local facade ./source.ts is excluded when scope spans multiple folders.
+    // Sibling inside src/economy importing verified local facade ./source.ts is excluded.
     ["src/economy/closure.ts", 'import { importsOf } from "./source.ts";\nexport const c = importsOf;\n'],
     // Cross-folder caller importing ../economy/source.ts MUST be counted.
     ["src/spec/check.ts", 'import { importsOf } from "../economy/source.ts";\nexport const s = importsOf;\n'],
+    // Non-facade module + same-folder sibling caller MUST still be counted!
+    ["src/legacy/old.ts", "export function fn() { return 1; }\n"],
+    ["src/modern/old.ts", "export function fn() { return 2; }\n"],
+    ["src/legacy/sibling.ts", 'import { fn } from "./old.ts";\nexport const x = fn();\n'],
   ]);
 
   const annotated = annotateMigrationProgress(arrows, texts);
   assert.equal(annotated[0]!.remaining, 1, "barrel promotion skips sibling src/journal/verbs.ts and keeps cross-folder src/lexicon/work.ts");
   assert.deepEqual(annotated[0]!.remainingFiles, ["src/lexicon/work.ts"]);
-  assert.equal(annotated[1]!.remaining, 1, "local facade skips sibling src/economy/closure.ts and keeps cross-folder src/spec/check.ts");
+  assert.equal(annotated[1]!.remaining, 1, "verified local facade skips sibling src/economy/closure.ts and keeps cross-folder src/spec/check.ts");
   assert.deepEqual(annotated[1]!.remainingFiles, ["src/spec/check.ts"]);
+  assert.equal(annotated[2]!.remaining, 1, "non-facade module still counts same-folder sibling src/legacy/sibling.ts as unfinished");
+  assert.deepEqual(annotated[2]!.remainingFiles, ["src/legacy/sibling.ts"]);
+
+  // Partial Edit snippet that adds the new import without removing the old import elsewhere in the file
+  // must NOT falsely trigger the near-finished migration nudge when projected postEditText still imports `from`.
+  const dir = mkdtempSync(join(tmpdir(), "coherence-partial-nudge-"));
+  try {
+    recordAdviceIndex(dir, {
+      version: ADVICE_VERSION,
+      commit: "aaa1111",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      constants: [],
+      lists: [],
+      rules: [],
+      parsers: [],
+      migrations: [{ ...annotated[2]!, remaining: 2, remainingFiles: ["src/legacy/sibling.ts", "src/other.ts"] }],
+    });
+    const loaded = loadAdvice(dir)!;
+    const existing = 'import { fn } from "./old.ts";\nexport const a = fn();\n';
+    const partialAdd = 'import { fn as newFn } from "../modern/old.ts";\n';
+    const projectedStillHasOld = `${existing}${partialAdd}`;
+    assert.equal(adviceFor(loaded, "src/legacy/sibling.ts", partialAdd, existing, undefined, projectedStillHasOld).length, 0, "adding new import while old import remains must not fire near-finished nudge");
+    assert.equal(adviceFor(loaded, "src/legacy/sibling.ts", partialAdd, existing, undefined, null).length, 0, "unprojectable partial edit must not fire near-finished nudge");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

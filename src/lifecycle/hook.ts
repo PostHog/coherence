@@ -887,6 +887,12 @@ export async function adviceBeforeWrite(root: string, session: string | undefine
   const none = { text: "", commit: () => {} };
   const { loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
   if (session === undefined || loadAdvice(root) === undefined) return none;
+  const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
+  for (const spec of writtenEditSpecs(input)) {
+    const absolute = resolve(host, spec.name);
+    if (!within(root, absolute)) continue;
+    specsByFile.set(relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/"), spec);
+  }
   const writes = writtenTexts(input).flatMap(({ name, text }) => {
     const absolute = resolve(host, name);
     if (!within(root, absolute)) return [];
@@ -897,7 +903,14 @@ export async function adviceBeforeWrite(root: string, session: string | undefine
     } catch {
       existing = "";
     }
-    return [{ file, text, existing }];
+    const spec = specsByFile.get(file);
+    const postEditText: string | null =
+      spec === undefined
+        ? null
+        : spec.fullText !== undefined
+          ? spec.fullText
+          : applyWrittenEdit(existing, spec) ?? null;
+    return [{ file, text, existing, postEditText }];
   });
   return sessionAdvice(root, session, writes);
 }

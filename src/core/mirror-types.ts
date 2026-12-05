@@ -592,6 +592,8 @@ export interface MirrorAdviceInput {
   text: string;
   existing?: string;
   priorImports?: string;
+  /** Projected full post-edit file text (`string`), `null` when a partial edit could not be projected, or `undefined` when `text` is already the full file. */
+  postEditText?: string | null;
   index: AdviceIndex;
   tuning?: AdviceTuning;
 }

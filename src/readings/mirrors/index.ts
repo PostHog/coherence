@@ -111,8 +111,10 @@ export {
 
 export {
   extractImports,
+  fileDelegatesToTarget,
   formatMigrationImport,
   inScope,
+  isSameFolderBarrelCaller,
   isSameFolderFacadeCaller,
   isSameLogicalSymbol,
   lcaFolder,

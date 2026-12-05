@@ -158,22 +158,73 @@ export function writtenEditSpecs(input: ToolEvent): WrittenEditSpec[] {
     const patch = typeof input.tool_input === "string" ? input.tool_input : [record["patch"], record["input"], record["command"]].find((v): v is string => typeof v === "string");
     if (patch === undefined) return [];
     const out: WrittenEditSpec[] = [];
-    let current: { name: string; added: string[]; removed: string[]; isAdd: boolean } | undefined;
+    type PatchFile = {
+      name: string;
+      kind: "add" | "update" | "delete";
+      addLines: string[];
+      hunks: { oldLines: string[]; newLines: string[]; hasChange: boolean }[];
+      currentHunk?: { oldLines: string[]; newLines: string[]; hasChange: boolean } | undefined;
+    };
+    let current: PatchFile | undefined;
+    const closeHunk = (): void => {
+      if (current?.currentHunk !== undefined) {
+        if (current.currentHunk.hasChange) current.hunks.push(current.currentHunk);
+        current.currentHunk = undefined;
+      }
+    };
     const flush = (): void => {
       if (current === undefined) return;
-      if (current.isAdd) out.push({ name: current.name, fullText: current.added.join("\n") });
-      else if (current.removed.length > 0 || current.added.length > 0) {
-        out.push({ name: current.name, replacements: [{ oldText: current.removed.join("\n"), newText: current.added.join("\n") }] });
+      closeHunk();
+      if (current.kind === "delete") {
+        out.push({ name: current.name, fullText: "" });
+      } else if (current.kind === "add") {
+        out.push({ name: current.name, fullText: current.addLines.join("\n") });
+      } else if (current.hunks.length > 0) {
+        out.push({
+          name: current.name,
+          replacements: current.hunks.map((h) => ({ oldText: h.oldLines.join("\n"), newText: h.newLines.join("\n") })),
+        });
       }
     };
     for (const line of patch.split("\n")) {
-      const head = /^\*\*\* (Add File|Update File|Move to): (.+)$/.exec(line);
+      if (line.startsWith("*** End Patch")) {
+        flush();
+        current = undefined;
+        continue;
+      }
+      const head = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
       if (head !== null) {
         flush();
-        current = { name: head[2]!.trim(), added: [], removed: [], isAdd: head[1] === "Add File" };
-      } else if (current !== undefined) {
-        if (line.startsWith("+")) current.added.push(line.slice(1));
-        else if (line.startsWith("-")) current.removed.push(line.slice(1));
+        const op = head[1]!;
+        const kind = op === "Add File" ? "add" : op === "Delete File" ? "delete" : "update";
+        current = { name: head[2]!.trim(), kind, addLines: [], hunks: [] };
+        continue;
+      }
+      if (current === undefined) continue;
+      if (current.kind === "add") {
+        if (line.startsWith("+")) current.addLines.push(line.slice(1));
+        continue;
+      }
+      if (current.kind === "update") {
+        if (line.startsWith("@@")) {
+          closeHunk();
+          current.currentHunk = { oldLines: [], newLines: [], hasChange: false };
+          continue;
+        }
+        if (line.startsWith(" ") || line.startsWith("-") || line.startsWith("+")) {
+          current.currentHunk ??= { oldLines: [], newLines: [], hasChange: false };
+          if (line.startsWith(" ")) {
+            const text = line.slice(1);
+            current.currentHunk.oldLines.push(text);
+            current.currentHunk.newLines.push(text);
+          } else if (line.startsWith("-")) {
+            current.currentHunk.oldLines.push(line.slice(1));
+            current.currentHunk.hasChange = true;
+          } else {
+            current.currentHunk.newLines.push(line.slice(1));
+            current.currentHunk.hasChange = true;
+          }
+        }
       }
     }
     flush();
