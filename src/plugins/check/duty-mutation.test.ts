@@ -96,7 +96,15 @@ test("boundaries plugin check duty fails on every broken plugin mutation (missin
     "boundaries",
   );
   assert.equal(blocksCache.verdict, "fail");
-  assert.match(blocksCache.reason, /left no hook cache|EISDIR|ENOTEMPTY|EPERM/);
+  assert.match(blocksCache.reason, /left no hook cache/);
+
+  const heavyImport = await dutyResult(
+    manifest,
+    'import "web-tree-sitter";\nexport default { boundaries: (ctx) => ctx.base };\n',
+    "boundaries",
+  );
+  assert.equal(heavyImport.verdict, "fail");
+  assert.match(heavyImport.reason, /violates hook-fast rule/);
 });
 
 test("mirrors plugin check duty fails on broken mutations (missing factory, non-object provider, malformed reading, bad advise)", async () => {
@@ -121,6 +129,14 @@ test("mirrors plugin check duty fails on broken mutations (missing factory, non-
   );
   assert.equal(badAdvise.verdict, "fail");
   assert.match(badAdvise.reason, /Advice\[\]/);
+
+  const heavyImport = await dutyResult(
+    manifest,
+    'import "web-tree-sitter";\nexport default { mirrors: (ctx) => ctx.base };\n',
+    "mirrors",
+  );
+  assert.equal(heavyImport.verdict, "fail");
+  assert.match(heavyImport.reason, /violates hook-fast rule/);
 });
 
 test("hooks and ciDelta plugin check duties fail on broken mutations (missing factory, empty contributors, invalid contributor shape, unknown hook event, non-string ciDelta)", async () => {
@@ -149,6 +165,14 @@ test("hooks and ciDelta plugin check duties fail on broken mutations (missing fa
   );
   assert.equal(unknownEvent.verdict, "fail");
   assert.match(unknownEvent.reason, /unknown hook event/);
+
+  const heavyHooksImport = await dutyResult(
+    hooksManifest,
+    'import "web-tree-sitter";\nexport default { hooks: () => [{ id: "x", events: ["Stop"], run: () => undefined }] };\n',
+    "hooks",
+  );
+  assert.equal(heavyHooksImport.verdict, "fail");
+  assert.match(heavyHooksImport.reason, /violates hook-fast rule/);
 
   const ciManifest = { name: "mut-cidelta", contributes: { ciDelta: true } };
 

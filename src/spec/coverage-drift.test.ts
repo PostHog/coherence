@@ -65,6 +65,7 @@ test("renaming (git mv) or splitting a large file within the same component nets
     "src/core/Core.spec.md": "# Core\n\nCore component.\n",
     "src/core/big.ts": `${fns.join("\n")}\n`,
     "src/core/split-src.ts": `${fns.join("\n")}\n`,
+    "src/core/bash-mv-old.ts": `${fns.join("\n")}\n`,
     "src/core/committed-unchanged.ts": `${fns.join("\n")}\n`,
   });
 
@@ -85,7 +86,16 @@ test("renaming (git mv) or splitting a large file within the same component nets
     });
     assert.deepEqual(drift, [], "renaming and splitting within a component must report zero net drift");
 
-    // 3. Unchanged committed files passed in changedFiles (e.g. from earlier session trace) must NOT be counted as untracked new files.
+    // 3. Simulating Write new file + Bash rm old file (only the new file appears in sessionPatch / changedFiles!) -> still nets to 0 drift.
+    rmSync(join(root, "src/core/bash-mv-old.ts"));
+    writeFileSync(join(root, "src/core/bash-mv-new.ts"), `${fns.join("\n")}\n`);
+    const bashMoveDrift = detectSpecCoverageDrift(root, {
+      changedFiles: ["src/core/bash-mv-new.ts"],
+      model,
+    });
+    assert.deepEqual(bashMoveDrift, [], "Write + Bash rm move must include working-tree deletions in the touched component and net to zero");
+
+    // 4. Unchanged committed files passed in changedFiles (e.g. from earlier session trace) must NOT be counted as untracked new files.
     const committedOnly = detectSpecCoverageDrift(root, { changedFiles: ["src/core/committed-unchanged.ts"], model });
     assert.deepEqual(committedOnly, [], "unchanged committed files in changedFiles must not be misread as untracked new files");
   } finally {
@@ -93,9 +103,10 @@ test("renaming (git mv) or splitting a large file within the same component nets
   }
 });
 
-test("detectSpecCoverageDrift excludes tests, .d.ts, ignored paths, and ignored fixture manifests, and scopes decision silencing to the target component", () => {
+test("detectSpecCoverageDrift excludes tests, .d.ts, default generated/fixture paths, and scopes decision silencing to the target component", () => {
+  // Intentionally omit `ignore` from coherence.config.json to prove default fixture/generated exclusions hold out of the box.
   const root = makeGitRepo({
-    "coherence.config.json": JSON.stringify({ name: "drift-fixture", language: "typescript", ignore: ["src/generated", "src/plugins/fixtures"] }),
+    "coherence.config.json": JSON.stringify({ name: "drift-fixture", language: "typescript" }),
     "src/Project.spec.md": "# Drift Fixture\n\nRoot spec.\n",
     "src/core/Core.spec.md": "# Core\n\nCore component.\n",
     "src/core/index.ts": "export function existing(): number { return 1; }\n",
@@ -108,10 +119,11 @@ test("detectSpecCoverageDrift excludes tests, .d.ts, ignored paths, and ignored 
   try {
     const model = loadSpecModel(root);
 
-    // 1. Small fix + test files (TS, Python tests/, Kotlin/Java/Swift/Ruby) + .d.ts + ignored generated code + ignored fixture plugin.json -> silent.
+    // 1. Small fix + test files (TS, Python tests/, Kotlin/Java/Swift/Ruby) + .d.ts + generated code + fixture plugin.json (with NO ignore config) -> silent.
     writeFileSync(join(root, "src/core/index.ts"), "export function existing(): number { return 2; }\nexport function helper(): number { return 3; }\n");
     writeFileSync(join(root, "src/core/index.test.ts"), Array.from({ length: 200 }, (_, i) => `export function t${i}() {}`).join("\n"));
     writeFileSync(join(root, "src/core/types.d.ts"), Array.from({ length: 200 }, (_, i) => `export declare function d${i}(): void;`).join("\n"));
+    writeFileSync(join(root, "src/core/schema.generated.ts"), Array.from({ length: 200 }, (_, i) => `export function g${i}() {}`).join("\n"));
     mkdirSync(join(root, "src/core/tests"), { recursive: true });
     writeFileSync(join(root, "src/core/tests/test_a.py"), Array.from({ length: 200 }, (_, i) => `def f${i}(): pass`).join("\n"));
     writeFileSync(join(root, "src/core/FooTest.kt"), Array.from({ length: 200 }, (_, i) => `fun t${i}() {}`).join("\n"));
@@ -128,6 +140,7 @@ test("detectSpecCoverageDrift excludes tests, .d.ts, ignored paths, and ignored 
           "src/core/index.ts",
           "src/core/index.test.ts",
           "src/core/types.d.ts",
+          "src/core/schema.generated.ts",
           "src/core/tests/test_a.py",
           "src/core/FooTest.kt",
           "src/generated/gen.ts",
@@ -136,7 +149,7 @@ test("detectSpecCoverageDrift excludes tests, .d.ts, ignored paths, and ignored 
         model,
       }),
       [],
-      "tests, .d.ts, ignored dirs, and ignored fixture manifests must stay quiet",
+      "tests, .d.ts, default generated dirs/files, and fixture manifests must stay quiet even with default config",
     );
 
     // 2. Adding >=3 net new exported runtime symbols in src/core -> flagged.

@@ -62,6 +62,8 @@ interface NumstatEntry {
 
 const TS_JS_EXT = /\.(?:[cm]?[tj]sx?)$/;
 const EXTRA_TEST_PATH = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:Test|Tests|Spec)\.(?:kt|java|swift)$|_spec\.rb$/;
+const DEFAULT_IGNORED_PATH =
+  /(?:^|\/)(?:fixtures?|__fixtures__|__mocks__|testdata|generated|__generated__)(?:\/|$)|\.(?:generated|g)\.[^/.]+$/i;
 
 function normalizeRel(file: string): string {
   return file.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -303,12 +305,24 @@ export function detectSpecCoverageDrift(root: string, options: SpecCoverageDrift
   const config = readEnforcementConfig(root);
   const bounds = walkBounds(root, configIgnore(root));
   const languages = config.languages;
+  const isExcluded = (file: string): boolean =>
+    exclusionOf(file, bounds) !== undefined || DEFAULT_IGNORED_PATH.test(file);
   const isProdCode = (file: string): boolean => {
     if (file.startsWith(".coherence/") || file.endsWith(".spec.md") || file.endsWith(".practice.md") || file.endsWith(".md")) return false;
-    if (exclusionOf(file, bounds) !== undefined) return false;
+    if (isExcluded(file)) return false;
     if (isTest(file, config.testFolders) || EXTRA_TEST_PATH.test(file)) return false;
     return languages.some((l) => isSourceFile(file, l));
   };
+
+  // Track which components `changedFiles` touches so deletions in those same
+  // components (e.g. a file written via Write and the old file deleted via rm)
+  // are paired against additions even when the delete wasn't recorded in sessionPatch.
+  const touchedComponents = new Set<string>();
+  for (const file of normalizedChanged) {
+    if (isExcluded(file)) continue;
+    const owner = ownerComponentOf(file, options.model);
+    if (owner !== undefined) touchedComponents.add(owner.folder);
+  }
 
   // Single fast `git diff --numstat -M -z` call for net lines and rename pairs.
   const numstats = readNumstat(root, base);
@@ -316,8 +330,16 @@ export function detectSpecCoverageDrift(root: string, options: SpecCoverageDrift
   const renamedFrom = new Map<string, string>();
   const seenTracked = new Set<string>();
   for (const entry of numstats) {
-    // Restrict numstat entries to files touched in `changedFiles` (or their rename partners).
-    if (!changedSet.has(entry.newPath) && !changedSet.has(entry.oldPath)) continue;
+    const directlyChanged = changedSet.has(entry.newPath) || changedSet.has(entry.oldPath);
+    const deletedInTouchedComponent =
+      !directlyChanged &&
+      entry.deleted > 0 &&
+      !existsSync(join(root, entry.newPath)) &&
+      (() => {
+        const owner = ownerComponentOf(entry.oldPath, options.model);
+        return owner !== undefined && touchedComponents.has(owner.folder);
+      })();
+    if (!directlyChanged && !deletedInTouchedComponent) continue;
     numstatByNew.set(entry.newPath, entry);
     seenTracked.add(entry.newPath);
     seenTracked.add(entry.oldPath);
@@ -345,7 +367,7 @@ export function detectSpecCoverageDrift(root: string, options: SpecCoverageDrift
 
   // 1. Account for all tracked diff entries (including renames and deletions) so splits/moves net to 0.
   for (const entry of numstatByNew.values()) {
-    const newExcluded = exclusionOf(entry.newPath, bounds) !== undefined;
+    const newExcluded = isExcluded(entry.newPath);
     if (!newExcluded && posix.basename(entry.newPath) === "plugin.json") {
       const owner = ownerComponentOf(entry.newPath, options.model);
       if (owner !== undefined && !changedSpecs.has(owner.specPath) && !covered.has(owner.folder)) {
@@ -395,7 +417,7 @@ export function detectSpecCoverageDrift(root: string, options: SpecCoverageDrift
   const untracked = readUntracked(root);
   for (const file of normalizedChanged) {
     if (seenTracked.has(file) || !untracked.has(file)) continue;
-    if (exclusionOf(file, bounds) !== undefined) continue;
+    if (isExcluded(file)) continue;
     const owner = ownerComponentOf(file, options.model);
     if (owner === undefined || changedSpecs.has(owner.specPath) || covered.has(owner.folder)) continue;
 
