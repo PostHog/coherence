@@ -78,6 +78,9 @@ function ensureBuiltDist(): void {
     join(REPO_DIR, "src", "build.ts"),
     join(REPO_DIR, "src", "structure", "entrance-coverage.ts"),
     join(REPO_DIR, "src", "structure", "types.ts"),
+    join(REPO_DIR, "src", "plugins", "sdk", "api.ts"),
+    join(REPO_DIR, "src", "economy", "boundaries.ts"),
+    join(REPO_DIR, "src", "readings", "mirrors", "index.ts"),
   ];
   const fresh =
     existsSync(sentinel) &&
@@ -228,6 +231,26 @@ test("every package subpath export ships matching built .js and .d.ts with valid
     encoding: "utf8",
   });
   assert.equal(pureTsc.status, 0, `browser-pure .d.ts typecheck failed (types: []):\n${pureTsc.stdout}\n${pureTsc.stderr}`);
+
+  // SDK export parity invariant: every non-CLI runtime export on `@posthog/coherence/mirrors` and `@posthog/coherence/boundaries`
+  // must also be exported on `@posthog/coherence/plugin` so third-party plugins can wrap, augment, or replace new features
+  // without ever reaching into core internal paths.
+  const CLI_ONLY_EXPORTS = new Set(["MIRRORS_USAGE", "BOUNDARIES_USAGE", "boundariesCommand"]);
+  const pluginSdk = (await import(pathToFileURL(resolve(REPO_DIR, "dist/plugins/sdk/api.js")).href)) as Record<string, unknown>;
+  for (const [label, distRel] of [
+    ["@posthog/coherence/mirrors", "dist/readings/mirrors/index.js"],
+    ["@posthog/coherence/boundaries", "dist/economy/boundaries.js"],
+  ] as const) {
+    const engineMod = (await import(pathToFileURL(resolve(REPO_DIR, distRel)).href)) as Record<string, unknown>;
+    const missing = Object.keys(engineMod)
+      .filter((sym) => sym !== "default" && !CLI_ONLY_EXPORTS.has(sym) && !(sym in pluginSdk))
+      .sort();
+    assert.deepEqual(
+      missing,
+      [],
+      `${label} exports symbol(s) missing from @posthog/coherence/plugin (src/plugins/sdk/api.ts): ${missing.join(", ")} — export them on src/plugins/sdk/api.ts so third-party plugins can use them`,
+    );
+  }
 });
 
 test("createHookRunner runs only its registered contributors, isolates a throwing contributor from a refusal, and reports git failures instead of a clean tree", async () => {

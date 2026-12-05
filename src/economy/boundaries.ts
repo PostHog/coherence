@@ -24,103 +24,59 @@ import { gitEnvironment, registryOf } from "../adapters/project-config.ts";
 import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { execFileSync, JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
+import type {
+  AnalyzeBoundariesOptions as PureAnalyzeBoundariesOptions,
+  BoundariesProvider,
+  BoundaryBaselineSummary,
+  BoundaryCache,
+  BoundaryDelta,
+  BoundaryDeltaOptions as PureBoundaryDeltaOptions,
+  BoundaryFinding,
+  BoundaryFindingKind,
+  BoundaryLanguagesRead,
+  BoundaryReport,
+  CachedHub,
+  ComponentCycle,
+  GravityWell,
+  HubContextInput,
+  HubContextNudge,
+  MetricDelta,
+  SplitCluster,
+  WriteInput,
+} from "../core/pure.ts";
 import { loadJournal } from "../journal/store.ts";
 import { decide } from "../journal/verbs.ts";
-import { languageDataTable } from "../plugins/languages.ts";
+import { boundariesExtenderPlugins, boundariesSwapPlugin, languageDataTable } from "../plugins/languages.ts";
+import { moduleSyncOf } from "../plugins/registry.ts";
 import type { LayerDeclaration } from "../spec/grammar.ts";
 import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
 import { componentOf, declarationsOf, importsOf, isSourceFile, isTest, sourceFiles } from "./source.ts";
 
-/** What languages a boundary reading scanned and which declared languages it skipped. */
-export interface BoundaryLanguagesRead {
-  declared: string[];
-  read: string[];
-  unread: { language: string; because: string }[];
-}
+export type {
+  BoundariesProvider,
+  BoundaryBaselineSummary,
+  BoundaryCache,
+  BoundaryDelta,
+  BoundaryFinding,
+  BoundaryFindingKind,
+  BoundaryLanguagesRead,
+  BoundaryReport,
+  CachedHub,
+  ComponentCycle,
+  GravityWell,
+  HubContextInput,
+  HubContextNudge,
+  MetricDelta,
+  SplitCluster,
+  WriteInput,
+};
 
-export type BoundaryFindingKind = "cycle" | "layer" | "surface";
-
-export interface BoundaryFinding {
-  kind: BoundaryFindingKind;
-  /** Deterministic key for baselining: `<kind>:<fromFile>-><toFile>`. */
-  key: string;
-  fromFile: string;
-  toFile: string;
-  fromComponent: string;
-  toComponent: string;
-  /** Short factual description of the boundary crossed. */
-  detail: string;
-  /** Actionable steering advice shown at write time and in reports. */
-  guidance: string;
-  baselined?: boolean;
-}
-
-export interface ComponentCycle {
-  components: string[];
-  pairs: { fromComponent: string; toComponent: string; files: { from: string; to: string }[] }[];
-}
-
-export interface GravityWell {
-  file: string;
-  component: string;
-  layer?: string;
-  /** Distinct external components importing this file. */
-  callers: string[];
-  /** Number of external files importing this file. */
-  externalFiles: number;
-  /** Whether this file's component participates in a cycle with any caller. */
-  inCycle: boolean;
-}
-
-export interface SplitCluster {
-  component: string;
-  files: number;
-  modularity: number;
-  clusters: { files: string[]; count: number }[];
-}
+export type AnalyzeBoundariesOptions = PureAnalyzeBoundariesOptions<SpecModel>;
+export type BoundaryDeltaOptions = PureBoundaryDeltaOptions<SpecModel>;
 
 export interface BoundaryBaseline {
   id: string;
   keys: Set<string>;
-}
-
-export interface BoundaryBaselineSummary {
-  id: string;
-  baselined: number;
-  gone?: number;
-}
-
-export interface BoundaryReport {
-  root: string;
-  languages: BoundaryLanguagesRead;
-  components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
-  layers: LayerDeclaration[];
-  /** Computed component-level reliance map (folder -> imported component folders). */
-  reliance: Record<string, string[]>;
-  cycles: ComponentCycle[];
-  findings: BoundaryFinding[];
-  unbaselined: number;
-  baseline?: BoundaryBaselineSummary;
-  /** Non-exposed files imported by >= GRAVITY_WELL_FAN_IN other components. */
-  gravityWells: GravityWell[];
-  /** Large components holding multiple weakly-connected internal clusters. */
-  splitClusters: SplitCluster[];
-  /** Cross-component fan-out per file (distinct other components imported) for files importing >= 1 other component. */
-  fileFanOut?: Record<string, number>;
-}
-
-export interface AnalyzeBoundariesOptions {
-  model?: SpecModel | undefined;
-  /** Skip applying the journal baseline (e.g. when computing raw debt). */
-  raw?: boolean;
-  /** Refresh the on-disk hook cache after analyzing (default true). */
-  writeCache?: boolean;
-  /**
-   * File content overrides relative to root (used to analyze another git revision
-   * like a PR base without checking out a worktree): `string` supplies content for
-   * an existing or deleted file; `null` omits a file that did not exist at that revision.
-   */
-  fileOverrides?: ReadonlyMap<string, string | null>;
 }
 
 /** External components importing a non-exposed file before it is flagged as a gravity well. */
@@ -141,49 +97,6 @@ const BASELINE_VERSION = 1;
 const CACHE_FILE = join(".coherence", "cache", "boundaries.json");
 const HUB_NUDGE_DIR = join(".coherence", "cache", "hub-nudged");
 const CACHE_VERSION = 3;
-
-export interface CachedHub {
-  component: string;
-  specFile?: string;
-  /** Other component folders that import this file. */
-  callers: string[];
-  /** Representative external caller files (diverse across calling components, capped at 5). */
-  callerFiles: string[];
-  externalFiles: number;
-  inCycle: boolean;
-  /** True when this file is part of its component's declared `exposes:` surface. */
-  isExposed?: boolean;
-  /** True when this file's component lives in a declared bottom layer (`allows: []`). */
-  isBottomLayer?: boolean;
-}
-
-export interface HubContextNudge {
-  file: string;
-  component: string;
-  specFile?: string;
-  callers: string[];
-  callerFiles: string[];
-  externalFiles: number;
-  inCycle: boolean;
-  /** True when the incoming edit removes or renames an existing exported declaration on a clean facade hub. */
-  breakingExport?: boolean;
-}
-
-export interface BoundaryCache {
-  version: number;
-  stamp: string;
-  languages: string[];
-  testFolders: string[];
-  layers: Record<string, string[]>;
-  components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
-  componentImports: Record<string, string[]>;
-  baseline: string[];
-  cycles?: number;
-  unbaselined?: number;
-  gravityWells?: number;
-  /** High-fan-in hub files (imported by >= GRAVITY_WELL_FAN_IN other components) for pre-edit context nudges. */
-  hubs?: Record<string, CachedHub>;
-}
 
 export function findingKey(kind: BoundaryFindingKind, fromFile: string, toFile: string): string {
   return `${kind}:${fromFile}->${toFile}`;
@@ -570,10 +483,10 @@ function boundaryLanguagesRead(config: { languages: readonly string[]; declared?
 }
 
 /**
- * Full tree analysis of component boundaries, cycles, layer direction, exposed
- * surfaces, gravity wells, and split clusters.
+ * Core tree analysis of component boundaries, cycles, layer direction, exposed
+ * surfaces, gravity wells, and split clusters (what `defaultBoundariesProvider` wraps).
  */
-export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
   const root = resolve(rootGiven);
   const config = readEnforcementConfig(root);
   const languages = boundaryLanguagesRead(config);
@@ -873,6 +786,19 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
   };
 }
 
+/**
+ * Full tree analysis of component boundaries, dispatching through any configured
+ * Boundaries plugin (`provides: { boundaries: true }` or `extends: "boundaries"`),
+ * else `analyzeBoundariesCore` directly with zero extra overhead.
+ */
+export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+  const root = resolve(rootGiven);
+  // Ensure project plugins are registered from coherence.config.json before checking for a custom provider.
+  readEnforcementConfig(root);
+  const provider = customBoundariesProvider(root);
+  return provider === undefined ? analyzeBoundariesCore(root, options) : provider.analyze(root, options);
+}
+
 /* ------------------------------------------- Hook-fast cache & write check */
 
 const CACHED_IN_MEM = new Map<string, { mtime: number; cache: BoundaryCache | undefined }>();
@@ -997,19 +923,11 @@ function owningComponent(components: readonly { folder: string; name: string; la
   return best;
 }
 
-export interface WriteInput {
-  file: string;
-  text: string;
-  /** File text before the write (for PreToolUse), so we only check imports present in `text`. */
-  existing?: string;
-}
-
 /**
- * Check a set of incoming or freshly written files against component boundaries
- * in a few milliseconds using the cached component reliance map.
- * Never scans the whole tree on warm calls.
+ * Core write-time boundary check over incoming or freshly written files using
+ * the cached component reliance map (never scans the whole tree on warm calls).
  */
-export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
+export function checkBoundaryWritesCore(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
   const root = resolve(rootGiven);
   const cache = cacheGiven ?? ensureBoundaryCache(root);
   if (cache === undefined || cache.components.length < 2) return [];
@@ -1116,6 +1034,17 @@ export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInp
   }
 
   return findings;
+}
+
+/**
+ * Check a set of incoming or freshly written files against component boundaries,
+ * dispatching through any configured Boundaries plugin (`provides: { boundaries: true }`
+ * or `extends: "boundaries"`) when present.
+ */
+export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
+  const root = resolve(rootGiven);
+  const provider = customBoundariesProvider(root);
+  return provider?.checkWrites === undefined ? checkBoundaryWritesCore(root, writes, cacheGiven) : provider.checkWrites(root, writes, cacheGiven);
 }
 
 /** Maximum write-time boundary findings printed in one hook turn, keeping hook context bounded. */
@@ -1260,7 +1189,18 @@ export function hubContextForSession(
   const cache = cacheGiven ?? loadBoundaryCache(root);
   if (cache?.hubs === undefined) return { text: "", commit: () => {} };
   const prior = loadHubNudged(root, session);
-  const nudges = checkHubContextBeforeWrite(files, readFiles, cache, prior, breakingExportFiles);
+  const provider = customBoundariesProvider(root);
+  const nudges =
+    provider?.checkHubContext === undefined
+      ? checkHubContextBeforeWrite(files, readFiles, cache, prior, breakingExportFiles)
+      : provider.checkHubContext({
+          root,
+          files,
+          readFiles,
+          cache,
+          alreadyNudged: prior,
+          ...(breakingExportFiles === undefined ? {} : { breakingExportFiles }),
+        });
   if (nudges.length === 0) return { text: "", commit: () => {} };
   const text = formatHubContextNudges(nudges);
   const commit = (): void => {
@@ -1276,20 +1216,33 @@ export function hubContextForSession(
   return { text, commit };
 }
 
-/** Before/after integer count for a coherence delta metric. */
-export interface MetricDelta {
-  before: number;
-  after: number;
-}
+/** The bundled default BoundariesProvider: what `plugins/boundaries/` delegates to and `extends: "boundaries"` wraps. */
+export const defaultBoundariesProvider: BoundariesProvider = {
+  analyze: (root, options) => analyzeBoundariesCore(root, options as AnalyzeBoundariesOptions | undefined),
+  checkWrites: (root, writes, cache) => checkBoundaryWritesCore(root, writes, cache),
+  checkHubContext: (input) =>
+    checkHubContextBeforeWrite(input.files, input.readFiles, input.cache, input.alreadyNudged, input.breakingExportFiles),
+  computeDelta: (root, base, changedFiles, options) =>
+    computeBoundaryDeltaCore(root, base, changedFiles, options as BoundaryDeltaOptions | undefined),
+};
 
-/** Direction-of-travel delta for component boundaries between `base` and the current tree. */
-export interface BoundaryDelta {
-  base: string;
-  findings: MetricDelta;
-  cycles: MetricDelta;
-  gravityWells: MetricDelta;
-  /** Largest cross-component fan-out increase among non-composer changed files (present when fan-out increased to >= GRAVITY_WELL_FAN_IN). */
-  maxFanOutIncrease?: { file: string; before: number; after: number };
+/** Resolve the active custom BoundariesProvider chain for `root`, or undefined when none is configured. */
+function customBoundariesProvider(root: string): BoundariesProvider | undefined {
+  const swap = boundariesSwapPlugin(root);
+  const extenders = boundariesExtenderPlugins(root);
+  if (swap === undefined && extenders.length === 0) return undefined;
+  let provider: BoundariesProvider = defaultBoundariesProvider;
+  if (swap !== undefined) {
+    const mod = moduleSyncOf(swap);
+    if (typeof mod.boundaries !== "function") throw new Error(`plugin ${swap.name} provides boundaries but its module exports no boundaries factory`);
+    provider = mod.boundaries({ root, base: provider });
+  }
+  for (const ext of extenders) {
+    const mod = moduleSyncOf(ext);
+    if (typeof mod.boundaries !== "function") throw new Error(`plugin ${ext.name} extends boundaries but its module exports no boundaries factory`);
+    provider = mod.boundaries({ root, base: provider });
+  }
+  return provider;
 }
 
 function readFileAtRev(root: string, rev: string, file: string): string | null {
@@ -1341,15 +1294,15 @@ function changedSinceRev(root: string, rev: string): string[] | undefined {
 }
 
 /**
- * Compute component boundary delta between `base` and the current working tree
+ * Core component boundary delta between `base` and the current working tree
  * by reading only `changedFiles` at `base` via `git show <base>:./<file>` and
  * reusing unchanged files on disk — zero worktrees, fast even on large monorepos.
  */
-export function computeBoundaryDelta(
+export function computeBoundaryDeltaCore(
   rootGiven: string,
   base: string,
   changedFiles: readonly string[],
-  options: { model?: SpecModel; headReport?: BoundaryReport; raw?: boolean } = {},
+  options: BoundaryDeltaOptions = {},
 ): BoundaryDelta | undefined {
   const root = resolve(rootGiven);
   const resolvedBase = resolveCommit(root, base);
@@ -1409,6 +1362,29 @@ export function computeBoundaryDelta(
     gravityWells: { before: baseReport.gravityWells.length, after: headReport.gravityWells.length },
     ...(maxFanOutIncrease === undefined ? {} : { maxFanOutIncrease }),
   };
+}
+
+/**
+ * Compute component boundary delta between `base` and the current working tree,
+ * dispatching through any configured Boundaries plugin (`provides: { boundaries: true }`
+ * or `extends: "boundaries"`) when present.
+ */
+export function computeBoundaryDelta(
+  rootGiven: string,
+  base: string,
+  changedFiles: readonly string[],
+  options: BoundaryDeltaOptions = {},
+): BoundaryDelta | undefined {
+  const root = resolve(rootGiven);
+  try {
+    readEnforcementConfig(root);
+  } catch {
+    // Config missing or unreadable; proceed with core/registered providers.
+  }
+  const provider = customBoundariesProvider(root);
+  return provider?.computeDelta === undefined
+    ? computeBoundaryDeltaCore(root, base, changedFiles, options)
+    : provider.computeDelta(root, base, changedFiles, options);
 }
 
 function signedDelta(d: MetricDelta): string {

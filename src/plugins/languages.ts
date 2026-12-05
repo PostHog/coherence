@@ -156,6 +156,18 @@ const mirrorsSwapByRoot = new Map<string, LoadedPlugin | undefined>();
 /** Project plugins that wrap the Mirrors provider (`extends: "mirrors"`), by project root, in config order. */
 const mirrorsExtendersByRoot = new Map<string, readonly LoadedPlugin[]>();
 
+/** A project plugin that replaces the bundled Boundaries provider (`provides: { boundaries: true }`), by project root. */
+const boundariesSwapByRoot = new Map<string, LoadedPlugin | undefined>();
+
+/** Project plugins that wrap the Boundaries provider (`extends: "boundaries"`), by project root, in config order. */
+const boundariesExtendersByRoot = new Map<string, readonly LoadedPlugin[]>();
+
+/** Project plugins contributing hook middleware (`contributes: { hooks: true }`), by project root, in config order. */
+const hookContributorsByRoot = new Map<string, readonly LoadedPlugin[]>();
+
+/** Project plugins contributing advisory CI delta lines (`contributes: { ciDelta: true }`), by project root, in config order. */
+const ciDeltaContributorsByRoot = new Map<string, readonly LoadedPlugin[]>();
+
 /** The plugins that add a language for the project a question is asked for. */
 function addedNow(): readonly LoadedPlugin[] {
   const root = rootNow();
@@ -192,6 +204,10 @@ export function registerProjectPlugins(root: string, plugins: readonly LoadedPlu
   const added: LoadedPlugin[] = [];
   let mirrorsSwap: LoadedPlugin | undefined;
   const mirrorsExtenders: LoadedPlugin[] = [];
+  let boundariesSwap: LoadedPlugin | undefined;
+  const boundariesExtenders: LoadedPlugin[] = [];
+  const hookContributors: LoadedPlugin[] = [];
+  const ciDeltaContributors: LoadedPlugin[] = [];
   for (const plugin of plugins) {
     const language = plugin.manifest.provides?.language;
     if (language !== undefined && LANGUAGES.includes(language)) {
@@ -200,14 +216,24 @@ export function registerProjectPlugins(root: string, plugins: readonly LoadedPlu
     else if (plugin.manifest.provides?.mirrors === true) {
       if (plugin.source !== "bundled") mirrorsSwap = plugin;
     } else if (plugin.manifest.extends === "mirrors") mirrorsExtenders.push(plugin);
-    // The registry has already refused one that extends a language neither the core nor a plugin here provides.
+    else if (plugin.manifest.provides?.boundaries === true) {
+      if (plugin.source !== "bundled") boundariesSwap = plugin;
+    } else if (plugin.manifest.extends === "boundaries") boundariesExtenders.push(plugin);
+    // The registry has already refused one that extends a language/engine neither the core nor a plugin here provides.
     else if (plugin.manifest.extends !== undefined) extenders.push(plugin);
+
+    if (plugin.manifest.contributes?.hooks === true) hookContributors.push(plugin);
+    if (plugin.manifest.contributes?.ciDelta === true) ciDeltaContributors.push(plugin);
   }
   swapsByRoot.set(key, swaps);
   extendersByRoot.set(key, extenders);
   addedByRoot.set(key, added);
   mirrorsSwapByRoot.set(key, mirrorsSwap);
   mirrorsExtendersByRoot.set(key, mirrorsExtenders);
+  boundariesSwapByRoot.set(key, boundariesSwap);
+  boundariesExtendersByRoot.set(key, boundariesExtenders);
+  hookContributorsByRoot.set(key, hookContributors);
+  ciDeltaContributorsByRoot.set(key, ciDeltaContributors);
   lastRoot = key;
   setLanguageData(languageDataTable());
 }
@@ -281,6 +307,40 @@ export function mirrorsExtenderPlugins(root?: string): readonly LoadedPlugin[] {
 /** Whether the project configured a custom Mirrors provider or extender (false on the default fast path). */
 export function hasCustomMirrorsPlugin(root?: string): boolean {
   return mirrorsSwapPlugin(root) !== undefined || mirrorsExtenderPlugins(root).length > 0;
+}
+
+/** The bundled Boundaries provider plugin, if bundled. */
+export function bundledBoundariesProvider(): LoadedPlugin | undefined {
+  return bundledPlugins().find((p) => p.manifest.provides?.boundaries === true);
+}
+
+/** A project's non-bundled Boundaries replacement plugin (`provides: { boundaries: true }`), if configured. */
+export function boundariesSwapPlugin(root?: string): LoadedPlugin | undefined {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return key === undefined ? undefined : boundariesSwapByRoot.get(key);
+}
+
+/** A project's Boundaries wrapper plugins (`extends: "boundaries"`), in config order. */
+export function boundariesExtenderPlugins(root?: string): readonly LoadedPlugin[] {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return (key === undefined ? undefined : boundariesExtendersByRoot.get(key)) ?? [];
+}
+
+/** Whether the project configured a custom Boundaries provider or extender (false on the default fast path). */
+export function hasCustomBoundariesPlugin(root?: string): boolean {
+  return boundariesSwapPlugin(root) !== undefined || boundariesExtenderPlugins(root).length > 0;
+}
+
+/** Project plugins contributing hook middleware (`contributes: { hooks: true }`), in config order. */
+export function hookContributorPlugins(root?: string): readonly LoadedPlugin[] {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return (key === undefined ? undefined : hookContributorsByRoot.get(key)) ?? [];
+}
+
+/** Project plugins contributing advisory CI delta lines (`contributes: { ciDelta: true }`), in config order. */
+export function ciDeltaContributorPlugins(root?: string): readonly LoadedPlugin[] {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return (key === undefined ? undefined : ciDeltaContributorsByRoot.get(key)) ?? [];
 }
 
 /** Every language currently registered for the active project (bundled + project-added). */

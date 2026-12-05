@@ -22,7 +22,10 @@ import { gitEnvironment, registryOf, registryProblems } from "../adapters/projec
 import { analyzeBoundaries, computeBoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
+import { ciDeltaContributorPlugins } from "../plugins/languages.ts";
+import { moduleOf } from "../plugins/registry.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
+import { readEnforcementConfig } from "../records/index.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
 import { readMirrors } from "../readings/mirrors/mirrors.ts";
 import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, structureState, type Gap } from "../readings/scope/gaps.ts";
@@ -71,6 +74,8 @@ export interface CoherenceDelta {
   gravityWells?: MetricDelta;
   restatements?: MetricDelta;
   maxFanOutIncrease?: { file: string; before: number; after: number };
+  /** Advisory Markdown bullet lines contributed by `contributes: { ciDelta: true }` plugins. */
+  pluginLines?: string[];
 }
 
 export interface ProjectReport {
@@ -347,6 +352,10 @@ function formatCoherenceDeltaLines(delta: CoherenceDelta): string[] {
     const f = delta.maxFanOutIncrease;
     out.push(`- Cross-component fan-out increased: ${code(f.file)} (${f.before} → ${f.after} components, +${f.after - f.before})`);
   }
+  for (const line of delta.pluginLines ?? []) {
+    const trimmed = line.trim();
+    if (trimmed !== "") out.push(trimmed.startsWith("- ") ? trimmed : `- ${trimmed}`);
+  }
   return out;
 }
 
@@ -472,12 +481,13 @@ export async function buildReport(given: string, session: string, readGapsOf: Ga
     const baseline = readGapBaseline(project);
     const boundaryResult = await readBoundariesOf(project, model);
     const changed = base === undefined ? undefined : changedRead(changedSince(project, base));
+    const name = relative(root, project).split(sep).join("/") || ".";
     const delta =
       base !== undefined && changed !== undefined && "files" in changed
-        ? await readCoherenceDelta(project, base, [...changed.files], model, boundaryResult?.report)
+        ? await readCoherenceDelta(project, base, [...changed.files], model, boundaryResult?.report, name)
         : undefined;
     projects.push({
-      name: relative(root, project).split(sep).join("/") || ".",
+      name,
       model,
       runs,
       gaps: await readGapsOf(project, model),
@@ -529,6 +539,7 @@ export async function readCoherenceDelta(
   changed: readonly string[],
   model: SpecModel,
   headBoundaryReport?: BoundaryReport,
+  projectName = ".",
 ): Promise<CoherenceDelta | undefined> {
   let baseResolved = base;
   const delta: CoherenceDelta = { base: baseResolved };
@@ -564,6 +575,32 @@ export async function readCoherenceDelta(
     }
   } catch {
     // Advisory only: skip mirrors delta when git/base rev is unavailable.
+  }
+
+  try {
+    readEnforcementConfig(root);
+    const deltaPlugins = ciDeltaContributorPlugins(root);
+    if (deltaPlugins.length > 0) {
+      const pluginLines: string[] = [];
+      for (const plugin of deltaPlugins) {
+        try {
+          const mod = await moduleOf(plugin);
+          if (typeof mod.ciDelta !== "function") continue;
+          const lines = await mod.ciDelta({ root, base: baseResolved, changedFiles: changed, projectName });
+          if (Array.isArray(lines)) {
+            for (const l of lines) if (typeof l === "string" && l.trim() !== "") pluginLines.push(l);
+          }
+        } catch {
+          // Advisory only: a failing plugin ciDelta never blocks CI reports.
+        }
+      }
+      if (pluginLines.length > 0) {
+        delta.pluginLines = pluginLines;
+        hasAny = true;
+      }
+    }
+  } catch {
+    // Advisory only.
   }
 
   return hasAny ? delta : undefined;

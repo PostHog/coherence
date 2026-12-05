@@ -40,14 +40,35 @@ import type {
   AdapterBounds,
   AdviceListMatch,
   AdviceOverlayHomes,
+  AnalyzeBoundariesOptions,
+  BoundariesContext,
+  BoundariesProvider,
+  BoundaryBaselineSummary,
+  BoundaryCache,
+  BoundaryDelta,
+  BoundaryDeltaOptions,
+  BoundaryFinding,
+  BoundaryFindingKind,
+  BoundaryLanguagesRead,
+  BoundaryLayerDeclaration,
+  BoundaryReport,
   BoundarySource,
+  CachedHub,
+  CiDeltaContext,
+  CiDeltaContributor,
+  ComponentCycle,
   DeclaredLanguage,
   EntranceSyntax,
   FileMirrorFacts,
+  GravityWell,
+  HooksPluginContext,
+  HubContextInput,
+  HubContextNudge,
   ImportTarget,
   Ladder,
   LanguageAdapter,
   Literal,
+  MetricDelta,
   MirrorAdviceInput,
   MirrorAdviceSyntax,
   MirrorExtractor,
@@ -57,13 +78,61 @@ import type {
   MirrorSetCandidate,
   MirrorsContext,
   MirrorsProvider,
+  PluginHookContext,
+  PluginHookContributor,
+  PluginHookEvent,
+  PluginHookResult,
+  PluginHookWrite,
+  SplitCluster,
   Verdict,
+  WriteInput,
 } from "../core/pure.ts";
 
-export type { AdviceListMatch, AdviceOverlayHomes, FileMirrorFacts, MirrorAdviceInput, MirrorAdviceSyntax, MirrorExtractor, MirrorFileInput, MirrorModuleImport, MirrorOptions, MirrorSetCandidate, MirrorsContext, MirrorsProvider };
+export type {
+  AdviceListMatch,
+  AdviceOverlayHomes,
+  AnalyzeBoundariesOptions,
+  BoundariesContext,
+  BoundariesProvider,
+  BoundaryBaselineSummary,
+  BoundaryCache,
+  BoundaryDelta,
+  BoundaryDeltaOptions,
+  BoundaryFinding,
+  BoundaryFindingKind,
+  BoundaryLanguagesRead,
+  BoundaryLayerDeclaration,
+  BoundaryReport,
+  CachedHub,
+  CiDeltaContext,
+  CiDeltaContributor,
+  ComponentCycle,
+  FileMirrorFacts,
+  GravityWell,
+  HooksPluginContext,
+  HubContextInput,
+  HubContextNudge,
+  MetricDelta,
+  MirrorAdviceInput,
+  MirrorAdviceSyntax,
+  MirrorExtractor,
+  MirrorFileInput,
+  MirrorModuleImport,
+  MirrorOptions,
+  MirrorSetCandidate,
+  MirrorsContext,
+  MirrorsProvider,
+  PluginHookContext,
+  PluginHookContributor,
+  PluginHookEvent,
+  PluginHookResult,
+  PluginHookWrite,
+  SplitCluster,
+  WriteInput,
+};
 
 /** The interface version this core runs. */
-export const PLUGIN_API = 5;
+export const PLUGIN_API = 6;
 
 /** The oldest interface version this core still reads: a plugin written for one from here to PLUGIN_API loads, and an older one is named at session start with what changed since; any other is refused, naming both. */
 export const OLDEST_PLUGIN_API = 1;
@@ -74,6 +143,7 @@ export const PLUGIN_API_CHANGES: Readonly<Record<number, string>> = {
   3: 'a language plugin may read its text through a tree-sitter parser and queries (treeSitter) in place of the source, declares and topLevel slots; resolveModule may answer a module of several files ({ module, files }) and Coherence joins each imported name to the file that declares it; the adapter answers topLevelSymbols, and check.json maps the reference project (reference), which plugin check now holds a language plugin to',
   4: 'the hand-written reader slots (syntax.source, syntax.declares, syntax.topLevel and syntax.kept) are gone: a language is read through treeSitter, a grammar\'s .wasm and queries, from which the core derives what they answered, and a manifest that fills one is refused, whatever pluginApi it is written for; the interfaces table states serverBounds alone, its type declarations, default exports, import lists and wildcard imports read through the parser; a copy ejected from an older Coherence is ejected again (coherence plugin eject <name>) and its changes reapplied',
   5: 'language plugins may supply Mirrors extraction (syntax.mirrors) and hook-fast write-time advice scanning (syntax.mirrorsAdvice), and a plugin may replace or wrap the Mirrors reading and advice engine with provides: { mirrors: true } or extends: "mirrors" (coherence plugin eject mirrors)',
+  6: 'a plugin may replace or wrap component boundary analysis, pre-edit hub context nudges, and PR boundary deltas with provides: { boundaries: true } or extends: "boundaries" (coherence plugin eject boundaries), and any plugin may contribute hook middleware or advisory CI delta lines via contributes: { hooks: true, ciDelta: true }',
 };
 
 /** The interface version from which a duty holds, and what of that version it asks: a plugin written for an older one is told so, never failed by a duty that did not exist when it was written. */
@@ -153,10 +223,12 @@ export interface PluginManifest {
   title?: string;
   /** One line on what it adds, read after its title ("through typescript-language-server"), for the same lists. */
   description?: string;
-  /** The language the plugin's adapter is the provider for, the languages a config declares (the bundled declared plugin), or the Mirrors reading and advice engine (the bundled mirrors plugin). */
-  provides?: { language?: string; declaredLanguages?: true; mirrors?: true };
-  /** The language whose adapter the plugin's adapter is handed to wrap, or "mirrors" to wrap the Mirrors reading and advice engine. */
+  /** The language the plugin's adapter is the provider for, the languages a config declares (the bundled declared plugin), or a replaceable engine (mirrors, boundaries). */
+  provides?: { language?: string; declaredLanguages?: true; mirrors?: true; boundaries?: true };
+  /** The language whose adapter the plugin's adapter is handed to wrap, or an extensible engine ("mirrors", "boundaries"). */
   extends?: string;
+  /** Additive runtime contributions a plugin registers alongside defaults: hook middleware (`hooks`) and advisory CI report delta lines (`ciDelta`). */
+  contributes?: { hooks?: true; ciDelta?: true };
   /** For a language no built-in owns: the file extensions it is written in (".swift"). */
   extensions?: string[];
   /** The files the language is written in, as data: a regular expression a project-relative path matches, and one that takes a match back (".d.ts"). */
@@ -236,7 +308,7 @@ export interface ModuleResolution {
  * them; the type below fails to compile when PluginManifest gains a key this
  * list lacks, so the list and the docs' table cannot drift from the type.
  */
-export const MANIFEST_KEYS = ["name", "version", "pluginApi", "title", "description", "provides", "extends", "extensions", "files", "source", "serverExtensions", "testFiles", "testFolders", "basisFiles", "moduleFolders", "members", "entrances", "notScanned", "environmentFolders", "markedFolders", "ci", "wellKnown", "module", "syntax", "treeSitter", "ladder", "verifiers", "lexicon"] as const satisfies readonly (keyof PluginManifest)[];
+export const MANIFEST_KEYS = ["name", "version", "pluginApi", "title", "description", "provides", "extends", "contributes", "extensions", "files", "source", "serverExtensions", "testFiles", "testFolders", "basisFiles", "moduleFolders", "members", "entrances", "notScanned", "environmentFolders", "markedFolders", "ci", "wellKnown", "module", "syntax", "treeSitter", "ladder", "verifiers", "lexicon"] as const satisfies readonly (keyof PluginManifest)[];
 type ManifestKeyMissing = Exclude<keyof PluginManifest, (typeof MANIFEST_KEYS)[number]>;
 export const MANIFEST_KEYS_COMPLETE: [ManifestKeyMissing] extends [never] ? true : ManifestKeyMissing = true;
 
@@ -336,6 +408,9 @@ export interface PluginModule {
   adapter?: (context: AdapterContext) => LanguageAdapter;
   verify?: (request: VerifyRequest) => Promise<VerifyResult>;
   mirrors?: (context: MirrorsContext) => MirrorsProvider;
+  boundaries?: (context: BoundariesContext) => BoundariesProvider;
+  hooks?: (context: HooksPluginContext) => readonly PluginHookContributor[];
+  ciDelta?: CiDeltaContributor;
 }
 
 /** A plugin as the registry holds it: its manifest and where it lives. */

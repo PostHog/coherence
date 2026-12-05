@@ -87,11 +87,11 @@ import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLi
 import { saidIn, toolOf } from "../records/index.ts";
 import { keepSaid } from "../records/write.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
-import { languageOfFile, syntaxOf } from "../plugins/languages.ts";
+import { hookContributorPlugins, languageOfFile, syntaxOf } from "../plugins/languages.ts";
 import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";
 import { enforcedLanguageOf, readEnforcementConfig } from "../records/index.ts";
 import { viaForm } from "../plugins/verify.ts";
-import { readPlugins } from "../plugins/registry.ts";
+import { moduleOf, readPlugins } from "../plugins/registry.ts";
 import { changesSince, PLUGIN_API } from "../plugins/plugin.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readConfigFile } from "../adapters/project-config.ts";
@@ -1405,10 +1405,25 @@ function pluginRefusalBlock(root: string): string {
   // A plugin written for an older interface still loads; what changed since is said once, so its author knows what to update.
   const stale = plugins.filter((p) => p.manifest.pluginApi < PLUGIN_API);
   if (stale.length > 0) lines.push(`Plugins written for an older pluginApi (this Coherence runs ${PLUGIN_API}): ${stale.map((p) => `${p.name} (${p.manifest.pluginApi}; since: ${changesSince(p.manifest.pluginApi).join("; ")})`).join("; ")}.`);
-  // A plugin's syntax slots (or custom Mirrors provider) run where the readings do, this session's hooks included (d-c18552a9): said once, for the plugins the project brings.
-  const hooked = plugins.filter((p) => p.source !== "bundled" && (Object.keys(p.manifest.syntax ?? {}).length > 0 || p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors"));
+  // A plugin's syntax slots, custom providers, or hook contributors run where the readings/hooks do (d-c18552a9): said once, for the plugins the project brings.
+  const hooked = plugins.filter(
+    (p) =>
+      p.source !== "bundled" &&
+      (Object.keys(p.manifest.syntax ?? {}).length > 0 ||
+        p.manifest.provides?.mirrors === true ||
+        p.manifest.extends === "mirrors" ||
+        p.manifest.provides?.boundaries === true ||
+        p.manifest.extends === "boundaries" ||
+        p.manifest.contributes?.hooks === true),
+  );
   if (hooked.length > 0) {
-    const slotsFor = (p: (typeof hooked)[number]): string => [...Object.keys(p.manifest.syntax ?? {}), ...(p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors" ? ["mirrors"] : [])].join(", ");
+    const slotsFor = (p: (typeof hooked)[number]): string =>
+      [
+        ...Object.keys(p.manifest.syntax ?? {}),
+        ...(p.manifest.provides?.mirrors === true || p.manifest.extends === "mirrors" ? ["mirrors"] : []),
+        ...(p.manifest.provides?.boundaries === true || p.manifest.extends === "boundaries" ? ["boundaries"] : []),
+        ...(p.manifest.contributes?.hooks === true ? ["hooks"] : []),
+      ].join(", ");
     lines.push(`Plugin code in this session's hooks: ${hooked.map((p) => `${p.name} (${p.source}: ${slotsFor(p)})`).join("; ")} runs as a reading reads its language, with the project's privileges.`);
   }
   return lines.length === 0 ? "" : `${lines.join("\n")}\n\n`;
@@ -2794,9 +2809,46 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     // A tool names a relative path from where the host runs: the folder holding its settings, which is the root unless the project is nested below it.
     const host = installed ?? given;
     const voice = readHookVoice(root, event);
-    return runContributors(options.contributors ?? DEFAULT_CONTRIBUTORS, root, host, voice);
+    const activeContributors = await resolveActiveContributors(root, options.contributors);
+    return runContributors(activeContributors, root, host, voice);
   }
   });
+}
+
+/**
+ * Resolve the active HookContributor list for `root`: when `explicit` is given,
+ * run it as-is; otherwise register project plugins and fold in any configured
+ * `contributes: { hooks: true }` plugin contributors (matching `id` replaces in
+ * place; new `id` appends in config order). Zero module loads when no plugin
+ * contributes hooks.
+ */
+async function resolveActiveContributors(root: string, explicit?: readonly HookContributor[]): Promise<readonly HookContributor[]> {
+  if (explicit !== undefined) return explicit;
+  try {
+    readEnforcementConfig(root);
+  } catch {
+    return DEFAULT_CONTRIBUTORS;
+  }
+  const plugins = hookContributorPlugins(root);
+  if (plugins.length === 0) return DEFAULT_CONTRIBUTORS;
+  const merged: HookContributor[] = [...DEFAULT_CONTRIBUTORS];
+  for (const plugin of plugins) {
+    try {
+      const mod = await moduleOf(plugin);
+      if (typeof mod.hooks !== "function") continue;
+      const supplied = mod.hooks({ root, defaults: merged as unknown as readonly import("../core/pure.ts").PluginHookContributor[] });
+      if (!Array.isArray(supplied)) continue;
+      for (const item of supplied) {
+        const contrib = item as unknown as HookContributor;
+        const idx = merged.findIndex((c) => c.id === contrib.id);
+        if (idx >= 0) merged[idx] = contrib;
+        else merged.push(contrib);
+      }
+    } catch {
+      // Failing plugin hook registration never breaks built-in hooks.
+    }
+  }
+  return merged;
 }
 
 /** Read and parse the event JSON the host writes to stdin; an empty or malformed stdin is an empty event. */

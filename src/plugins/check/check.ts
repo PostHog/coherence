@@ -239,7 +239,7 @@ type ReadingDuty = (typeof READING_DUTIES)[number];
 /** One duty's outcome. */
 export interface Duty {
   /** A language plugin's duties, optional mirrors slot/provider duties, or a verifier's one per form it declares, as a bullet writes it ("[quint run]"). */
-  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | "mirrors" | "mirrors slots" | ReadingDuty | `[${string}]`;
+  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | "mirrors" | "mirrors slots" | "boundaries" | "hooks" | "ciDelta" | ReadingDuty | `[${string}]`;
   verdict: "pass" | "fail" | "not run";
   reason: string;
 }
@@ -400,16 +400,36 @@ export async function checkPlugin(root: string, given: string): Promise<PluginCh
   const plugin = pluginAt(root, given);
   // A plugin that extends a language without providing it is held to that language's duties, as the adapter it wraps is.
   const isMirrors = plugin.manifest.provides?.mirrors === true || plugin.manifest.extends === "mirrors";
+  const isBoundaries = plugin.manifest.provides?.boundaries === true || plugin.manifest.extends === "boundaries";
+  const contributesHooks = plugin.manifest.contributes?.hooks === true;
+  const contributesCiDelta = plugin.manifest.contributes?.ciDelta === true;
   const hasMirrorsSlots = plugin.manifest.syntax?.mirrors !== undefined || plugin.manifest.syntax?.mirrorsAdvice !== undefined;
-  const language = plugin.manifest.provides?.language ?? (plugin.manifest.extends === "mirrors" ? undefined : plugin.manifest.extends);
+  const engineExtends = plugin.manifest.extends === "mirrors" || plugin.manifest.extends === "boundaries";
+  const language = plugin.manifest.provides?.language ?? (engineExtends ? undefined : plugin.manifest.extends);
   const verifies = (plugin.manifest.verifiers ?? []).length > 0;
-  if (language === undefined && !verifies && !isMirrors) throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language or mirrors nor proves a via form, so it owes no duty plugin check holds`);
+  if (language === undefined && !verifies && !isMirrors && !isBoundaries && !contributesHooks && !contributesCiDelta) {
+    throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language, mirrors, or boundaries, nor contributes hooks/ciDelta, nor proves a via form, so it owes no duty plugin check holds`);
+  }
   const languageDuties = language === undefined ? [] : await languageDutiesOf(plugin, language);
   const mirrorsSlotDuties = language !== undefined && hasMirrorsSlots ? await mirrorsSlotDutiesOf(plugin, language) : [];
   const mirrorsDuties = isMirrors ? await mirrorsDutiesOf(plugin) : [];
+  const boundariesDuties = isBoundaries ? await boundariesDutiesOf(plugin) : [];
+  const hooksDuties = contributesHooks ? await hooksDutiesOf(plugin) : [];
+  const ciDeltaDuties = contributesCiDelta ? await ciDeltaDutiesOf(plugin) : [];
   const verifierDuties = verifies ? await verifierDutiesOf(plugin) : [];
-  const roles = [language, ...(isMirrors ? ["mirrors"] : []), ...(verifies ? ["verifier"] : [])].filter((r): r is string => r !== undefined);
-  return { plugin, language: roles.join(" + "), duties: [...languageDuties, ...mirrorsSlotDuties, ...mirrorsDuties, ...verifierDuties] };
+  const roles = [
+    language,
+    ...(isMirrors ? ["mirrors"] : []),
+    ...(isBoundaries ? ["boundaries"] : []),
+    ...(contributesHooks ? ["hooks"] : []),
+    ...(contributesCiDelta ? ["ciDelta"] : []),
+    ...(verifies ? ["verifier"] : []),
+  ].filter((r): r is string => r !== undefined);
+  return {
+    plugin,
+    language: roles.join(" + "),
+    duties: [...languageDuties, ...mirrorsSlotDuties, ...mirrorsDuties, ...boundariesDuties, ...hooksDuties, ...ciDeltaDuties, ...verifierDuties],
+  };
 }
 
 /** Heavy parsers/compilers and off-loop Mirrors modules forbidden from hook-fast runtime closures. */
@@ -634,6 +654,87 @@ async function mirrorsDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }
+    }),
+  ];
+}
+
+/** A Boundaries provider/extender plugin held to a minimal scratch multi-component repo: exports `boundaries`, avoids heavy static parsers, and returns valid reports/checks. */
+async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
+  return [
+    await guarded("boundaries", async (): Promise<Duty> => {
+      if (plugin.manifest.module !== undefined) {
+        const heavy = heavyStaticImportsOf(resolve(plugin.dir, plugin.manifest.module), { forbidMirrorsCore: false });
+        if (heavy.length > 0) return { name: "boundaries", verdict: "fail", reason: `boundaries provider violates hook-fast rule: ${heavy.join("; ")}` };
+      }
+      const mod = await moduleOf(plugin);
+      if (typeof mod.boundaries !== "function") return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no boundaries factory` };
+      const { defaultBoundariesProvider } = await import("../../economy/boundaries.ts");
+      const { startParsers } = await import("../syntax-trees.ts");
+      await startParsers();
+      const scratch = realpathSync(mkdtempSync(join(tmpdir(), "coherence-plugin-boundaries-")));
+      try {
+        const lang = bundledPlugins().find((p) => p.manifest.provides?.language !== undefined)?.manifest.provides?.language;
+        if (lang === undefined) return { name: "boundaries", verdict: "fail", reason: "no bundled language plugin available to check boundaries" };
+        mkdirSync(join(scratch, "src", "a"), { recursive: true });
+        mkdirSync(join(scratch, "src", "b"), { recursive: true });
+        writeFileSync(join(scratch, "coherence.config.json"), JSON.stringify({ language: lang }));
+        writeFileSync(join(scratch, "src", "a", "A.spec.md"), "# A\n\nA.\n\n## invariants\n");
+        writeFileSync(join(scratch, "src", "b", "B.spec.md"), "# B\n\nB.\n\n## invariants\n");
+        const provider = mod.boundaries({ root: scratch, base: defaultBoundariesProvider });
+        if (provider === null || typeof provider !== "object" || typeof provider.analyze !== "function") {
+          return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s boundaries() did not return a { analyze, ... } provider` };
+        }
+        const report = provider.analyze(scratch, { raw: true, writeCache: false });
+        if (!Array.isArray(report?.components) || !Array.isArray(report?.findings)) {
+          return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s analyze() did not return a valid BoundaryReport` };
+        }
+        if (typeof provider.checkHubContext === "function") {
+          const nudges = provider.checkHubContext({ root: scratch, files: ["src/a/a.ts"], readFiles: new Set(), cache: undefined });
+          if (!Array.isArray(nudges)) return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s checkHubContext() did not return a HubContextNudge[]` };
+        }
+        return { name: "boundaries", verdict: "pass", reason: `analyze() returned a valid report (${report.components.length} components, ${report.findings.length} findings)` };
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    }),
+  ];
+}
+
+/** A hook-contributor plugin held to hook-fast static imports and valid HookContributor entries. */
+async function hooksDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
+  return [
+    await guarded("hooks", async (): Promise<Duty> => {
+      if (plugin.manifest.module !== undefined) {
+        const heavy = heavyStaticImportsOf(resolve(plugin.dir, plugin.manifest.module), { forbidMirrorsCore: false });
+        if (heavy.length > 0) return { name: "hooks", verdict: "fail", reason: `hooks plugin violates hook-fast rule: ${heavy.join("; ")}` };
+      }
+      const mod = await moduleOf(plugin);
+      if (typeof mod.hooks !== "function") return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no hooks factory` };
+      const supplied = mod.hooks({ root: process.cwd(), defaults: [] });
+      if (!Array.isArray(supplied) || supplied.length === 0) {
+        return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s hooks() must return a non-empty array of HookContributors` };
+      }
+      for (const c of supplied) {
+        if (typeof c?.id !== "string" || c.id === "" || !Array.isArray(c.events) || typeof c.run !== "function") {
+          return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s hooks() returned an invalid contributor (requires id, events, run)` };
+        }
+      }
+      return { name: "hooks", verdict: "pass", reason: `registered ${supplied.length} hook contributor(s): ${supplied.map((c) => c.id).join(", ")}` };
+    }),
+  ];
+}
+
+/** A CI delta contributor plugin held to exporting a callable `ciDelta` returning string lines. */
+async function ciDeltaDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
+  return [
+    await guarded("ciDelta", async (): Promise<Duty> => {
+      const mod = await moduleOf(plugin);
+      if (typeof mod.ciDelta !== "function") return { name: "ciDelta", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no ciDelta function` };
+      const lines = await mod.ciDelta({ root: process.cwd(), base: "HEAD", changedFiles: [], projectName: "." });
+      if (!Array.isArray(lines) || !lines.every((l) => typeof l === "string")) {
+        return { name: "ciDelta", verdict: "fail", reason: `plugin ${plugin.name}'s ciDelta() must return string[]` };
+      }
+      return { name: "ciDelta", verdict: "pass", reason: `ciDelta() returned ${lines.length} advisory line(s)` };
     }),
   ];
 }

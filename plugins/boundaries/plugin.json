@@ -1,0 +1,11 @@
+{
+  "name": "boundaries",
+  "version": "1.18.0",
+  "pluginApi": 6,
+  "title": "Boundaries",
+  "description": "component cycles, declared layers, exposed surfaces, pre-edit hub context nudges, and PR boundary deltas",
+  "provides": {
+    "boundaries": true
+  },
+  "module": "index.ts"
+}
