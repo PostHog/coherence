@@ -585,7 +585,7 @@ export async function readCoherenceDelta(
   const delta: CoherenceDelta = { base: baseResolved };
   let hasAny = false;
 
-  if (model.components.length >= 2) {
+  if (model.components.length >= 1) {
     try {
       try {
         readEnforcementConfig(root);

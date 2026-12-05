@@ -1361,6 +1361,36 @@ function changedSinceRev(root: string, rev: string): string[] | undefined {
   }
 }
 
+/** Map renamed/moved new relative paths -> previous relative paths at `rev` via `git diff --name-status -M -z`. */
+function renamesSinceRev(root: string, rev: string): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const raw = execFileSync("git", ["diff", "--name-status", "-M", "-z", "--relative", rev], {
+      cwd: root,
+      encoding: "utf8",
+      env: gitEnvironment(),
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const tokens = raw.split("\0");
+    let i = 0;
+    while (i < tokens.length) {
+      const status = tokens[i++];
+      if (!status) continue;
+      if (status.startsWith("R") || status.startsWith("C")) {
+        const oldPath = tokens[i++];
+        const newPath = tokens[i++];
+        if (status.startsWith("R") && oldPath && newPath) out.set(newPath, oldPath);
+      } else {
+        i++;
+      }
+    }
+  } catch {
+    // Best-effort rename tracking; falls back to direct path comparison.
+  }
+  return out;
+}
+
 /**
  * Core component boundary delta between `base` and the current working tree
  * by reading only `changedFiles` at `base` via `git show <base>:./<file>` and
@@ -1381,13 +1411,30 @@ export function computeBoundaryDeltaCore(
     writeCache: false,
   };
   const headReport = options.headReport ?? analyzeBoundaries(root, baseOpts);
-  if (headReport.components.length < 2) return undefined;
+  const renames = renamesSinceRev(root, resolvedBase);
 
   const overrides = new Map<string, string | null>();
   for (const file of changedFiles) {
     if (file.startsWith(".coherence/") || file.endsWith(".spec.md")) continue;
     overrides.set(file, readFileAtRev(root, resolvedBase, file));
   }
+  const health = computeFileHealthDelta(root, changedFiles, overrides, {
+    renames,
+    readBaseFile: (oldPath) => readFileAtRev(root, resolvedBase, oldPath),
+  });
+
+  if (headReport.components.length < 2) {
+    if (health.fileBloat.length === 0 && health.moduleStateGrowth.length === 0) return undefined;
+    return {
+      base: resolvedBase,
+      findings: { before: 0, after: 0 },
+      cycles: { before: 0, after: 0 },
+      gravityWells: { before: 0, after: 0 },
+      ...(health.fileBloat.length === 0 ? {} : { fileBloat: health.fileBloat }),
+      ...(health.moduleStateGrowth.length === 0 ? {} : { moduleStateGrowth: health.moduleStateGrowth }),
+    };
+  }
+
   const baseReport =
     overrides.size === 0
       ? headReport
@@ -1423,7 +1470,6 @@ export function computeBoundaryDeltaCore(
       }
     }
   }
-  const health = computeFileHealthDelta(root, changedFiles, overrides);
   return {
     base: resolvedBase,
     findings: { before: baseReport.unbaselined, after: headReport.unbaselined },
