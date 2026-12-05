@@ -111,3 +111,31 @@
   learned: d-3283157b, d-f77ce193, d-2a689809, rt-cdcf2a29, df-afe54cd2, df-a11596be
   reach: kernel
   because: a lexicon entry is injected into every session, so a term filed as the wrong kind of thing (a field as a concept, a common word as a rejection) costs every later session a false finding or a missing one
+- bound hook and plugin waits: Every hook deadline, per-contributor timeout, and circuit breaker shares one entrypoint deadline, tests production defaults, and never suppresses enforcing stop checks.
+  when: edit src/lifecycle/**/*.ts adding deadlineAt | edit src/lifecycle/**/*.ts adding timeoutMs | edit src/lifecycle/**/*.ts adding contributorTimeoutMs
+  step: compute one deadlineAt at the hook entrypoint and pass it through every phase rather than starting a fresh window per stage
+    leaves: single deadlineAt threaded across resolution and execution
+  step: keep warning deduplication keys free of varying millisecond counts or timestamps so repeat warnings collapse once per session
+    leaves: deterministic dedupe key without duration strings
+  step: separate warm tool-hook budgets from cold full-tree scan budgets, and never discard an already-computed synchronous result after the fact
+    leaves: test covering both warm hook budget and cold scan budget
+  step: include at least one test that invokes the production entrypoint with default timeout options (no test-only timeoutMs or deadlineMs overrides)
+    leaves: test exercising production default timeout behavior
+  step: never let a tool-hook optimization, catch block, or timeout benching suppress an enforcing check on Stop or SubagentStop
+    leaves: test proving SubagentStop still runs and refuses when tool hooks are benched
+  pitfall: separate phase deadlines and unisolated contributors let one slow check blow the hook budget or fail adjacent enforcing checks (1e048426, 969262a7, bc2e600b)
+  learned: 1e048426, 969262a7, bc2e600b
+  reach: internal
+  because: timeout and benching logic tested only with short test overrides hides default-path hangs and silently weakens enforcing stops under failure
+- check fix side effects: Before committing a bug fix, verify the neighboring invariants the fix touches so one fix does not open the next regression.
+  when: revise
+  step: check cold-start parity without pre-seeded caches or leak-guard eager parser startup when touching hooks, parsers, or boundary scans
+    leaves: cold-process test pass with zero not-started parser misses
+  step: check large-repository cost and timeout behavior whenever adding a synchronous scan or budget cap
+    leaves: bounded scan verified without false timeouts on Coherence's own tree
+  step: check sibling callers and other hook events (PreToolUse, PostToolUse, Stop, SubagentStop, CI) for monotonicity when changing error handling, caching, or skipping logic
+    leaves: confirmation that no enforcing SubagentStop path was weakened
+  pitfall: fixes for lazy parsers, nested diff lookups, and revise triggers each required follow-up rounds when cold-start or sibling-caller paths went untested (260d8d79, e3a450c3, 0252b4de)
+  learned: 260d8d79, e3a450c3, 0252b4de
+  reach: internal
+  because: targeted bug fixes routinely narrow one path while breaking cold startup, large-repo latency, or enforcing stop checks on an adjacent path
