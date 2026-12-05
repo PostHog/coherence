@@ -600,6 +600,22 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
   return { text: out.join("\n") + "\n", owed };
 }
 
+/**
+ * Single hook-time chokepoint for write-time boundary checks: unconditionally
+ * starts tree-sitter parsers before calling `checkBoundaryWrites` so neither
+ * built-in nor delegating custom boundaries providers can ever throw
+ * `COHERENCE_PARSERS_NOT_STARTED` on a cold cache.
+ */
+async function checkBoundariesWithParsers(
+  root: string,
+  writes: readonly { file: string; text: string; existing?: string }[],
+  cache: import("../core/pure.ts").BoundaryCache | undefined,
+): Promise<string> {
+  await startParsers();
+  const { checkBoundaryWrites, formatWriteBoundaryFindings } = await import("../economy/boundaries.ts");
+  return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
+}
+
 /** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree, and nudges unread high-fan-in hubs once per session. */
 export async function boundaryBeforeWrite(
   root: string,
@@ -611,7 +627,7 @@ export async function boundaryBeforeWrite(
   const targetNames = raw.length > 0 ? raw.map((r) => r.name) : writtenPaths(input, host);
   if (targetNames.length === 0) return { text: "", commit: () => {} };
   try {
-    const { checkBoundaryWrites, formatWriteBoundaryFindings, hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    const { hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
     const cache = loadBoundaryCache(root);
     const hasCustomProvider = hasCustomBoundariesPlugin(root);
     if (!hasCustomProvider && (cache === undefined || cache.components.length < 2)) return { text: "", commit: () => {} };
@@ -639,10 +655,6 @@ export async function boundaryBeforeWrite(
     const needsBoundaryCheck =
       writes.length > 0 &&
       (hasCustomProvider || (cacheLanguages !== undefined && writes.some((w) => languageOfFile(w.file, cacheLanguages) !== undefined)));
-    const needsBoundaryParse =
-      writes.length > 0 &&
-      cacheLanguages !== undefined &&
-      writes.some((w) => languageOfFile(w.file, cacheLanguages) !== undefined);
     const cleanFacadeTargets =
       session === undefined || cache?.hubs === undefined
         ? []
@@ -650,13 +662,9 @@ export async function boundaryBeforeWrite(
             const hub = cache.hubs![file];
             return hub !== undefined && isCleanFacadeHub(hub) && languageOfFile(file, cache.languages) !== undefined;
           });
-    let parsersReady = false;
-    if (needsBoundaryParse || cleanFacadeTargets.length > 0) {
-      await startParsers();
-      parsersReady = true;
-    }
     const breakingExportFiles = new Set<string>();
-    if (parsersReady && cache !== undefined && cleanFacadeTargets.length > 0) {
+    if (cache !== undefined && cleanFacadeTargets.length > 0) {
+      await startParsers();
       const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
       for (const spec of writtenEditSpecs(input)) {
         const absolute = resolve(host, spec.name);
@@ -690,11 +698,7 @@ export async function boundaryBeforeWrite(
       session === undefined
         ? { text: "", commit: () => {} }
         : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
-    let boundaryText = "";
-    if (needsBoundaryCheck) {
-      const findings = checkBoundaryWrites(root, writes, cache);
-      boundaryText = formatWriteBoundaryFindings(findings);
-    }
+    const boundaryText = needsBoundaryCheck ? await checkBoundariesWithParsers(root, writes, cache) : "";
     const text = [boundaryText, hub.text].filter((s) => s !== "").join("\n");
     return { text, commit: hub.commit };
   } catch (error) {
@@ -707,7 +711,7 @@ export async function boundaryBeforeWrite(
 export async function boundaryAfterWrite(root: string, written: readonly string[]): Promise<string> {
   if (written.length === 0) return "";
   try {
-    const { checkBoundaryWrites, formatWriteBoundaryFindings, invalidateBoundaryCache, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    const { invalidateBoundaryCache, loadBoundaryCache } = await import("../economy/boundaries.ts");
     if (written.some((f) => f.endsWith(".spec.md") || f === CONFIG_FILE)) {
       invalidateBoundaryCache(root);
       return "";
@@ -741,8 +745,7 @@ export async function boundaryAfterWrite(root: string, written: readonly string[
       )
     ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
     if (writes.length === 0) return "";
-    if (cache !== undefined) await startParsers();
-    return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
+    return await checkBoundariesWithParsers(root, writes, cache);
   } catch (error) {
     if (isParsersNotStarted(error)) throw error;
     return "";
@@ -2163,30 +2166,38 @@ export const mirrorsAdviceContributor: HookContributor = {
  * Full built-in lifecycle contributor pipeline executed by `runHook` when no
  * custom `options.contributors` list is supplied.
  */
-export const DEFAULT_CONTRIBUTORS: readonly HookContributor[] = [
-  orientContributor,
-  stopPrepContributor,
-  changedStatusContributor,
-  regulateCarryContributor,
-  traceContributor,
-  feedContributor,
-  editChokepointsContributor,
-  specAtEditContributor,
-  lexiconCheckContributor,
-  specStopContributor,
-  practicePreContributor,
-  carryOverContributor,
-  boundariesContributor,
-  mirrorAlarmContributor,
-  workStopContributor,
-  vocabularyContributor,
-  gapsContributor,
-  undeclaredContributor,
-  practiceStopContributor,
-  economyContributor,
-  latencyContributor,
-  mirrorsAdviceContributor,
-];
+function freezeContributor(c: HookContributor): HookContributor {
+  Object.freeze(c.events);
+  if (c.priority !== undefined) Object.freeze(c.priority);
+  return Object.freeze(c);
+}
+
+export const DEFAULT_CONTRIBUTORS: readonly HookContributor[] = Object.freeze(
+  [
+    orientContributor,
+    stopPrepContributor,
+    changedStatusContributor,
+    regulateCarryContributor,
+    traceContributor,
+    feedContributor,
+    editChokepointsContributor,
+    specAtEditContributor,
+    lexiconCheckContributor,
+    specStopContributor,
+    practicePreContributor,
+    carryOverContributor,
+    boundariesContributor,
+    mirrorAlarmContributor,
+    workStopContributor,
+    vocabularyContributor,
+    gapsContributor,
+    undeclaredContributor,
+    practiceStopContributor,
+    economyContributor,
+    latencyContributor,
+    mirrorsAdviceContributor,
+  ].map(freezeContributor),
+);
 
 /**
  * Create a hook runner that executes ONLY the supplied `contributors` in order.
@@ -2821,10 +2832,25 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     const voice = readHookVoice(root, event);
     const deadlineMs = options.deadlineMs ?? DEFAULT_HOOK_DEADLINE_MS;
     const deadlineAt = deadlineMs > 0 ? began + deadlineMs : undefined;
-    const activeContributors = await resolveActiveContributors(root, event, options.contributors, deadlineAt, options.contributorTimeoutMs);
+    const activeContributors = await resolveActiveContributors(root, event, sessionOf(input), options.contributors, deadlineAt, options.contributorTimeoutMs);
     return runContributors(activeContributors, root, host, voice);
   }
   });
+}
+
+const PLUGIN_WARN_DIR = join(".coherence", "cache", "plugin-warned");
+
+function pluginWarnPath(root: string, session: string): string {
+  return join(root, PLUGIN_WARN_DIR, `${fileStemOf(session)}.json`);
+}
+
+function loadPluginWarned(root: string, session: string): Set<string> {
+  try {
+    const raw = JSON.parse(readFileSync(pluginWarnPath(root, session), "utf8")) as unknown;
+    return Array.isArray(raw) ? new Set(raw.filter((x): x is string => typeof x === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
 }
 
 /**
@@ -2834,14 +2860,15 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
  *
  * Strictly additive and namespaced (`plugin:<pluginName>:<id>`): a hook plugin
  * can NEVER replace, remove, or shadow a built-in contributor (enforcing or
- * otherwise). Plugin module loads and factory calls run inside the same hook
- * deadline via `invokePlugin`, and any timeout, invalid contributor, unknown
- * event, or thrown error is surfaced visibly as an advisory message rather than
- * swallowed silently.
+ * otherwise), and receives a frozen copy of `DEFAULT_CONTRIBUTORS`. Plugin
+ * module loads and factory calls run inside the same hook deadline via
+ * `invokePlugin`, and failures surface visibly (deduplicated once per session
+ * on tool hooks so a broken plugin does not spam every tool call).
  */
 async function resolveActiveContributors(
   root: string,
   event: HookEvent,
+  session: string | undefined,
   explicit?: readonly HookContributor[],
   deadlineAt?: number,
   perCapMs?: number,
@@ -2855,6 +2882,7 @@ async function resolveActiveContributors(
   const plugins = hookContributorPlugins(root);
   if (plugins.length === 0) return DEFAULT_CONTRIBUTORS;
   const builtInIds = new Set(DEFAULT_CONTRIBUTORS.map((c) => c.id));
+  const frozenDefaults = Object.freeze([...DEFAULT_CONTRIBUTORS]) as unknown as readonly import("../core/pure.ts").PluginHookContributor[];
   const merged: HookContributor[] = [...DEFAULT_CONTRIBUTORS];
   const failureNotes: string[] = [];
   for (const plugin of plugins) {
@@ -2871,7 +2899,7 @@ async function resolveActiveContributors(
       plugin,
       (mod) => {
         if (typeof mod.hooks !== "function") throw new Error(`module exports no hooks factory`);
-        const supplied = mod.hooks({ root, defaults: DEFAULT_CONTRIBUTORS as unknown as readonly import("../core/pure.ts").PluginHookContributor[] });
+        const supplied = mod.hooks({ root, defaults: frozenDefaults });
         if (!Array.isArray(supplied)) throw new Error(`hooks() must return an array of HookContributors`);
         return supplied;
       },
@@ -2903,11 +2931,35 @@ async function resolveActiveContributors(
     }
   }
   if (failureNotes.length > 0) {
-    merged.push({
-      id: "plugin-hook-failures",
-      events: [event],
-      run: () => ({ advisory: failureNotes.join("\n") }),
-    });
+    if (TOOL_HOOKS.has(event) && session !== undefined) {
+      const prior = loadPluginWarned(root, session);
+      const fresh = failureNotes.filter((note) => !prior.has(note));
+      if (fresh.length > 0) {
+        merged.push({
+          id: "plugin-hook-failures",
+          events: [event],
+          run: () => ({
+            advisory: fresh.join("\n"),
+            commit: () => {
+              try {
+                const next = new Set(prior);
+                for (const note of fresh) next.add(note);
+                mkdirSync(join(root, PLUGIN_WARN_DIR), { recursive: true });
+                writeAtomically(pluginWarnPath(root, session), JSON.stringify([...next].sort()));
+              } catch {
+                // Transient cache write failure never blocks a tool hook.
+              }
+            },
+          }),
+        });
+      }
+    } else {
+      merged.push({
+        id: "plugin-hook-failures",
+        events: [event],
+        run: () => ({ advisory: failureNotes.join("\n") }),
+      });
+    }
   }
   return merged;
 }

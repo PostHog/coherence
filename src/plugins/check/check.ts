@@ -717,13 +717,24 @@ async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
           }
           checkedMethods.push("computeDelta");
         }
-        // Verify core owns and populates the hook cache when this plugin runs through analyzeBoundaries().
-        registerProjectPlugins(scratch, isDefault(plugin) ? [] : [plugin]);
-        forProject(scratch, () => {
-          analyzeBoundaries(scratch);
-        });
-        if (loadBoundaryCache(scratch) === undefined) {
+        // Configure the plugin through the scratch project's coherence.config.json (single source of truth)
+        // so `analyzeBoundaries` loads and executes the checked plugin instead of unregistering it.
+        const pluginEntry = isDefault(plugin) ? "bundled" : plugin.dir;
+        writeFileSync(
+          join(scratch, "coherence.config.json"),
+          JSON.stringify({ language: lang, plugins: { [plugin.name]: pluginEntry } }),
+        );
+        const liveReport = analyzeBoundaries(scratch);
+        const writtenCache = loadBoundaryCache(scratch);
+        if (writtenCache === undefined) {
           return { name: "boundaries", verdict: "fail", reason: `analyzeBoundaries() with plugin ${plugin.name} left no hook cache` };
+        }
+        if (writtenCache.unbaselined !== liveReport.unbaselined || writtenCache.cycles !== liveReport.cycles.length) {
+          return {
+            name: "boundaries",
+            verdict: "fail",
+            reason: `hook cache counts (unbaselined=${writtenCache.unbaselined}, cycles=${writtenCache.cycles}) disagree with plugin ${plugin.name}'s report (unbaselined=${liveReport.unbaselined}, cycles=${liveReport.cycles.length})`,
+          };
         }
         return { name: "boundaries", verdict: "pass", reason: `exercised ${checkedMethods.join(", ")} (${report.components.length} components, ${report.findings.length} findings) with core cache intact` };
       } finally {

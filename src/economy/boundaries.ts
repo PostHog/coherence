@@ -791,7 +791,16 @@ let activeCoreCacheSink: { root: string; cache?: BoundaryCache } | undefined;
 export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
   const root = resolve(rootGiven);
   const { report, cache } = computeCoreAnalysis(root, options);
-  if (activeCoreCacheSink !== undefined && activeCoreCacheSink.root === root) activeCoreCacheSink.cache = cache;
+  // Only capture a working-tree, baseline-aware core cache so a wrapper inspecting an alternate revision (`fileOverrides`) or raw view never poisons the working-tree hook cache.
+  if (
+    activeCoreCacheSink !== undefined &&
+    activeCoreCacheSink.root === root &&
+    activeCoreCacheSink.cache === undefined &&
+    options.fileOverrides === undefined &&
+    options.raw !== true
+  ) {
+    activeCoreCacheSink.cache = cache;
+  }
   return report;
 }
 

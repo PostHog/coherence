@@ -6,7 +6,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -603,7 +603,17 @@ test("hook plugins cannot silence enforcing built-in contributors, unknown hook 
       boomDir,
     );
     assert.equal(pre.exit, 0, pre.stderr);
-    assert.match(pre.stdout, /Hook plugin \\"boom\\" failed: hooks exploded/, "throwing hooks() must surface visibly");
+    assert.match(pre.stdout, /Hook plugin \\"boom\\" failed: hooks exploded/, "throwing hooks() must surface visibly on first tool call");
+    pre.commit?.();
+
+    // Second tool call in the same session does not re-spam the same plugin failure advisory.
+    const pre2 = await runHook(
+      "PreToolUse",
+      { cwd: boomDir, session_id: "s-boom", tool_name: "Write", tool_input: { file_path: join(boomDir, "src/a.ts"), content: "export const A = 3;\n" } },
+      boomDir,
+    );
+    assert.equal(pre2.exit, 0, pre2.stderr);
+    assert.doesNotMatch(pre2.stdout, /hooks exploded/, "plugin failure advisory must be deduplicated once per session on tool hooks");
 
     const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: boomDir, encoding: "utf8" }).trim();
     appendRun(boomDir, {
@@ -642,5 +652,95 @@ test("hook plugins cannot silence enforcing built-in contributors, unknown hook 
     assert.throws(() => readEnforcementConfig(multiDir), /provides declares multiple roles \(language, boundaries\)/);
   } finally {
     rmSync(multiDir, { recursive: true, force: true });
+  }
+});
+
+test("cold-process PreToolUse and PostToolUse with a delegating boundaries wrapper and no cache start parsers automatically without crashing, and hooks() receives frozen defaults", async () => {
+  // 1. Fresh child process (parsers NEVER pre-started) runs PreToolUse and PostToolUse with a wrapping boundaries plugin and NO cache.
+  const dir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { wrap: "./plugins/wrap" },
+    }),
+    "plugins/wrap/plugin.json": JSON.stringify({
+      name: "wrap",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      extends: "boundaries",
+      module: "./index.ts",
+    }),
+    "plugins/wrap/index.ts": [
+      "export default {",
+      "  boundaries(ctx) {",
+      "    const base = ctx.base;",
+      "    return {",
+      "      analyze: (r, o) => base.analyze(r, o),",
+      "      checkWrites: (r, w, c) => base.checkWrites(r, w, c),",
+      "    };",
+      "  },",
+      "};",
+    ].join("\n"),
+    "src/a/A.spec.md": "# A\n\nA.\n\n## layers\n\n- low: bottom\n\n## invariants\n",
+    "src/a/a.ts": "export const A = 1;\n",
+    "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+    "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
+  });
+  try {
+    const hookModule = join(process.cwd(), "src/lifecycle/hook.ts");
+    const target = join(dir, "src/a/a.ts");
+    const content = 'import { B } from "../b/b.ts";\nexport const A = B;\n';
+    for (const event of ["PreToolUse", "PostToolUse"] as const) {
+      invalidateBoundaryCache(dir);
+      if (event === "PostToolUse") writeFileSync(target, content);
+      else writeFileSync(target, "export const A = 1;\n");
+      const script = [
+        `import { runHook } from ${JSON.stringify(hookModule)};`,
+        `const res = await runHook(${JSON.stringify(event)}, { cwd: ${JSON.stringify(dir)}, session_id: "cold-1", tool_name: "Write", tool_input: { file_path: ${JSON.stringify(target)}, content: ${JSON.stringify(content)} } }, ${JSON.stringify(dir)});`,
+        "console.log(JSON.stringify(res));",
+      ].join("\n");
+      const child = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script], {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      });
+      assert.equal(child.status, 0, `cold-process ${event} must not crash with COHERENCE_PARSERS_NOT_STARTED:\n${child.stderr}`);
+      const parsed = JSON.parse(child.stdout.trim()) as { exit: number; stdout: string };
+      assert.equal(parsed.exit, 0);
+      assert.match(parsed.stdout, /Boundary \(cycle\): src\/a\/a\.ts -> src\/b\/b\.ts/, `cold-process ${event} must deliver boundary finding`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 2. hooks() receives a frozen defaults array whose entries are also frozen so mutating it fails rather than corrupting core contributors.
+  const freezeDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { mutator: "./plugins/mutator" },
+    }),
+    "plugins/mutator/plugin.json": JSON.stringify({
+      name: "mutator",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    "plugins/mutator/index.ts": [
+      "export default {",
+      "  hooks(ctx) {",
+      "    ctx.defaults.pop();",
+      "    return [];",
+      "  },",
+      "};",
+    ].join("\n"),
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+  });
+  try {
+    const start = await runHook("SessionStart", { cwd: freezeDir, session_id: "s-freeze" }, freezeDir);
+    assert.equal(start.exit, 0, start.stderr);
+    assert.match(start.stdout, /Hook plugin \\"mutator\\" failed:/, "mutating frozen defaults must fail visibly instead of corrupting DEFAULT_CONTRIBUTORS");
+  } finally {
+    rmSync(freezeDir, { recursive: true, force: true });
   }
 });
