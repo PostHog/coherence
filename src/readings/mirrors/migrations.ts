@@ -17,7 +17,7 @@
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "../../core/index.ts";
-import { adviceSyntaxForFile, canonicalFile, extractImports, formatMigrationImport, inScope, isIndexFile, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
+import { adviceSyntaxForFile, canonicalFile, extractImports, formatMigrationImport, inScope, isIndexFile, isSameFolderFacadeCaller, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
 import type { MigrationArrow, StackedMigration } from "./model.ts";
 
 export { formatMigrationImport };
@@ -770,7 +770,10 @@ export function annotateMigrationProgress(
       for (const idx of idxs) {
         const a = arrows[idx]!;
         if (!inScope(file, a.scope)) continue;
-        if (selfMod === fromMods.get(idx) || tMods?.has(selfMod) === true) continue;
+        const fromMod = fromMods.get(idx)!;
+        const [toMod] = splitImport(a.to);
+        if (selfMod === fromMod || tMods?.has(selfMod) === true) continue;
+        if (isSameFolderFacadeCaller(selfMod, fromMod, toMod, a.scope)) continue;
         remainingByIndex.get(idx)!.push(file);
       }
     }

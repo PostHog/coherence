@@ -78,6 +78,33 @@ export function splitImport(entry: string): [string, string] {
   return at < 0 ? [entry, ""] : [entry.slice(0, at), entry.slice(at + 2)];
 }
 
+function normalizeModPath(mod: string): string {
+  return mod.includes("::") ? mod.replace(/::/g, "/") : mod.includes("/") ? mod : mod.replace(/\./g, "/");
+}
+
+function moduleDir(mod: string): string {
+  const d = posix.dirname(normalizeModPath(mod));
+  return d === "." ? "" : d;
+}
+
+/**
+ * Whether `selfMod` is a same-folder sibling importing an internal/facade module
+ * in its own folder:
+ * - external callers migrated to the folder's barrel (`toMod` normalizes to `fromDir`),
+ *   where a sibling importing the barrel would introduce an intra-folder cycle; or
+ * - cross-folder callers migrated `fromMod` to a different folder (`toDir !== fromDir`)
+ *   under a wider scope (`scope !== fromDir`), while siblings keep using their local facade.
+ * Language-agnostic across `/`, `.`, and `::` module paths.
+ */
+export function isSameFolderFacadeCaller(selfMod: string, fromMod: string, toMod: string, scope: string): boolean {
+  const fromDir = moduleDir(fromMod);
+  if (fromDir === "" || moduleDir(selfMod) !== fromDir) return false;
+  const toNorm = normalizeModPath(toMod).replace(/\/(?:index|__init__|mod)$/, "");
+  if (toNorm === fromDir) return true;
+  const toDir = moduleDir(toMod);
+  return fromDir !== toDir && scope !== fromDir;
+}
+
 /** Whether `file` lies inside `scope` (an LCA folder prefix, or "" for project-wide). */
 export function inScope(file: string, scope: string): boolean {
   return scope === "" || file === scope || file.startsWith(`${scope}/`);

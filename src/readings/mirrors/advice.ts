@@ -23,7 +23,7 @@ export type { Advice, AdviceBoundaries, AdviceClass, AdviceIndex, AdviceRule, Ad
 import { globPattern } from "../../records/index.ts";
 import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
 import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
-import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, splitImport } from "./import-scan.ts";
+import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, isSameFolderFacadeCaller, splitImport } from "./import-scan.ts";
 import type { MigrationArrow } from "./model.ts";
 import type { MirrorAdviceInput, MirrorAdviceSyntax, MirrorsProvider } from "./plugin-types.ts";
 import { exactRegexKey, setKey } from "./predicates.ts";
@@ -747,6 +747,7 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
           const [fromMod] = splitImport(arrow.from);
           const [toMod, toSym] = splitImport(arrow.to);
           if (selfMod === fromMod || selfMod === toMod) continue;
+          if (isSameFolderFacadeCaller(selfMod, fromMod, toMod, arrow.scope)) continue;
           if (incomingImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
           const fromExternal = fromMod.startsWith("node:") || fromMod.startsWith("@") || !fromMod.includes("/");
           const targetInternal = syntax.hasProjectImport !== undefined && (arrow.targetFile !== undefined || (!toMod.startsWith("node:") && !toMod.startsWith("@") && toMod.includes("/")));

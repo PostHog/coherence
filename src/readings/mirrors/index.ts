@@ -29,6 +29,7 @@ export {
   type RestatementKind,
   type RestatementSite,
   type SetRef,
+  type StackedMigration,
   type Verdict,
 } from "./model.ts";
 
@@ -93,8 +94,30 @@ export {
   restatementCounts,
   restatementsText,
   surfaced,
+  unfinishedCallerCount,
   type ProposedPair,
 } from "./policy.ts";
+
+export {
+  adviceMigrationsOf,
+  annotateMigrationProgress,
+  detectStackedMigrations,
+  mineMigrations,
+  parseGitMigrationLog,
+  readMigrations,
+  trackedModulesOf,
+  tsAliasesOf,
+} from "./migrations.ts";
+
+export {
+  extractImports,
+  formatMigrationImport,
+  inScope,
+  isSameFolderFacadeCaller,
+  isSameLogicalSymbol,
+  lcaFolder,
+  splitImport,
+} from "./import-scan.ts";
 
 export {
   MIRRORS_DIR,

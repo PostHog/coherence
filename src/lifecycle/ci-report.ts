@@ -73,7 +73,7 @@ export interface CoherenceDelta {
   gravityWells?: MetricDelta;
   restatements?: MetricDelta;
   unfinishedMigrations?: { arrows: number; remaining: number; stacked: number };
-  maxChangedFanOut?: { file: string; components: number };
+  maxFanOutIncrease?: { file: string; before: number; after: number };
 }
 
 export interface ProjectReport {
@@ -350,8 +350,9 @@ function formatCoherenceDeltaLines(delta: CoherenceDelta): string[] {
     const m = delta.unfinishedMigrations;
     out.push(`- Unfinished migrations: ${plural(m.arrows, "arrow")} (${plural(m.remaining, "caller")} left${m.stacked === 0 ? "" : `, ${m.stacked} stacked`})`);
   }
-  if (delta.maxChangedFanOut !== undefined) {
-    out.push(`- Highest cross-component fan-out changed: ${code(delta.maxChangedFanOut.file)} (${plural(delta.maxChangedFanOut.components, "component")})`);
+  if (delta.maxFanOutIncrease !== undefined) {
+    const f = delta.maxFanOutIncrease;
+    out.push(`- Cross-component fan-out increased: ${code(f.file)} (${f.before} → ${f.after} components, +${f.after - f.before})`);
   }
   return out;
 }
@@ -550,7 +551,7 @@ export async function readCoherenceDelta(
         delta.boundaryFindings = bDelta.findings;
         delta.cycles = bDelta.cycles;
         delta.gravityWells = bDelta.gravityWells;
-        if (bDelta.maxChangedFanOut !== undefined) delta.maxChangedFanOut = bDelta.maxChangedFanOut;
+        if (bDelta.maxFanOutIncrease !== undefined) delta.maxFanOutIncrease = bDelta.maxFanOutIncrease;
         hasAny = true;
       }
     } catch {

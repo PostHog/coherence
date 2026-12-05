@@ -111,7 +111,7 @@ import { cacheDir } from "../records/index.ts";
 import { mirrorBlock, refreshMirrorsInBackground } from "../readings/mirrors/recorded.ts";
 import type { GapState } from "../readings/scope/gaps.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
-import { namesWrittenFiles, writerNaming, writtenNames, writtenTexts } from "./host-tools.ts";
+import { applyWrittenEdit, namesWrittenFiles, writerNaming, writtenEditSpecs, writtenNames, writtenTexts } from "./host-tools.ts";
 import { earlierHookLines, OWN_CLI, versionBlock } from "./version.ts";
 import { cliArgs } from "../core/index.ts";
 import { fileStemOf } from "../core/index.ts";
@@ -610,7 +610,7 @@ export async function boundaryBeforeWrite(
   const targetNames = raw.length > 0 ? raw.map((r) => r.name) : writtenPaths(input, host);
   if (targetNames.length === 0) return { text: "", commit: () => {} };
   try {
-    const { checkBoundaryWrites, formatWriteBoundaryFindings, hubContextForSession, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    const { checkBoundaryWrites, formatWriteBoundaryFindings, hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
     const cache = loadBoundaryCache(root);
     if (cache === undefined || cache.components.length < 2) return { text: "", commit: () => {} };
     const projectTargets = [...new Set(
@@ -620,7 +620,6 @@ export async function boundaryBeforeWrite(
         return [relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/")];
       }),
     )];
-    const hub = session === undefined ? { text: "", commit: () => {} } : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache);
     const writes = raw.flatMap(({ name, text }) => {
       const absolute = resolve(host, name);
       if (!within(root, absolute)) return [];
@@ -633,9 +632,57 @@ export async function boundaryBeforeWrite(
       }
       return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
     });
-    let boundaryText = "";
-    if (writes.length > 0 && writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined)) {
+    const existingByFile = new Map(writes.flatMap((w) => (w.existing === undefined ? [] : [[w.file, w.existing] as const])));
+    const needsBoundaryParse = writes.length > 0 && writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined);
+    const cleanFacadeTargets =
+      session === undefined || cache.hubs === undefined
+        ? []
+        : projectTargets.filter((file) => {
+            const hub = cache.hubs![file];
+            return hub !== undefined && isCleanFacadeHub(hub) && languageOfFile(file, cache.languages) !== undefined;
+          });
+    let parsersReady = false;
+    if (needsBoundaryParse || cleanFacadeTargets.length > 0) {
       await startParsers();
+      parsersReady = true;
+    }
+    const breakingExportFiles = new Set<string>();
+    if (parsersReady && cleanFacadeTargets.length > 0) {
+      const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
+      for (const spec of writtenEditSpecs(input)) {
+        const absolute = resolve(host, spec.name);
+        if (!within(root, absolute)) continue;
+        const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+        specsByFile.set(file, spec);
+      }
+      for (const file of cleanFacadeTargets) {
+        const spec = specsByFile.get(file);
+        const lang = languageOfFile(file, cache.languages);
+        if (spec === undefined || lang === undefined) continue;
+        const existing = existingByFile.get(file) ?? (() => {
+          try {
+            return readFileSync(resolve(root, file), "utf8");
+          } catch {
+            return undefined;
+          }
+        })();
+        if (existing === undefined) continue;
+        const projected = applyWrittenEdit(existing, spec);
+        if (projected !== undefined) {
+          if (hasBreakingExportEdit(root, file, existing, projected, lang)) breakingExportFiles.add(file);
+        } else if (spec.replacements !== undefined && spec.replacements.length > 0) {
+          const oldCombined = spec.replacements.map((r) => r.oldText).join("\n");
+          const newCombined = spec.replacements.map((r) => r.newText).join("\n");
+          if (hasBreakingExportEdit(root, file, oldCombined, newCombined, lang)) breakingExportFiles.add(file);
+        }
+      }
+    }
+    const hub =
+      session === undefined
+        ? { text: "", commit: () => {} }
+        : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
+    let boundaryText = "";
+    if (needsBoundaryParse) {
       const findings = checkBoundaryWrites(root, writes, cache);
       boundaryText = formatWriteBoundaryFindings(findings);
     }

@@ -723,7 +723,7 @@ test("ci report renders advisory Coherence delta for boundary, restatement, migr
         delta: {
           base: "abcdef123456",
           unfinishedMigrations: { arrows: 2, remaining: 5, stacked: 1 },
-          maxChangedFanOut: { file: "src/hub.ts", components: 4 },
+          maxFanOutIncrease: { file: "src/hub.ts", before: 2, after: 4 },
         },
       },
     ],
@@ -731,5 +731,5 @@ test("ci report renders advisory Coherence delta for boundary, restatement, migr
     undefined,
   );
   assert.match(rendered.markdown, /- Unfinished migrations: 2 arrows \(5 callers left, 1 stacked\)/);
-  assert.match(rendered.markdown, /- Highest cross-component fan-out changed: `src\/hub\.ts` \(4 components\)/);
+  assert.match(rendered.markdown, /- Cross-component fan-out increased: `src\/hub\.ts` \(2 → 4 components, \+2\)/);
 });

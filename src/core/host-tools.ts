@@ -129,3 +129,90 @@ export function writtenTexts(input: ToolEvent): { name: string; text: string }[]
   }
   return texts.length === 0 ? [] : [{ name, text: texts.join("\n") }];
 }
+
+/** Structured write intent extracted from a writing tool event, for projecting post-edit file content without running the tool. */
+export interface WrittenEditSpec {
+  name: string;
+  /** Complete new file content when the tool replaces the whole file. */
+  fullText?: string;
+  /** Targeted string replacements when the tool edits slices of an existing file. */
+  replacements?: { oldText: string; newText: string; replaceAll?: boolean }[];
+}
+
+function pairOf(obj: Record<string, unknown>): { oldText: string; newText: string; replaceAll?: boolean } | undefined {
+  const oldText = [obj["old_string"], obj["oldString"], obj["Target"], obj["TargetContent"]].find((v): v is string => typeof v === "string");
+  const newText = [obj["new_string"], obj["newString"], obj["Replacement"], obj["ReplacementContent"]].find((v): v is string => typeof v === "string");
+  if (oldText === undefined || newText === undefined) return undefined;
+  return { oldText, newText, ...(obj["replace_all"] === true ? { replaceAll: true } : {}) };
+}
+
+/**
+ * Extract structured write/edit specs from a PreToolUse event so callers can
+ * project post-edit file content against an existing file on disk (e.g. to check
+ * whether an edit removes or renames an exported declaration). Words only.
+ */
+export function writtenEditSpecs(input: ToolEvent): WrittenEditSpec[] {
+  const naming = writerNaming(input.tool_name);
+  const record = typeof input.tool_input === "object" && input.tool_input !== null ? (input.tool_input as Record<string, unknown>) : {};
+  if (naming === "patch") {
+    const patch = typeof input.tool_input === "string" ? input.tool_input : [record["patch"], record["input"], record["command"]].find((v): v is string => typeof v === "string");
+    if (patch === undefined) return [];
+    const out: WrittenEditSpec[] = [];
+    let current: { name: string; added: string[]; removed: string[]; isAdd: boolean } | undefined;
+    const flush = (): void => {
+      if (current === undefined) return;
+      if (current.isAdd) out.push({ name: current.name, fullText: current.added.join("\n") });
+      else if (current.removed.length > 0 || current.added.length > 0) {
+        out.push({ name: current.name, replacements: [{ oldText: current.removed.join("\n"), newText: current.added.join("\n") }] });
+      }
+    };
+    for (const line of patch.split("\n")) {
+      const head = /^\*\*\* (Add File|Update File|Move to): (.+)$/.exec(line);
+      if (head !== null) {
+        flush();
+        current = { name: head[2]!.trim(), added: [], removed: [], isAdd: head[1] === "Add File" };
+      } else if (current !== undefined) {
+        if (line.startsWith("+")) current.added.push(line.slice(1));
+        else if (line.startsWith("-")) current.removed.push(line.slice(1));
+      }
+    }
+    flush();
+    return out;
+  }
+  if (naming === undefined || naming === "command") return [];
+  const name = record[naming];
+  if (typeof name !== "string" || name === "") return [];
+  const replacements: { oldText: string; newText: string; replaceAll?: boolean }[] = [];
+  const single = pairOf(record);
+  if (single !== undefined) replacements.push(single);
+  for (const key of ["edits", "Edits", "ReplacementChunks"]) {
+    const edits = record[key];
+    if (!Array.isArray(edits)) continue;
+    for (const e of edits) {
+      if (typeof e !== "object" || e === null) continue;
+      const p = pairOf(e as Record<string, unknown>);
+      if (p !== undefined) replacements.push(p);
+    }
+  }
+  if (replacements.length > 0) return [{ name, replacements }];
+  const fullText = [record["content"], record["Content"], record["CodeContent"], record["text"]].find((v): v is string => typeof v === "string");
+  if (fullText !== undefined) return [{ name, fullText }];
+  return [];
+}
+
+/**
+ * Project the resulting file text after applying `spec` to `existing`.
+ * Returns `undefined` when targeted replacements cannot be matched into `existing`.
+ */
+export function applyWrittenEdit(existing: string, spec: WrittenEditSpec): string | undefined {
+  if (spec.fullText !== undefined) return spec.fullText;
+  if (spec.replacements === undefined || spec.replacements.length === 0) return undefined;
+  let out = existing;
+  let matched = false;
+  for (const r of spec.replacements) {
+    if (r.oldText === "" || !out.includes(r.oldText)) continue;
+    out = r.replaceAll === true ? out.split(r.oldText).join(r.newText) : out.replace(r.oldText, r.newText);
+    matched = true;
+  }
+  return matched ? out : undefined;
+}

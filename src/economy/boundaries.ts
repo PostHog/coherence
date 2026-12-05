@@ -29,7 +29,7 @@ import { decide } from "../journal/verbs.ts";
 import { languageDataTable } from "../plugins/languages.ts";
 import type { LayerDeclaration } from "../spec/grammar.ts";
 import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
-import { componentOf, importsOf, isTest, sourceFiles } from "./source.ts";
+import { componentOf, declarationsOf, importsOf, isTest, sourceFiles } from "./source.ts";
 
 /** What languages a boundary reading scanned and which declared languages it skipped. */
 export interface BoundaryLanguagesRead {
@@ -105,7 +105,7 @@ export interface BoundaryReport {
   gravityWells: GravityWell[];
   /** Large components holding multiple weakly-connected internal clusters. */
   splitClusters: SplitCluster[];
-  /** Cross-component fan-out per file (distinct other components imported) for files importing >= 2 other components. */
+  /** Cross-component fan-out per file (distinct other components imported) for files importing >= 1 other component. */
   fileFanOut?: Record<string, number>;
 }
 
@@ -140,7 +140,7 @@ export const BASELINE_FILE = ".coherence/journal/boundaries-baseline.json";
 const BASELINE_VERSION = 1;
 const CACHE_FILE = join(".coherence", "cache", "boundaries.json");
 const HUB_NUDGE_DIR = join(".coherence", "cache", "hub-nudged");
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 
 export interface CachedHub {
   component: string;
@@ -151,6 +151,10 @@ export interface CachedHub {
   callerFiles: string[];
   externalFiles: number;
   inCycle: boolean;
+  /** True when this file is part of its component's declared `exposes:` surface. */
+  isExposed?: boolean;
+  /** True when this file's component lives in a declared bottom layer (`allows: []`). */
+  isBottomLayer?: boolean;
 }
 
 export interface HubContextNudge {
@@ -161,6 +165,8 @@ export interface HubContextNudge {
   callerFiles: string[];
   externalFiles: number;
   inCycle: boolean;
+  /** True when the incoming edit removes or renames an existing exported declaration on a clean facade hub. */
+  breakingExport?: boolean;
 }
 
 export interface BoundaryCache {
@@ -773,6 +779,8 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
         }
       }
     }
+    const isExposed = exposedByFolder.get(owner.folder)?.has(file) === true;
+    const isBottomLayer = owner.layer !== undefined && (allowsByLayer.get(owner.layer)?.size ?? -1) === 0;
     hubs[file] = {
       component: owner.folder,
       ...(owner.specPath === undefined || owner.specPath === "" ? {} : { specFile: owner.specPath }),
@@ -780,10 +788,11 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
       callerFiles: picked,
       externalFiles: stats.files.size,
       inCycle,
+      ...(isExposed ? { isExposed: true } : {}),
+      ...(isBottomLayer ? { isBottomLayer: true } : {}),
     };
     if (stats.comps.size < GRAVITY_WELL_FAN_IN) continue;
-    if (exposedByFolder.get(owner.folder)?.has(file)) continue;
-    if (owner.layer !== undefined && (allowsByLayer.get(owner.layer)?.size ?? -1) === 0) continue;
+    if (isExposed || isBottomLayer) continue;
     gravityWells.push({
       file,
       component: owner.folder,
@@ -796,7 +805,7 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
   gravityWells.sort((a, b) => Number(b.inCycle) - Number(a.inCycle) || b.callers.length - a.callers.length || a.file.localeCompare(b.file));
   const fileFanOut: Record<string, number> = {};
   for (const [f, comps] of [...fileExternalComps.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-    if (comps.size >= 2) fileFanOut[f] = comps.size;
+    if (comps.size >= 1) fileFanOut[f] = comps.size;
   }
 
   // 5. Split clusters (god-folder cohesion).
@@ -1119,16 +1128,51 @@ export function formatWriteBoundaryFindings(findings: readonly BoundaryFinding[]
 }
 
 /**
+ * Language-agnostic breaking export check: returns true when `afterText` removes
+ * or renames an exported top-level declaration present in `existing` (via each
+ * language plugin's parser `declarationsOf`), or drops a named re-exported symbol
+ * from a pure re-export barrel (via `importsOf`, e.g. `index.ts`, `__init__.py`).
+ */
+export function hasBreakingExportEdit(
+  rootGiven: string,
+  file: string,
+  existing: string,
+  afterText: string,
+  language: string,
+): boolean {
+  const beforeDecls = declarationsOf(existing, language).filter((d) => d.exported);
+  const afterDecls = new Set(declarationsOf(afterText, language).filter((d) => d.exported).map((d) => d.name));
+  if (beforeDecls.some((d) => !afterDecls.has(d.name))) return true;
+  if (beforeDecls.length === 0) {
+    const root = resolve(rootGiven);
+    const beforeImports = importsOf(root, file, existing, language).filter((i) => i.name !== undefined);
+    if (beforeImports.length > 0) {
+      const afterImports = new Set(importsOf(root, file, afterText, language).map((i) => `${i.name ?? "*"} ${i.module}`));
+      if (beforeImports.some((i) => !afterImports.has(`${i.name} ${i.module}`))) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a cached hub is a clean exposed or bottom-layer facade (not in a component cycle). */
+export function isCleanFacadeHub(hub: CachedHub): boolean {
+  return !hub.inCycle && (hub.isExposed === true || hub.isBottomLayer === true);
+}
+
+/**
  * Pre-edit hub context check: when an edit targets a high-fan-in hub file
- * (imported by >= GRAVITY_WELL_FAN_IN other components) and the session has read
- * neither its component spec nor any external caller, return an advisory nudge.
- * Pure over the cached hub table and the session's read-file set (0 ms, no parser).
+ * and the session has read neither its component spec nor any external caller,
+ * return an advisory nudge.
+ * Clean exposed/bottom-layer facades stay silent on routine additive/body edits
+ * and only nudge when `breakingExportFiles` flags an export removal or rename;
+ * cyclic hubs and non-exposed non-bottom hubs always nudge if unread.
  */
 export function checkHubContextBeforeWrite(
   files: readonly string[],
   readFiles: ReadonlySet<string>,
   cache: BoundaryCache | undefined,
   alreadyNudged?: ReadonlySet<string>,
+  breakingExportFiles?: ReadonlySet<string>,
 ): HubContextNudge[] {
   if (cache?.hubs === undefined) return [];
   const out: HubContextNudge[] = [];
@@ -1137,6 +1181,8 @@ export function checkHubContextBeforeWrite(
     if (seen.has(file) || alreadyNudged?.has(file) === true) continue;
     const hub = cache.hubs[file];
     if (hub === undefined) continue;
+    const breakingExport = breakingExportFiles?.has(file) === true;
+    if (isCleanFacadeHub(hub) && !breakingExport) continue;
     const specRead = hub.specFile !== undefined && readFiles.has(hub.specFile);
     const callerRead =
       hub.callerFiles.some((f) => readFiles.has(f)) ||
@@ -1155,6 +1201,7 @@ export function checkHubContextBeforeWrite(
       callerFiles: hub.callerFiles,
       externalFiles: hub.externalFiles,
       inCycle: hub.inCycle,
+      ...(breakingExport ? { breakingExport: true } : {}),
     });
   }
   return out;
@@ -1169,7 +1216,8 @@ export function formatHubContextNudges(nudges: readonly HubContextNudge[]): stri
       const sample = n.callerFiles.slice(0, 3).join(", ");
       const readTargets = [n.specFile, sample === "" ? undefined : `a caller (${sample})`].filter((x): x is string => x !== undefined).join(" or ");
       const cycleNote = n.inCycle ? ", in a component cycle" : "";
-      return `Hub context (advisory): ${n.file} is imported by ${n.callers.length} component${n.callers.length === 1 ? "" : "s"} (${n.externalFiles} external file${n.externalFiles === 1 ? "" : "s"}${cycleNote}). This session has not read ${readTargets || "its callers"} yet — consider reading before editing to avoid unintended coupling.`;
+      const lead = n.breakingExport === true ? `removes or renames an exported symbol and is imported by` : `is imported by`;
+      return `Hub context (advisory): ${n.file} ${lead} ${n.callers.length} component${n.callers.length === 1 ? "" : "s"} (${n.externalFiles} external file${n.externalFiles === 1 ? "" : "s"}${cycleNote}). This session has not read ${readTargets || "its callers"} yet — consider reading before editing to avoid unintended coupling.`;
     })
     .join("\n");
 }
@@ -1199,13 +1247,14 @@ export function hubContextForSession(
   files: readonly string[],
   readFiles: ReadonlySet<string>,
   cacheGiven?: BoundaryCache,
+  breakingExportFiles?: ReadonlySet<string>,
 ): { text: string; commit: () => void } {
   if (session === undefined || files.length === 0) return { text: "", commit: () => {} };
   const root = resolve(rootGiven);
   const cache = cacheGiven ?? loadBoundaryCache(root);
   if (cache?.hubs === undefined) return { text: "", commit: () => {} };
   const prior = loadHubNudged(root, session);
-  const nudges = checkHubContextBeforeWrite(files, readFiles, cache, prior);
+  const nudges = checkHubContextBeforeWrite(files, readFiles, cache, prior, breakingExportFiles);
   if (nudges.length === 0) return { text: "", commit: () => {} };
   const text = formatHubContextNudges(nudges);
   const commit = (): void => {
@@ -1233,8 +1282,8 @@ export interface BoundaryDelta {
   findings: MetricDelta;
   cycles: MetricDelta;
   gravityWells: MetricDelta;
-  /** Highest cross-component fan-out among files changed since `base` (present when >= 3). */
-  maxChangedFanOut?: { file: string; components: number };
+  /** Largest cross-component fan-out increase among non-composer changed files (present when fan-out increased to >= GRAVITY_WELL_FAN_IN). */
+  maxFanOutIncrease?: { file: string; before: number; after: number };
 }
 
 function readFileAtRev(root: string, rev: string, file: string): string | null {
@@ -1317,12 +1366,33 @@ export function computeBoundaryDelta(
       ? headReport
       : analyzeBoundaries(root, { ...baseOpts, fileOverrides: overrides });
 
-  let maxChangedFanOut: { file: string; components: number } | undefined;
+  const importedLayers = new Set<string>(headReport.layers.flatMap((l) => l.allows));
+  const topLayerNames = new Set<string>(
+    headReport.layers.filter((l) => l.allows.length > 0 && !importedLayers.has(l.name)).map((l) => l.name),
+  );
+  const isTopComposer = (file: string): boolean => {
+    const comp = owningComponent(headReport.components, file);
+    if (comp === undefined) return false;
+    if (comp.folder === ".") return true;
+    return comp.layer !== undefined && topLayerNames.has(comp.layer);
+  };
+
+  let maxFanOutIncrease: { file: string; before: number; after: number } | undefined;
   if (headReport.fileFanOut !== undefined) {
     for (const file of changedFiles) {
-      const n = headReport.fileFanOut[file];
-      if (n !== undefined && n >= GRAVITY_WELL_FAN_IN && (maxChangedFanOut === undefined || n > maxChangedFanOut.components || (n === maxChangedFanOut.components && file < maxChangedFanOut.file))) {
-        maxChangedFanOut = { file, components: n };
+      if (isTopComposer(file)) continue;
+      const after = headReport.fileFanOut[file] ?? 0;
+      const before = baseReport.fileFanOut?.[file] ?? 0;
+      const diff = after - before;
+      if (diff <= 0 || after < GRAVITY_WELL_FAN_IN) continue;
+      const prevDiff = maxFanOutIncrease === undefined ? -1 : maxFanOutIncrease.after - maxFanOutIncrease.before;
+      if (
+        maxFanOutIncrease === undefined ||
+        diff > prevDiff ||
+        (diff === prevDiff && after > maxFanOutIncrease.after) ||
+        (diff === prevDiff && after === maxFanOutIncrease.after && file < maxFanOutIncrease.file)
+      ) {
+        maxFanOutIncrease = { file, before, after };
       }
     }
   }
@@ -1331,7 +1401,7 @@ export function computeBoundaryDelta(
     findings: { before: baseReport.unbaselined, after: headReport.unbaselined },
     cycles: { before: baseReport.cycles.length, after: headReport.cycles.length },
     gravityWells: { before: baseReport.gravityWells.length, after: headReport.gravityWells.length },
-    ...(maxChangedFanOut === undefined ? {} : { maxChangedFanOut }),
+    ...(maxFanOutIncrease === undefined ? {} : { maxFanOutIncrease }),
   };
 }
 
@@ -1347,8 +1417,9 @@ export function formatBoundaryDelta(delta: BoundaryDelta): string {
     `cycles ${signedDelta(delta.cycles)}`,
     `gravity wells ${signedDelta(delta.gravityWells)}`,
   ];
-  if (delta.maxChangedFanOut !== undefined) {
-    parts.push(`max changed fan-out: ${delta.maxChangedFanOut.file} (${delta.maxChangedFanOut.components} components)`);
+  if (delta.maxFanOutIncrease !== undefined) {
+    const f = delta.maxFanOutIncrease;
+    parts.push(`fan-out increase: ${f.file} (${f.before} -> ${f.after} components, +${f.after - f.before})`);
   }
   return `delta vs ${delta.base.slice(0, 7)}: ${parts.join(" | ")}`;
 }

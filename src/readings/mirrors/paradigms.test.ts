@@ -649,3 +649,43 @@ test("unfinished migration progress, stacked chains/forks, orient summary, and n
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("unfinished migration progress excludes same-folder barrel and local-facade siblings while keeping cross-folder callers", () => {
+  const baseArrow = {
+    language: "ts",
+    sameSymbol: true,
+    files: 4,
+    commits: ["aaa1111"],
+    directionality: 1,
+    netDelta: -4,
+    scope: "src",
+    liveSource: true,
+    liveTarget: true,
+  };
+  const arrows = [
+    // Barrel promotion: external callers moved from src/journal/store to src/journal (index.ts).
+    { ...baseArrow, from: "src/journal/store::loadJournal", to: "src/journal::loadJournal", targetFile: "src/journal/index.ts" },
+    // Local facade: external callers moved from src/economy/source to src/adapters/source.
+    { ...baseArrow, from: "src/economy/source::importsOf", to: "src/adapters/source::importsOf", targetFile: "src/adapters/source.ts" },
+  ];
+  const texts = new Map<string, string>([
+    ["src/journal/store.ts", "export function loadJournal() {}\n"],
+    ["src/journal/index.ts", 'export { loadJournal } from "./store.ts";\n'],
+    // Sibling inside src/journal importing ./store.ts MUST NOT be counted (importing ./index.ts would cycle).
+    ["src/journal/verbs.ts", 'import { loadJournal } from "./store.ts";\nexport const v = loadJournal;\n'],
+    // Cross-folder caller importing ../journal/store.ts MUST be counted.
+    ["src/lexicon/work.ts", 'import { loadJournal } from "../journal/store.ts";\nexport const w = loadJournal;\n'],
+    ["src/adapters/source.ts", "export function importsOf() {}\n"],
+    ["src/economy/source.ts", 'export { importsOf } from "../adapters/source.ts";\n'],
+    // Sibling inside src/economy importing local facade ./source.ts is excluded when scope spans multiple folders.
+    ["src/economy/closure.ts", 'import { importsOf } from "./source.ts";\nexport const c = importsOf;\n'],
+    // Cross-folder caller importing ../economy/source.ts MUST be counted.
+    ["src/spec/check.ts", 'import { importsOf } from "../economy/source.ts";\nexport const s = importsOf;\n'],
+  ]);
+
+  const annotated = annotateMigrationProgress(arrows, texts);
+  assert.equal(annotated[0]!.remaining, 1, "barrel promotion skips sibling src/journal/verbs.ts and keeps cross-folder src/lexicon/work.ts");
+  assert.deepEqual(annotated[0]!.remainingFiles, ["src/lexicon/work.ts"]);
+  assert.equal(annotated[1]!.remaining, 1, "local facade skips sibling src/economy/closure.ts and keeps cross-folder src/spec/check.ts");
+  assert.deepEqual(annotated[1]!.remainingFiles, ["src/spec/check.ts"]);
+});

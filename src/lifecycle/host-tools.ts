@@ -19,8 +19,11 @@ export {
   writerNaming,
   writersUnmatched,
   writtenTexts,
+  writtenEditSpecs,
+  applyWrittenEdit,
   type Naming,
   type ToolEvent,
+  type WrittenEditSpec,
 } from "../core/pure.ts";
 
 /**
