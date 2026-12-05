@@ -20,8 +20,9 @@ import { join, posix } from "node:path";
 import type * as TS from "typescript";
 import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import { isSourceFile, isTest } from "../adapters/source.ts";
+import { defaultLanguage, languageOfFile } from "../plugins/languages.ts";
 import { typescriptCompiler } from "../plugins/specifiers.ts";
-import { loadJournal, readEnforcementConfig } from "../records/index.ts";
+import { isStoreFile, loadJournal, readEnforcementConfig, recordTexts, storeOfPath } from "../records/index.ts";
 import type { SpecModel } from "./model.ts";
 
 /** Minimum net new exported runtime symbols in one component to flag advisory spec-coverage drift. */
@@ -60,10 +61,14 @@ interface NumstatEntry {
   newPath: string;
 }
 
-const TS_JS_EXT = /\.(?:[cm]?[tj]sx?)$/;
 const EXTRA_TEST_PATH = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:Test|Tests|Spec)\.(?:kt|java|swift)$|_spec\.rb$/;
 const DEFAULT_IGNORED_PATH =
   /(?:^|\/)(?:fixtures?|__fixtures__|__mocks__|testdata|generated|__generated__)(?:\/|$)|\.(?:generated|g)\.[^/.]+$/i;
+
+function isDefaultLanguageFile(file: string): boolean {
+  const lang = defaultLanguage();
+  return languageOfFile(file, [lang]) === lang;
+}
 
 function normalizeRel(file: string): string {
   return file.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -174,7 +179,7 @@ function hasExportModifier(ts: typeof TS, node: TS.Node): boolean {
 /** Runtime exported symbol names declared at top level of a source file (lazy TypeScript AST with regex fallback). */
 export function exportedRuntimeNames(file: string, text: string, tsOverride?: typeof TS | null): Set<string> {
   const out = new Set<string>();
-  if (TS_JS_EXT.test(file)) {
+  if (isDefaultLanguageFile(file)) {
     const ts = tsOverride === undefined ? tryTypescript() : tsOverride ?? undefined;
     if (ts !== undefined) {
       const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
@@ -264,11 +269,11 @@ export function decisionsCoveringComponents(
     if (options.changedFiles !== undefined) {
       const journalFiles = options.changedFiles
         .map(normalizeRel)
-        .filter((f) => f.startsWith(".coherence/journal/") && f.endsWith(".jsonl"));
+        .filter((f) => storeOfPath(f) === "journal" && isStoreFile(f));
       for (const rel of journalFiles) {
         const text = readDiskText(root, rel);
         if (text === undefined) continue;
-        for (const line of text.split(/\r?\n/)) {
+        for (const line of recordTexts(text)) {
           if (line.trim() === "") continue;
           try {
             const parsed = JSON.parse(line) as { kind?: unknown; about?: unknown };
