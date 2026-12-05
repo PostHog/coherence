@@ -699,6 +699,27 @@ test("unfinished migration progress excludes same-folder barrel and local-facade
   assert.equal(annotated[2]!.remaining, 1, "non-facade module still counts same-folder sibling src/legacy/sibling.ts as unfinished");
   assert.deepEqual(annotated[2]!.remainingFiles, ["src/legacy/sibling.ts"]);
 
+  // Namespace re-export (`export * as ns from`) is recognized as a delegating facade shim via language plugin `extractReExports`.
+  const nsFiles = new Map<string, string>([
+    ["src/legacy/ns-facade.ts", 'export * as modernNs from "../modern/ns-target.ts";\n'],
+    ["src/legacy/sibling.ts", 'import { modernNs } from "./ns-facade.ts";\nexport const n = modernNs;\n'],
+  ]);
+  const nsArrow = {
+    from: "src/legacy/ns-facade::modernNs",
+    to: "src/modern/ns-target::modernNs",
+    language: "ts",
+    sameSymbol: true,
+    files: 4,
+    commits: ["eee5555"],
+    directionality: 1,
+    netDelta: -4,
+    scope: "src",
+    liveSource: true,
+    liveTarget: true,
+  };
+  const [nsAnnotated] = annotateMigrationProgress([nsArrow], nsFiles);
+  assert.equal(nsAnnotated!.remaining, 0, "namespace re-export facade (export * as ns from) must skip same-folder sibling");
+
   // Partial Edit snippet that adds the new import without removing the old import elsewhere in the file
   // must NOT falsely trigger the near-finished migration nudge when projected postEditText still imports `from`.
   const dir = mkdtempSync(join(tmpdir(), "coherence-partial-nudge-"));

@@ -102,22 +102,22 @@ export function isSameFolderBarrelCaller(selfMod: string, fromMod: string, toMod
 
 /**
  * Whether `fromFile`'s actual source text delegates to `toMod` — either by
- * importing `toMod` (detected language-agnostically via `extractImports`) or
- * via a relative `export ... from "<spec>"` re-export shim resolving to `toMod`.
+ * importing `toMod` (via the language plugin's `extractImports`) or by
+ * re-exporting `toMod` (via the language plugin's optional `extractReExports`).
  */
 export function fileDelegatesToTarget(fromFile: string, fromText: string, toMod: string): boolean {
   const toNorm = normalizeModPath(toMod).replace(/\/(?:index|__init__|mod)$/, "");
+  const matchesTarget = (mod: string): boolean =>
+    mod === toMod || normalizeModPath(mod).replace(/\/(?:index|__init__|mod)$/, "") === toNorm;
   for (const imp of extractImports(fromFile, fromText)) {
     const [mod] = splitImport(imp);
-    if (mod === toMod || normalizeModPath(mod).replace(/\/(?:index|__init__|mod)$/, "") === toNorm) return true;
+    if (matchesTarget(mod)) return true;
   }
-  const fromDir = posix.dirname(fromFile);
-  for (const m of fromText.matchAll(/\bexport\s+(?:\*|\{[\s\S]*?\})\s+from\s+["']([^"']+)["']/g)) {
-    const spec = m[1]!;
-    if (!spec.startsWith(".")) continue;
-    const joined = posix.normalize(fromDir === "." ? spec : posix.join(fromDir, spec));
-    const canon = canonicalFile(joined) ?? joined.replace(/\.[^/.]+$/, "").replace(/\/index$/, "");
-    if (canon === toMod || normalizeModPath(canon).replace(/\/(?:index|__init__|mod)$/, "") === toNorm) return true;
+  const reExports = adviceSyntaxForFile(fromFile)?.syntax.extractReExports?.(fromFile, fromText);
+  if (reExports !== undefined) {
+    for (const mod of reExports) {
+      if (matchesTarget(mod)) return true;
+    }
   }
   return false;
 }

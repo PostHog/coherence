@@ -545,6 +545,12 @@ export interface MirrorAdviceSyntax {
   extractLists?(code: string): AdviceListMatch[];
   /** Extract canonical `"<module>::<symbol>"` value imports from file text. */
   extractImports(file: string, text: string): Set<string>;
+  /**
+   * Optional: extract canonical target module paths re-exported by `file` when
+   * the language has separate re-export syntax not returned by `extractImports`
+   * (e.g. TypeScript `export { ... } from`, `export * from`, `export * as ns from`).
+   */
+  extractReExports?(file: string, text: string): Set<string>;
   /** Canonical module identifier for a tracked file. */
   canonicalFile(file: string): string;
   /** Whether a tracked file is a package/module index file. */

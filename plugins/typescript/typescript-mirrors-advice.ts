@@ -16,6 +16,7 @@ const QUOTED = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const LIST = /\[\s*((?:(["'])(?:\\.|(?!\2)[^\\\n])*\2\s*,\s*){2,}(["'])(?:\\.|(?!\3)[^\\\n])*\3\s*,?)\s*\]/g;
 const REGEX_LITERAL = /(?:^|=>|[=(,:!&|?{;[]|return|\n)\s*\/((?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+)\/([dgimsuy]*)/g;
 const TS_IMPORT = /\bimport\s+(type\s+)?(?:\*\s+as\s+([\w$]+)|([\w$]+)(?:\s*,\s*\{([^}]*)\})?|\{([^}]*)\})\s+from\s+["']([^"']+)["']/g;
+const TS_REEXPORT = /\bexport\s+(type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[\s\S]*?\})\s+from\s+["']([^"']+)["']/g;
 
 const TOP_CONSTANT = /^(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(["'])((?:\\.|(?!\3)[^\\\n])*)\3\s*(?:as const\s*)?;?\s*$/;
 const TOP_LIST = /^(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:new Set(?:<[^>]*>)?\(\s*)?\[([^\]]*)\]/;
@@ -104,6 +105,20 @@ function extractTsImports(fromFile: string, text: string): Set<string> {
   return out;
 }
 
+function extractTsReExports(fromFile: string, text: string): Set<string> {
+  const out = new Set<string>();
+  const clean = text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
+  TS_REEXPORT.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = TS_REEXPORT.exec(clean)) !== null) {
+    if (m[1] !== undefined) continue;
+    const rawSpec = m[2]!;
+    if (ASSET_EXT.test(rawSpec)) continue;
+    out.add(canonicalTsModule(fromFile, rawSpec));
+  }
+  return out;
+}
+
 function extractEqualsChains(code: string): string[][] {
   const out: string[][] = [];
   const pieces = code.split(/[;\n{}]+|\&\&|\?\?|[?:]/);
@@ -171,6 +186,7 @@ export const TYPESCRIPT_MIRRORS_ADVICE: MirrorAdviceSyntax = {
     return out;
   },
   extractImports: extractTsImports,
+  extractReExports: extractTsReExports,
   canonicalFile: canonicalTsFile,
   isIndexFile: (file) => TS_INDEX_EXT.test(file),
   formatImport,
