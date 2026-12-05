@@ -22,7 +22,14 @@ import { startParsers } from "../plugins/syntax-trees.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { applyWrittenEdit, writtenEditSpecs, writtenNames, writtenTexts, type ToolEvent } from "./host-tools.ts";
-import { boundedPluginTimeoutMs, dedupePluginWarnings, type PluginWarning } from "./plugin-hooks.ts";
+import {
+  boundedPluginTimeoutMs,
+  dedupePluginWarnings,
+  isPluginBenched,
+  recordPluginSuccess,
+  recordPluginTimeout,
+  type PluginWarning,
+} from "./plugin-hooks.ts";
 import {
   activeWorkerPlugins,
   boundedColdBoundaryTimeoutMs,
@@ -178,6 +185,8 @@ export async function boundaryBeforeWrite(
     }
 
     if (hasCustomProvider) {
+      const benchKey = `boundaries:${label}:tool`;
+      if (isPluginBenched(root, session, benchKey)) return { text: "", commit: () => {} };
       const readFiles = session === undefined ? [] : [...filesRead(root, session)];
       // Warm cached checks are bounded to 3 s; cold-cache fallback scans get the cold-scan budget (15 s) so large repos finish cleanly while infinite loops are still terminated.
       const innerCap = innerWorkerCap(budget?.perCapMs);
@@ -204,14 +213,25 @@ export async function boundaryBeforeWrite(
         },
       });
       if (!res.ok) {
-        const warned = dedupePluginWarnings(root, "PreToolUse", session, [
+        const warnings: PluginWarning[] = [
           {
             key: `boundaries:${res.plugin}:PreToolUse:${res.timedOut === true ? "timeout" : "error"}`,
             message: `Boundaries plugin "${res.plugin}" failed: ${res.reason}`,
           },
-        ]);
+        ];
+        if (res.timedOut === true) {
+          const { count, justBenched } = recordPluginTimeout(root, session, benchKey);
+          if (justBenched) {
+            warnings.push({
+              key: `boundaries:${res.plugin}:tool:benched`,
+              message: `Boundaries plugin "${res.plugin}" timed out ${count} times in a row and has been benched on tool hooks for the rest of this session.`,
+            });
+          }
+        }
+        const warned = dedupePluginWarnings(root, "PreToolUse", session, warnings);
         return { text: warned.text, commit: warned.commit };
       }
+      recordPluginSuccess(root, session, benchKey);
       const text = [res.value.boundaryText, res.value.hubText].filter((s) => s !== "").join("\n");
       const commit = (): void => {
         runWorkerCommitSync(root, BOUNDARIES_WORKER_SCOPE, res.value.hubCommitId);
@@ -286,6 +306,8 @@ export async function boundaryAfterWriteWithCommit(
     if (writes.length === 0) return { text: "", commit: () => {} };
 
     if (hasCustomProvider) {
+      const benchKey = `boundaries:${label}:tool`;
+      if (isPluginBenched(root, session, benchKey)) return { text: "", commit: () => {} };
       const innerCap = innerWorkerCap(budget?.perCapMs);
       const timeoutMs =
         cache !== undefined
@@ -306,13 +328,25 @@ export async function boundaryAfterWriteWithCommit(
         },
       });
       if (!res.ok) {
-        const warning: PluginWarning = {
-          key: `boundaries:${res.plugin}:PostToolUse:${res.timedOut === true ? "timeout" : "error"}`,
-          message: `Boundaries plugin "${res.plugin}" failed: ${res.reason}`,
-        };
-        const warned = dedupePluginWarnings(root, "PostToolUse", session, [warning]);
+        const warnings: PluginWarning[] = [
+          {
+            key: `boundaries:${res.plugin}:PostToolUse:${res.timedOut === true ? "timeout" : "error"}`,
+            message: `Boundaries plugin "${res.plugin}" failed: ${res.reason}`,
+          },
+        ];
+        if (res.timedOut === true) {
+          const { count, justBenched } = recordPluginTimeout(root, session, benchKey);
+          if (justBenched) {
+            warnings.push({
+              key: `boundaries:${res.plugin}:tool:benched`,
+              message: `Boundaries plugin "${res.plugin}" timed out ${count} times in a row and has been benched on tool hooks for the rest of this session.`,
+            });
+          }
+        }
+        const warned = dedupePluginWarnings(root, "PostToolUse", session, warnings);
         return { text: warned.text, commit: warned.commit };
       }
+      recordPluginSuccess(root, session, benchKey);
       return { text: res.value.text, commit: () => {} };
     }
 
@@ -393,6 +427,8 @@ export async function boundaryStopText(
         },
       });
       if (!res.ok) {
+        // Deliberately fail closed (`owed: 1`) when an enforcing custom boundaries provider errors or times out at Stop/SubagentStop
+        // so boundary enforcement cannot silently pass on failure (`stop_hook_active` still caps SubagentStop refusals at once).
         return { text: `  [error] Boundaries plugin "${res.plugin}" failed: ${res.reason}`, owed: 1 };
       }
       report = res.value;

@@ -19,10 +19,10 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { gitEnvironment, registryOf, registryProblems } from "../adapters/project-config.ts";
-import { analyzeBoundaries, computeBoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
+import { analyzeBoundaries, computeBoundaryDelta, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
-import { ciDeltaContributorPlugins } from "../plugins/languages.ts";
+import { ciDeltaContributorPlugins, customEnginePluginNames, hasCustomBoundariesPlugin } from "../plugins/languages.ts";
 import { activeWorkerPlugins, callPluginWorker } from "./plugin-runner.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readEnforcementConfig } from "../records/index.ts";
@@ -501,10 +501,35 @@ export async function buildReport(given: string, session: string, readGapsOf: Ga
   return renderReport(projects, session, atTop ? { problems: registryProblems(registry.top), changed: base === undefined ? undefined : changedRead(changedSince(root, base)) } : undefined);
 }
 
+/** Per-plugin deadline for custom boundaries plugins inside `ci report`. */
+export const CI_BOUNDARIES_PLUGIN_TIMEOUT_MS = 30_000;
+
 /** Unbaselined component boundary findings (and the full report for delta reuse) for one project; undefined for a single-component project. */
 async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read: BoundariesRead; report?: BoundaryReport } | undefined> {
   if (model.components.length < 2) return undefined;
   try {
+    try {
+      readEnforcementConfig(root);
+    } catch {
+      // Fall back to default built-in boundaries if config is unreadable.
+    }
+    if (hasCustomBoundariesPlugin(root)) {
+      const label = customEnginePluginNames("boundaries", root).join(", ") || "boundaries";
+      const res = await callPluginWorker<BoundaryReport>({
+        root,
+        scope: "boundaries",
+        pluginName: label,
+        timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+        payload: {
+          op: "boundariesAnalyze",
+          root,
+          plugins: activeWorkerPlugins(root),
+          writeCache: false,
+        },
+      });
+      if (!res.ok) return { read: { unread: `Boundaries plugin "${res.plugin}" failed: ${res.reason}` } };
+      return { read: { findings: res.value.findings.filter((f) => !f.baselined) }, report: res.value };
+    }
     await startParsers();
     const report = analyzeBoundaries(root, { model, writeCache: false });
     return { read: { findings: report.findings.filter((f) => !f.baselined) }, report };
@@ -550,8 +575,38 @@ export async function readCoherenceDelta(
 
   if (model.components.length >= 2) {
     try {
-      await startParsers();
-      const bDelta = computeBoundaryDelta(root, base, changed, { model, ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }) });
+      try {
+        readEnforcementConfig(root);
+      } catch {
+        // Fall back to default built-in boundaries if config is unreadable.
+      }
+      let bDelta: BoundaryDelta | undefined;
+      if (hasCustomBoundariesPlugin(root)) {
+        const label = customEnginePluginNames("boundaries", root).join(", ") || "boundaries";
+        const res = await callPluginWorker<BoundaryDelta | undefined>({
+          root,
+          scope: "boundaries",
+          pluginName: label,
+          timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+          payload: {
+            op: "boundariesComputeDelta",
+            root,
+            plugins: activeWorkerPlugins(root),
+            base,
+            changedFiles: [...changed],
+            ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }),
+          },
+        });
+        if (!res.ok) {
+          delta.pluginLines = [...(delta.pluginLines ?? []), `Boundaries plugin ${code(res.plugin)} delta failed: ${cell(res.reason)}`];
+          hasAny = true;
+        } else {
+          bDelta = res.value;
+        }
+      } else {
+        await startParsers();
+        bDelta = computeBoundaryDelta(root, base, changed, { model, ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }) });
+      }
       if (bDelta !== undefined) {
         baseResolved = bDelta.base;
         delta.base = bDelta.base;

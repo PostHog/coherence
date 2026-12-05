@@ -94,7 +94,15 @@ import { viaForm } from "../plugins/verify.ts";
 import { readPlugins } from "../plugins/registry.ts";
 import { changesSince, hookCapabilitiesOf, PLUGIN_API } from "../plugins/plugin.ts";
 import { boundaryAfterWrite, boundaryAfterWriteWithCommit, boundaryBeforeWrite, boundaryBlock, boundaryStopText, seedBoundaryCache } from "./hook-boundaries.ts";
-import { boundedPluginTimeoutMs, dedupePluginWarnings, resolveActiveContributors } from "./plugin-hooks.ts";
+import {
+  boundedPluginTimeoutMs,
+  dedupePluginWarnings,
+  isPluginBenched,
+  recordPluginSuccess,
+  recordPluginTimeout,
+  resolveActiveContributors,
+  type PluginWarning,
+} from "./plugin-hooks.ts";
 import { activeWorkerPlugins, callPluginWorker, runWorkerCommitSync } from "./plugin-runner.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readConfigFile } from "../adapters/project-config.ts";
@@ -641,6 +649,8 @@ export async function adviceBeforeWrite(
   });
   if (hasCustomMirrorsPlugin(root)) {
     const label = customEnginePluginNames("mirrors", root).join(", ") || "mirrors";
+    const benchKey = `mirrors:${label}:tool`;
+    if (isPluginBenched(root, session, benchKey)) return none;
     const innerCap = budget?.perCapMs !== undefined && budget.perCapMs > 0 ? Math.max(1, budget.perCapMs - 25) : undefined;
     const res = await callPluginWorker<{ text: string; commitId?: string }>({
       root,
@@ -658,13 +668,24 @@ export async function adviceBeforeWrite(
       },
     });
     if (!res.ok) {
-      return dedupePluginWarnings(root, "PreToolUse", session, [
+      const warnings: PluginWarning[] = [
         {
           key: `mirrors:${res.plugin}:PreToolUse:${res.timedOut === true ? "timeout" : "error"}`,
           message: `Mirrors plugin "${res.plugin}" failed: ${res.reason}`,
         },
-      ]);
+      ];
+      if (res.timedOut === true) {
+        const { count, justBenched } = recordPluginTimeout(root, session, benchKey);
+        if (justBenched) {
+          warnings.push({
+            key: `mirrors:${res.plugin}:tool:benched`,
+            message: `Mirrors plugin "${res.plugin}" timed out ${count} times in a row and has been benched on tool hooks for the rest of this session.`,
+          });
+        }
+      }
+      return dedupePluginWarnings(root, "PreToolUse", session, warnings);
     }
+    recordPluginSuccess(root, session, benchKey);
     return { text: res.value.text, commit: () => runWorkerCommitSync(root, "mirrors", res.value.commitId) };
   }
   return sessionAdvice(root, session, writes);
@@ -713,31 +734,47 @@ export async function adviceAfterShell(
   let said: { text: string; commit: () => void };
   if (hasCustomMirrorsPlugin(root)) {
     const label = customEnginePluginNames("mirrors", root).join(", ") || "mirrors";
-    const innerCap = budget?.perCapMs !== undefined && budget.perCapMs > 0 ? Math.max(1, budget.perCapMs - 25) : undefined;
-    const res = await callPluginWorker<{ text: string; commitId?: string }>({
-      root,
-      scope: "mirrors",
-      pluginName: label,
-      timeoutMs: boundedPluginTimeoutMs(budget?.deadlineAt, innerCap),
-      signal: budget?.signal,
-      payload: {
-        op: "mirrorsSessionAdvice",
-        root,
-        plugins: activeWorkerPlugins(root),
-        session,
-        writes,
-        recheck: true,
-      },
-    });
-    if (!res.ok) {
-      said = dedupePluginWarnings(root, "PostToolUse", session, [
-        {
-          key: `mirrors:${res.plugin}:PostToolUse:${res.timedOut === true ? "timeout" : "error"}`,
-          message: `Mirrors plugin "${res.plugin}" failed: ${res.reason}`,
-        },
-      ]);
+    const benchKey = `mirrors:${label}:tool`;
+    if (isPluginBenched(root, session, benchKey)) {
+      said = none;
     } else {
-      said = { text: res.value.text, commit: () => runWorkerCommitSync(root, "mirrors", res.value.commitId) };
+      const innerCap = budget?.perCapMs !== undefined && budget.perCapMs > 0 ? Math.max(1, budget.perCapMs - 25) : undefined;
+      const res = await callPluginWorker<{ text: string; commitId?: string }>({
+        root,
+        scope: "mirrors",
+        pluginName: label,
+        timeoutMs: boundedPluginTimeoutMs(budget?.deadlineAt, innerCap),
+        signal: budget?.signal,
+        payload: {
+          op: "mirrorsSessionAdvice",
+          root,
+          plugins: activeWorkerPlugins(root),
+          session,
+          writes,
+          recheck: true,
+        },
+      });
+      if (!res.ok) {
+        const warnings: PluginWarning[] = [
+          {
+            key: `mirrors:${res.plugin}:PostToolUse:${res.timedOut === true ? "timeout" : "error"}`,
+            message: `Mirrors plugin "${res.plugin}" failed: ${res.reason}`,
+          },
+        ];
+        if (res.timedOut === true) {
+          const { count, justBenched } = recordPluginTimeout(root, session, benchKey);
+          if (justBenched) {
+            warnings.push({
+              key: `mirrors:${res.plugin}:tool:benched`,
+              message: `Mirrors plugin "${res.plugin}" timed out ${count} times in a row and has been benched on tool hooks for the rest of this session.`,
+            });
+          }
+        }
+        said = dedupePluginWarnings(root, "PostToolUse", session, warnings);
+      } else {
+        recordPluginSuccess(root, session, benchKey);
+        said = { text: res.value.text, commit: () => runWorkerCommitSync(root, "mirrors", res.value.commitId) };
+      }
     }
   } else {
     said = sessionAdvice(root, session, writes, undefined, { recheck: true });
@@ -2467,8 +2504,12 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       });
       const isPluginContributor = contributor.id.startsWith("plugin:");
       const remainingDeadline = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+      // Give worker-isolated `plugin:*` contributors a small outer-race margin so their own worker timeout fires first (recording consecutive timeouts and sibling worker termination cleanly).
+      const pluginBaseTimeout = isPluginContributor ? boundedPluginTimeoutMs(deadlineAt, perCapMs) : undefined;
       const effectiveTimeoutMs = isPluginContributor
-        ? boundedPluginTimeoutMs(deadlineAt, perCapMs)
+        ? remainingDeadline !== undefined
+          ? Math.min(remainingDeadline, pluginBaseTimeout! + 50)
+          : pluginBaseTimeout! + 50
         : remainingDeadline !== undefined && perCapMs !== undefined && perCapMs > 0
           ? Math.min(remainingDeadline, perCapMs)
           : remainingDeadline !== undefined

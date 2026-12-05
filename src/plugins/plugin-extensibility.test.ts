@@ -1196,3 +1196,177 @@ test("production default 3 s plugin timeout fires automatically without explicit
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("consistent timeouts bench a contributor after 3 in a row (not 1), sibling contributors explain worker termination, and CI custom boundaries delta runs in worker", async () => {
+  // 1. Flaky contributor: timeout #1 -> success (resets streak) -> 3 consecutive timeouts -> benched on call #6 (0 ms skip).
+  const benchDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { flaky: "./plugins/flaky" },
+    }),
+    "plugins/flaky/plugin.json": JSON.stringify({
+      name: "flaky",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    "plugins/flaky/index.ts": [
+      'import { existsSync } from "node:fs";',
+      'import { join } from "node:path";',
+      "export default {",
+      "  hooks(ctx) {",
+      "    return [{",
+      '      id: "spotty",',
+      '      events: ["PreToolUse"],',
+      "      run() {",
+      '        if (existsSync(join(ctx.root, ".should-hang"))) { while (true) {} }',
+      '        return { context: "FLAKY_OK" };',
+      "      },",
+      "    }];",
+      "  },",
+      "};",
+    ].join("\n"),
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+    "src/a.ts": "export const A = 1;\n",
+  });
+  try {
+    const flagFile = join(benchDir, ".should-hang");
+    const call = () =>
+      runHook(
+        "PreToolUse",
+        { cwd: benchDir, session_id: "s-bench", tool_name: "Write", tool_input: { file_path: join(benchDir, "src/a.ts"), content: "export const A = 2;\n" } },
+        benchDir,
+        { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+      );
+
+    // Timeout #1: NOT benched yet.
+    writeFileSync(flagFile, "1");
+    const r1 = await call();
+    assert.match(r1.stdout, /timed out after/);
+    assert.doesNotMatch(r1.stdout, /benched/, "one timeout must not bench the contributor");
+
+    // Success resets the consecutive-timeout streak.
+    rmSync(flagFile);
+    const r2 = await call();
+    assert.match(r2.stdout, /FLAKY_OK/, "contributor must still run after a single transient timeout");
+
+    // 3 consecutive timeouts -> benched on the 3rd.
+    writeFileSync(flagFile, "1");
+    const r3 = await call();
+    assert.doesNotMatch(r3.stdout, /benched/, "streak 1 after reset must not bench");
+    const r4 = await call();
+    assert.doesNotMatch(r4.stdout, /benched/, "streak 2 must not bench");
+    const r5 = await call();
+    assert.match(r5.stdout, /timed out 3 times in a row — benched for the rest of this session/, "3rd consecutive timeout must bench for the session");
+
+    // Call #6: benched -> skips immediately without timing out or waiting 120 ms.
+    const t0 = Date.now();
+    const r6 = await call();
+    const benchElapsed = Date.now() - t0;
+    assert.doesNotMatch(r6.stdout, /timed out/, "benched contributor must not run again in the same session");
+    assert.ok(benchElapsed < 100, `benched contributor must skip promptly (took ${benchElapsed}ms)`);
+  } finally {
+    rmSync(benchDir, { recursive: true, force: true });
+  }
+
+  // 2. Sibling contributor in a plugin whose first contributor timed out reports a clear skip message instead of a missing-handle error.
+  const pairDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { pair: "./plugins/pair" },
+    }),
+    "plugins/pair/plugin.json": JSON.stringify({
+      name: "pair",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    "plugins/pair/index.ts": [
+      "export default {",
+      "  hooks() {",
+      "    return [",
+      '      { id: "first", events: ["PreToolUse"], run() { while (true) {} } },',
+      '      { id: "second", events: ["PreToolUse"], run() { return { context: "SECOND_OK" }; } },',
+      "    ];",
+      "  },",
+      "};",
+    ].join("\n"),
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+    "src/a.ts": "export const A = 1;\n",
+  });
+  try {
+    const res = await runHook(
+      "PreToolUse",
+      { cwd: pairDir, session_id: "s-pair", tool_name: "Write", tool_input: { file_path: join(pairDir, "src/a.ts"), content: "export const A = 2;\n" } },
+      pairDir,
+      { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+    );
+    assert.equal(res.exit, 0, res.stderr);
+    assert.match(res.stdout, /Hook contributor \\"plugin:pair:first\\" failed: timed out after/);
+    assert.match(
+      res.stdout,
+      /Hook contributor \\"plugin:pair:second\\" was skipped because \\"plugin:pair:first\\" terminated the \\"pair\\" plugin worker/,
+      "sibling contributor must explain why it was skipped instead of surfacing an internal handle id",
+    );
+    assert.doesNotMatch(res.stdout, /handle "h:/);
+  } finally {
+    rmSync(pairDir, { recursive: true, force: true });
+  }
+
+  // 3. CI custom boundaries delta (`boundariesComputeDelta`) runs in the worker and preempts infinite loops cleanly.
+  const ciBoundDir = makeRepo(
+    {
+      ".gitignore": ".coherence/\n",
+      "coherence.config.json": JSON.stringify({
+        language: "typescript",
+        plugins: { spinDelta: "./plugins/spin-delta" },
+      }),
+      "plugins/spin-delta/plugin.json": JSON.stringify({
+        name: "spinDelta",
+        version: "0.1.0",
+        pluginApi: PLUGIN_API,
+        provides: { boundaries: true },
+        module: "./index.ts",
+      }),
+      "plugins/spin-delta/index.ts": [
+        "export default {",
+        "  boundaries() {",
+        "    return {",
+        '      analyze() { throw new Error("analyze boom"); },',
+        "      computeDelta() { while (true) {} },",
+        "    };",
+        "  },",
+        "};",
+      ].join("\n"),
+      "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+      "src/a/a.ts": "export const A = 1;\n",
+      "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+      "src/b/b.ts": "export const B = 1;\n",
+    },
+    true,
+  );
+  try {
+    const cfg = readEnforcementConfig(ciBoundDir);
+    const deltaRes = await callPluginWorker({
+      root: ciBoundDir,
+      scope: "boundaries",
+      pluginName: "spinDelta",
+      timeoutMs: 120,
+      payload: {
+        op: "boundariesComputeDelta",
+        root: ciBoundDir,
+        plugins: cfg.plugins,
+        base: "HEAD",
+        changedFiles: ["src/a/a.ts"],
+      },
+    });
+    assert.equal(deltaRes.ok, false);
+    assert.equal(deltaRes.timedOut, true);
+  } finally {
+    rmSync(ciBoundDir, { recursive: true, force: true });
+  }
+});

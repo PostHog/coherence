@@ -12,6 +12,7 @@
 import { parentPort } from "node:worker_threads";
 import type {
   BoundaryCache,
+  BoundaryDelta,
   BoundaryReport,
   CiDeltaContext,
   PluginHookContext,
@@ -121,6 +122,14 @@ export type WorkerOpPayload =
       root: string;
       plugins: readonly LoadedPlugin[];
       writeCache: boolean;
+    }
+  | {
+      op: "boundariesComputeDelta";
+      root: string;
+      plugins: readonly LoadedPlugin[];
+      base: string;
+      changedFiles: readonly string[];
+      headReport?: BoundaryReport | undefined;
     }
   | {
       op: "mirrorsSessionAdvice";
@@ -256,7 +265,7 @@ async function handleOp(reqId: number, payload: WorkerOpPayload): Promise<unknow
 
     case "runHookContributor": {
       const contrib = hookHandles.get(payload.handleId);
-      if (contrib === undefined) throw new Error(`hook contributor handle "${payload.handleId}" is no longer loaded`);
+      if (contrib === undefined) throw new Error("plugin worker restarted before contributor could run");
       const ids = new Set(payload.ctx.contributorIds);
       const controller = new AbortController();
       const ctx: PluginHookContext = {
@@ -368,6 +377,18 @@ async function handleOp(reqId: number, payload: WorkerOpPayload): Promise<unknow
         analyzeBoundaries(payload.root, { writeCache: payload.writeCache }),
       );
       return report;
+    }
+
+    case "boundariesComputeDelta": {
+      ensurePluginsRegistered(payload.root, payload.plugins);
+      await startParsers();
+      const { computeBoundaryDelta } = await import("../economy/boundaries.ts");
+      const delta: BoundaryDelta | undefined = forProject(payload.root, () =>
+        computeBoundaryDelta(payload.root, payload.base, payload.changedFiles, {
+          ...(payload.headReport === undefined ? {} : { headReport: payload.headReport }),
+        }),
+      );
+      return delta;
     }
 
     case "mirrorsSessionAdvice": {

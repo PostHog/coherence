@@ -1,11 +1,17 @@
 /**
- * Runtime hook plugin resolution and session-scoped plugin warning deduplication.
+ * Runtime hook plugin resolution, session-scoped plugin warning deduplication,
+ * and consecutive-timeout benching.
  *
  * Project plugins declaring `contributes: { hooks: true }` are loaded and
  * executed inside an isolated `node:worker_threads` sandbox (`plugin-runner.ts`)
  * so even a synchronous infinite loop (`while (true) {}`) at module load, in
  * `hooks()`, in `contributor.run()`, or in `commit()` is terminated immediately
  * when its timeout elapses and can never hang a hook.
+ *
+ * Transient timeouts (1 or 2) are retried on subsequent tool calls; any plugin
+ * or contributor that times out `PLUGIN_TIMEOUT_BENCH_THRESHOLD` (3) times in a
+ * row within the same session is benched for the rest of that session so a
+ * persistently broken plugin does not stall every tool call.
  */
 
 import { mkdirSync, readFileSync } from "node:fs";
@@ -19,6 +25,9 @@ import { activeWorkerPlugins, callPluginWorker, runWorkerCommitSync } from "./pl
 import type { DefaultContributorSummary, LoadedHookContributorMeta, SerializedHookResult } from "./plugin-worker.ts";
 
 const PLUGIN_WARN_DIR = join(".coherence", "cache", "plugin-warned");
+
+/** Number of consecutive timeouts within one session before a plugin or contributor is benched for the rest of the session. */
+export const PLUGIN_TIMEOUT_BENCH_THRESHOLD = 3;
 
 /** One visible plugin failure warning with a stable, timestamp-free deduplication key. */
 export interface PluginWarning {
@@ -46,17 +55,88 @@ export interface BridgeableContributorContext {
   cli: () => Promise<string>;
 }
 
-function pluginWarnPath(root: string, session: string): string {
+interface SessionPluginHealth {
+  warned: string[];
+  consecutiveTimeouts: Record<string, number>;
+  benched: string[];
+}
+
+function pluginHealthPath(root: string, session: string): string {
   return join(root, PLUGIN_WARN_DIR, `${fileStemOf(session)}.json`);
 }
 
-function loadPluginWarned(root: string, session: string): Set<string> {
+function loadSessionHealth(root: string, session: string): SessionPluginHealth {
   try {
-    const raw = JSON.parse(readFileSync(pluginWarnPath(root, session), "utf8")) as unknown;
-    return Array.isArray(raw) ? new Set(raw.filter((x): x is string => typeof x === "string")) : new Set();
+    const raw = JSON.parse(readFileSync(pluginHealthPath(root, session), "utf8")) as unknown;
+    if (Array.isArray(raw)) {
+      return {
+        warned: raw.filter((x): x is string => typeof x === "string"),
+        consecutiveTimeouts: {},
+        benched: [],
+      };
+    }
+    if (raw !== null && typeof raw === "object") {
+      const obj = raw as Record<string, unknown>;
+      const warned = Array.isArray(obj["warned"]) ? obj["warned"].filter((x): x is string => typeof x === "string") : [];
+      const benched = Array.isArray(obj["benched"]) ? obj["benched"].filter((x): x is string => typeof x === "string") : [];
+      const consecutiveTimeouts: Record<string, number> = {};
+      if (obj["consecutiveTimeouts"] !== null && typeof obj["consecutiveTimeouts"] === "object" && !Array.isArray(obj["consecutiveTimeouts"])) {
+        for (const [k, v] of Object.entries(obj["consecutiveTimeouts"] as Record<string, unknown>)) {
+          if (typeof v === "number" && Number.isFinite(v) && v > 0) consecutiveTimeouts[k] = Math.floor(v);
+        }
+      }
+      return { warned, consecutiveTimeouts, benched };
+    }
   } catch {
-    return new Set();
+    // Missing or unreadable session health file starts clean.
   }
+  return { warned: [], consecutiveTimeouts: {}, benched: [] };
+}
+
+function saveSessionHealth(root: string, session: string, health: SessionPluginHealth): void {
+  try {
+    mkdirSync(join(root, PLUGIN_WARN_DIR), { recursive: true });
+    const normalized: SessionPluginHealth = {
+      warned: [...new Set(health.warned)].sort(),
+      consecutiveTimeouts: health.consecutiveTimeouts,
+      benched: [...new Set(health.benched)].sort(),
+    };
+    writeAtomically(pluginHealthPath(root, session), JSON.stringify(normalized));
+  } catch {
+    // Transient cache write failure never blocks a tool hook.
+  }
+}
+
+/** Whether `key` has been benched for the remainder of `session` after consistent timeouts. */
+export function isPluginBenched(root: string, session: string | undefined, key: string): boolean {
+  if (session === undefined) return false;
+  return loadSessionHealth(root, session).benched.includes(key);
+}
+
+/** Record a timeout for `key` in `session`; benches `key` once `PLUGIN_TIMEOUT_BENCH_THRESHOLD` consecutive timeouts occur. */
+export function recordPluginTimeout(
+  root: string,
+  session: string | undefined,
+  key: string,
+): { count: number; justBenched: boolean } {
+  if (session === undefined) return { count: 1, justBenched: false };
+  const health = loadSessionHealth(root, session);
+  const count = (health.consecutiveTimeouts[key] ?? 0) + 1;
+  health.consecutiveTimeouts[key] = count;
+  const alreadyBenched = health.benched.includes(key);
+  const justBenched = !alreadyBenched && count >= PLUGIN_TIMEOUT_BENCH_THRESHOLD;
+  if (justBenched) health.benched.push(key);
+  saveSessionHealth(root, session, health);
+  return { count, justBenched };
+}
+
+/** Reset the consecutive-timeout counter for `key` after a successful run so occasional transient slowness never benches a plugin. */
+export function recordPluginSuccess(root: string, session: string | undefined, key: string): void {
+  if (session === undefined) return;
+  const health = loadSessionHealth(root, session);
+  if (health.consecutiveTimeouts[key] === undefined) return;
+  delete health.consecutiveTimeouts[key];
+  saveSessionHealth(root, session, health);
 }
 
 /**
@@ -83,20 +163,15 @@ export function dedupePluginWarnings(
   if (!TOOL_HOOKS.has(event) || session === undefined) {
     return { text: unique.map((w) => w.message).join("\n"), commit: () => {} };
   }
-  const prior = loadPluginWarned(root, session);
+  const prior = new Set(loadSessionHealth(root, session).warned);
   const fresh = unique.filter((w) => !prior.has(w.key));
   if (fresh.length === 0) return { text: "", commit: () => {} };
   return {
     text: fresh.map((w) => w.message).join("\n"),
     commit: () => {
-      try {
-        const next = new Set(prior);
-        for (const w of fresh) next.add(w.key);
-        mkdirSync(join(root, PLUGIN_WARN_DIR), { recursive: true });
-        writeAtomically(pluginWarnPath(root, session), JSON.stringify([...next].sort()));
-      } catch {
-        // Transient cache write failure never blocks a tool hook.
-      }
+      const current = loadSessionHealth(root, session);
+      for (const w of fresh) current.warned.push(w.key);
+      saveSessionHealth(root, session, current);
     },
   };
 }
@@ -122,7 +197,9 @@ export function boundedPluginTimeoutMs(deadlineAt?: number, perCapMs?: number): 
  * its own preemptible worker thread capped by the hook's shared `deadlineAt`
  * and `DEFAULT_PLUGIN_TIMEOUT_MS` (3 s), so even a tight `while (true) {}`
  * loop cannot hang the hook. Failures surface visibly, deduplicated by stable
- * key once per session on tool hooks.
+ * key once per session on tool hooks; plugins or contributors that time out
+ * `PLUGIN_TIMEOUT_BENCH_THRESHOLD` (3) times in a row are benched for the rest
+ * of the session.
  */
 export async function resolveActiveContributors<
   C extends {
@@ -163,6 +240,7 @@ export async function resolveActiveContributors<
 
   for (const plugin of plugins) {
     const scope = `hooks:${plugin.name}`;
+    if (isPluginBenched(root, session, scope)) continue;
     const timeoutMs = boundedPluginTimeoutMs(deadlineAt, perCapMs);
     const result = await callPluginWorker<{ contributors: LoadedHookContributorMeta[]; warnings: PluginWarning[] }>({
       root,
@@ -183,22 +261,42 @@ export async function resolveActiveContributors<
         key: `hooks:${result.plugin}:factory:${result.timedOut === true ? "timeout" : "error"}`,
         message: `Hook plugin "${result.plugin}" failed: ${result.reason}`,
       });
+      if (result.timedOut === true) {
+        const { count, justBenched } = recordPluginTimeout(root, session, scope);
+        if (justBenched) {
+          warnings.push({
+            key: `hooks:${result.plugin}:factory:benched`,
+            message: `Hook plugin "${result.plugin}" timed out ${count} times in a row and has been benched for the rest of this session.`,
+          });
+        }
+      }
       continue;
     }
+    recordPluginSuccess(root, session, scope);
     warnings.push(...result.value.warnings);
     for (const meta of result.value.contributors) {
       loadedMetas.push({ pluginName: plugin.name, scope, meta });
     }
   }
 
+  // Tracks plugin scopes whose worker was terminated by an earlier contributor timeout during this hook invocation so sibling contributors skip cleanly instead of failing with a missing-handle error.
+  const terminatedScopes = new Map<string, string>();
   const allContributorIds = [...merged.map((c) => c.id), ...loadedMetas.map((m) => m.meta.id)];
   for (const { pluginName, scope, meta } of loadedMetas) {
+    if (isPluginBenched(root, session, meta.id)) continue;
     const wrapped = {
       id: meta.id,
       events: meta.events,
       ...(meta.enforces === undefined ? {} : { enforces: meta.enforces }),
       ...(meta.priority === undefined ? {} : { priority: meta.priority }),
       async run(ctx: BridgeableContributorContext) {
+        if (isPluginBenched(ctx.root, ctx.session, meta.id)) return undefined;
+        const culprit = terminatedScopes.get(scope);
+        if (culprit !== undefined) {
+          return {
+            advisory: `Hook contributor "${meta.id}" was skipped because "${culprit}" terminated the "${pluginName}" plugin worker`,
+          };
+        }
         const timeoutMs = boundedPluginTimeoutMs(ctx.deadlineAt, ctx.options.contributorTimeoutMs);
         const res = await callPluginWorker<SerializedHookResult | undefined>({
           root: ctx.root,
@@ -224,7 +322,17 @@ export async function resolveActiveContributors<
           },
           onMainRpc: (method) => (method === "changed" ? ctx.changed() : ctx.cli()),
         });
-        if (!res.ok) throw new Error(res.reason);
+        if (!res.ok) {
+          if (res.timedOut === true) {
+            terminatedScopes.set(scope, meta.id);
+            const { count, justBenched } = recordPluginTimeout(ctx.root, ctx.session, meta.id);
+            if (justBenched) {
+              throw new Error(`${res.reason} (timed out ${count} times in a row — benched for the rest of this session)`);
+            }
+          }
+          throw new Error(res.reason);
+        }
+        recordPluginSuccess(ctx.root, ctx.session, meta.id);
         const value = res.value;
         if (value === undefined) return undefined;
         return {
