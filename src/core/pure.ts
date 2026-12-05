@@ -21,8 +21,11 @@ export {
   matcherCovers,
   writersUnmatched,
   writtenTexts,
+  writtenEditSpecs,
+  applyWrittenEdit,
   type Naming,
   type ToolEvent,
+  type WrittenEditSpec,
 } from "./host-tools.ts";
 export { readOwners, ScaffoldError } from "./scaffold-helpers.ts";
 export {
@@ -72,6 +75,7 @@ export type {
   Finding,
   Group,
   MigrationArrow,
+  StackedMigration,
   EffectSite,
   EffectWrapper,
   EffectMotif,

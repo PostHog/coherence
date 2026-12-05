@@ -677,3 +677,57 @@ test("ci report surfaces component boundary findings and boundaries --check cove
   assert.match(cap.out.join("\n"), /project products\/a:/);
   assert.match(cap.out.join("\n"), /src\/core\/internal\.ts/);
 });
+
+test("ci report renders advisory Coherence delta for boundary, restatement, migration, and fan-out changes", async () => {
+  const root = repository({
+    "coherence.config.json": JSON.stringify({ language: "typescript" }),
+    "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+    "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const VIS = ["public", "unlisted", "private"];\nexport const A = B;\n',
+    "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+    "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const VIS2 = ["public", "unlisted", "private"];\nexport const B = A;\n',
+  });
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" },
+    }).trim();
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  // Break the cycle and deduplicate the list in a second commit.
+  writeFileSync(join(root, "src/b/b.ts"), "export const B = 1;\n");
+  writeFileSync(join(root, "src/a/a.ts"), 'import { B } from "../b/b.ts";\nexport const VIS = ["public", "unlisted", "private"];\nexport const A = B;\n');
+  git("add", "-A");
+  git("commit", "-q", "-m", "break cycle and remove duplicate list");
+  appendRun(root, record("ci-delta", []));
+
+  const report = await buildReport(root, "ci-delta", async () => ({ gaps: [] }), base);
+  assert.deepEqual(report.unfinished, []);
+  assert.match(report.markdown, /\*\*📈 Coherence delta\*\* \(vs `[0-9a-f]{7}`, advisory\)/);
+  assert.match(report.markdown, /- Component boundary findings: 2 → 0 \(-2\)/);
+  assert.match(report.markdown, /- Component cycles: 1 → 0 \(-1\)/);
+  assert.match(report.markdown, /- Unheld restatements: 1 → 0 \(-1\)/);
+
+  // Synthetic renderReport also surfaces cross-component fan-out increases.
+  const model = loadSpecModel(root);
+  const rendered = renderReport(
+    [
+      {
+        name: ".",
+        model,
+        runs: [record("ci-delta", [])],
+        gaps: { gaps: [] },
+        baselined: new Set(),
+        delta: {
+          base: "abcdef123456",
+          maxFanOutIncrease: { file: "src/hub.ts", before: 2, after: 4 },
+        },
+      },
+    ],
+    "ci-delta",
+    undefined,
+  );
+  assert.match(rendered.markdown, /- Cross-component fan-out increased: `src\/hub\.ts` \(2 → 4 components, \+2\)/);
+});

@@ -78,6 +78,74 @@ export function splitImport(entry: string): [string, string] {
   return at < 0 ? [entry, ""] : [entry.slice(0, at), entry.slice(at + 2)];
 }
 
+function normalizeModPath(mod: string): string {
+  return mod.includes("::") ? mod.replace(/::/g, "/") : mod.includes("/") ? mod : mod.replace(/\./g, "/");
+}
+
+function moduleDir(mod: string): string {
+  const d = posix.dirname(normalizeModPath(mod));
+  return d === "." ? "" : d;
+}
+
+/**
+ * Whether `selfMod` is a same-folder sibling importing an internal module in
+ * its own folder while external callers moved to the folder's barrel (`toMod`
+ * normalizes to `fromDir`): importing the barrel from inside the same folder
+ * would introduce an intra-folder cycle. Language-agnostic across `/`, `.`, `::`.
+ */
+export function isSameFolderBarrelCaller(selfMod: string, fromMod: string, toMod: string): boolean {
+  const fromDir = moduleDir(fromMod);
+  if (fromDir === "" || moduleDir(selfMod) !== fromDir) return false;
+  const toNorm = normalizeModPath(toMod).replace(/\/(?:index|__init__|mod)$/, "");
+  return toNorm === fromDir;
+}
+
+/**
+ * Whether `fromFile`'s actual source text delegates to `toMod` — either by
+ * importing `toMod` (via the language plugin's `extractImports`) or by
+ * re-exporting `toMod` (via the language plugin's optional `extractReExports`).
+ */
+export function fileDelegatesToTarget(fromFile: string, fromText: string, toMod: string): boolean {
+  const toNorm = normalizeModPath(toMod).replace(/\/(?:index|__init__|mod)$/, "");
+  const matchesTarget = (mod: string): boolean =>
+    mod === toMod || normalizeModPath(mod).replace(/\/(?:index|__init__|mod)$/, "") === toNorm;
+  for (const imp of extractImports(fromFile, fromText)) {
+    const [mod] = splitImport(imp);
+    if (matchesTarget(mod)) return true;
+  }
+  const reExports = adviceSyntaxForFile(fromFile)?.syntax.extractReExports?.(fromFile, fromText);
+  if (reExports !== undefined) {
+    for (const mod of reExports) {
+      if (matchesTarget(mod)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether `selfMod` is a same-folder sibling importing an internal/facade module
+ * in its own folder:
+ * - barrel promotion (`isSameFolderBarrelCaller`), where importing the barrel
+ *   from inside the same folder would introduce an intra-folder cycle; or
+ * - verified local facade shim (`fromDelegatesToTarget === true`), where `fromMod`
+ *   genuinely imports or re-exports `toMod` for intra-folder siblings while
+ *   cross-folder callers migrated directly to `toMod`.
+ */
+export function isSameFolderFacadeCaller(
+  selfMod: string,
+  fromMod: string,
+  toMod: string,
+  scope: string,
+  fromDelegatesToTarget = false,
+): boolean {
+  if (isSameFolderBarrelCaller(selfMod, fromMod, toMod)) return true;
+  if (!fromDelegatesToTarget) return false;
+  const fromDir = moduleDir(fromMod);
+  if (fromDir === "" || moduleDir(selfMod) !== fromDir) return false;
+  const toDir = moduleDir(toMod);
+  return fromDir !== toDir && scope !== fromDir;
+}
+
 /** Whether `file` lies inside `scope` (an LCA folder prefix, or "" for project-wide). */
 export function inScope(file: string, scope: string): boolean {
   return scope === "" || file === scope || file.startsWith(`${scope}/`);

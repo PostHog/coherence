@@ -34,7 +34,7 @@ import { regexWords } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
 import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
-import { adviceMigrationsOf, readMigrations } from "./migrations.ts";
+import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
 import { DERIVED, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type Restatement, type SetRef, type Verdict } from "./model.ts";
@@ -1538,11 +1538,13 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     const wantMigrations = options.migrations ?? options.history !== false;
     const tsconfigs = wantMigrations ? readAll(root, commit, paths.filter((p) => basename(p) === "tsconfig.json" && !isTest(p))) : undefined;
     const mig = wantMigrations ? await readMigrations(root, commit, paths, { isIgnored: (file) => underIgnored(file, ignored), ...(tsconfigs === undefined || tsconfigs.size === 0 ? {} : { tsconfigs }) }) : { arrows: [] };
+    const annotatedMigrations = mig.arrows.length === 0 ? mig.arrows : annotateMigrationProgress(mig.arrows, texts, { isIgnored: (file) => underIgnored(file, ignored) });
+    const stackedMigrations = detectStackedMigrations(annotatedMigrations);
     phase("paradigms");
     const precedent = testNamed[0]?.test;
-    const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform, rarity, ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(mig.arrows), restatements });
+    const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform, rarity, ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(annotatedMigrations), restatements });
     phase("advice");
-    return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: codeFiles.size, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: rulesDigest(root, { register: false }), migrations: mig.arrows, ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
+    return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: codeFiles.size, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: rulesDigest(root, { register: false }), migrations: annotatedMigrations, ...(stackedMigrations.length === 0 ? {} : { stackedMigrations }), ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
   });
 }
 

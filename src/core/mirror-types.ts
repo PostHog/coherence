@@ -109,6 +109,23 @@ export interface MigrationArrow {
   liveTarget: boolean;
   /** Resolved repo-relative path for an internal target, for accurate import suggestions. */
   targetFile?: string;
+  /** Production files inside `scope` at this revision still importing `from`. */
+  remaining?: number;
+  /** Sample of production files still importing `from` (capped and sorted). */
+  remainingFiles?: string[];
+}
+
+/** Two or more active (remaining > 0) migration arrows that overlap in scope — either chained (A ==> B ==> C) or forked (A ==> B and A ==> C). */
+export interface StackedMigration {
+  kind: "chain" | "fork";
+  /** Shared pivot import ("<module>::<symbol>"): B for a chain (A ==> B ==> C), A for a fork (A ==> B / A ==> C). */
+  pivot: string;
+  /** Language tag of the overlapping arrows. */
+  language: string;
+  /** Overlapping scope folder (the deeper of the participating arrows' scopes). */
+  scope: string;
+  /** Participating active arrows (sorted deterministically). */
+  arrows: Array<{ from: string; to: string; files: number; remaining: number }>;
 }
 
 /** One function site implementing a bounded side-effect motif. */
@@ -302,6 +319,8 @@ export interface MirrorReading {
   rules: string;
   /** Directional import migrations mined from git history. */
   migrations?: MigrationArrow[];
+  /** Active unfinished migrations that overlap in scope (A ==> B ==> C chains or A ==> B / A ==> C forks). */
+  stackedMigrations?: StackedMigration[];
   /** Present when the migration git log scan hit the buffer limit or could not run. */
   migrationsNote?: string;
   /** Repeated bounded side-effect motifs across production files. */
@@ -526,6 +545,12 @@ export interface MirrorAdviceSyntax {
   extractLists?(code: string): AdviceListMatch[];
   /** Extract canonical `"<module>::<symbol>"` value imports from file text. */
   extractImports(file: string, text: string): Set<string>;
+  /**
+   * Optional: extract canonical target module paths re-exported by `file` when
+   * the language has separate re-export syntax not returned by `extractImports`
+   * (e.g. TypeScript `export { ... } from`, `export * from`, `export * as ns from`).
+   */
+  extractReExports?(file: string, text: string): Set<string>;
   /** Canonical module identifier for a tracked file. */
   canonicalFile(file: string): string;
   /** Whether a tracked file is a package/module index file. */
@@ -573,6 +598,8 @@ export interface MirrorAdviceInput {
   text: string;
   existing?: string;
   priorImports?: string;
+  /** Projected full post-edit file text (`string`), `null` when a partial edit could not be projected, or `undefined` when `text` is already the full file. */
+  postEditText?: string | null;
   index: AdviceIndex;
   tuning?: AdviceTuning;
 }

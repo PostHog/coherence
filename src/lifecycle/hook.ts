@@ -111,7 +111,7 @@ import { cacheDir } from "../records/index.ts";
 import { mirrorBlock, refreshMirrorsInBackground } from "../readings/mirrors/recorded.ts";
 import type { GapState } from "../readings/scope/gaps.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
-import { namesWrittenFiles, writerNaming, writtenNames, writtenTexts } from "./host-tools.ts";
+import { applyWrittenEdit, namesWrittenFiles, writerNaming, writtenEditSpecs, writtenNames, writtenTexts } from "./host-tools.ts";
 import { earlierHookLines, OWN_CLI, versionBlock } from "./version.ts";
 import { cliArgs } from "../core/index.ts";
 import { fileStemOf } from "../core/index.ts";
@@ -599,14 +599,27 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
   return { text: out.join("\n") + "\n", owed };
 }
 
-/** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree. */
-export async function boundaryBeforeWrite(root: string, input: HookInput, host: string): Promise<string> {
+/** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree, and nudges unread high-fan-in hubs once per session. */
+export async function boundaryBeforeWrite(
+  root: string,
+  input: HookInput,
+  host: string,
+  session?: string,
+): Promise<{ text: string; commit: () => void }> {
   const raw = writtenTexts(input);
-  if (raw.length === 0) return "";
+  const targetNames = raw.length > 0 ? raw.map((r) => r.name) : writtenPaths(input, host);
+  if (targetNames.length === 0) return { text: "", commit: () => {} };
   try {
-    const { checkBoundaryWrites, formatWriteBoundaryFindings, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    const { checkBoundaryWrites, formatWriteBoundaryFindings, hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
     const cache = loadBoundaryCache(root);
-    if (cache === undefined || cache.components.length < 2) return "";
+    if (cache === undefined || cache.components.length < 2) return { text: "", commit: () => {} };
+    const projectTargets = [...new Set(
+      targetNames.flatMap((name) => {
+        const absolute = resolve(host, name);
+        if (!within(root, absolute)) return [];
+        return [relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/")];
+      }),
+    )];
     const writes = raw.flatMap(({ name, text }) => {
       const absolute = resolve(host, name);
       if (!within(root, absolute)) return [];
@@ -619,13 +632,65 @@ export async function boundaryBeforeWrite(root: string, input: HookInput, host: 
       }
       return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
     });
-    if (writes.length === 0 || !writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined)) return "";
-    await startParsers();
-    const findings = checkBoundaryWrites(root, writes, cache);
-    return formatWriteBoundaryFindings(findings);
+    const existingByFile = new Map(writes.flatMap((w) => (w.existing === undefined ? [] : [[w.file, w.existing] as const])));
+    const needsBoundaryParse = writes.length > 0 && writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined);
+    const cleanFacadeTargets =
+      session === undefined || cache.hubs === undefined
+        ? []
+        : projectTargets.filter((file) => {
+            const hub = cache.hubs![file];
+            return hub !== undefined && isCleanFacadeHub(hub) && languageOfFile(file, cache.languages) !== undefined;
+          });
+    let parsersReady = false;
+    if (needsBoundaryParse || cleanFacadeTargets.length > 0) {
+      await startParsers();
+      parsersReady = true;
+    }
+    const breakingExportFiles = new Set<string>();
+    if (parsersReady && cleanFacadeTargets.length > 0) {
+      const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
+      for (const spec of writtenEditSpecs(input)) {
+        const absolute = resolve(host, spec.name);
+        if (!within(root, absolute)) continue;
+        const file = relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/");
+        specsByFile.set(file, spec);
+      }
+      for (const file of cleanFacadeTargets) {
+        const spec = specsByFile.get(file);
+        const lang = languageOfFile(file, cache.languages);
+        if (spec === undefined || lang === undefined) continue;
+        const existing = existingByFile.get(file) ?? (() => {
+          try {
+            return readFileSync(resolve(root, file), "utf8");
+          } catch {
+            return undefined;
+          }
+        })();
+        if (existing === undefined) continue;
+        const projected = applyWrittenEdit(existing, spec);
+        if (projected !== undefined) {
+          if (hasBreakingExportEdit(root, file, existing, projected, lang)) breakingExportFiles.add(file);
+        } else if (spec.replacements !== undefined && spec.replacements.length > 0) {
+          const oldCombined = spec.replacements.map((r) => r.oldText).join("\n");
+          const newCombined = spec.replacements.map((r) => r.newText).join("\n");
+          if (hasBreakingExportEdit(root, file, oldCombined, newCombined, lang)) breakingExportFiles.add(file);
+        }
+      }
+    }
+    const hub =
+      session === undefined
+        ? { text: "", commit: () => {} }
+        : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
+    let boundaryText = "";
+    if (needsBoundaryParse) {
+      const findings = checkBoundaryWrites(root, writes, cache);
+      boundaryText = formatWriteBoundaryFindings(findings);
+    }
+    const text = [boundaryText, hub.text].filter((s) => s !== "").join("\n");
+    return { text, commit: hub.commit };
   } catch (error) {
     if (isParsersNotStarted(error)) throw error;
-    return "";
+    return { text: "", commit: () => {} };
   }
 }
 
@@ -822,6 +887,12 @@ export async function adviceBeforeWrite(root: string, session: string | undefine
   const none = { text: "", commit: () => {} };
   const { loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
   if (session === undefined || loadAdvice(root) === undefined) return none;
+  const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
+  for (const spec of writtenEditSpecs(input)) {
+    const absolute = resolve(host, spec.name);
+    if (!within(root, absolute)) continue;
+    specsByFile.set(relative(realSpelling(root), realSpelling(absolute)).split(sep).join("/"), spec);
+  }
   const writes = writtenTexts(input).flatMap(({ name, text }) => {
     const absolute = resolve(host, name);
     if (!within(root, absolute)) return [];
@@ -832,7 +903,14 @@ export async function adviceBeforeWrite(root: string, session: string | undefine
     } catch {
       existing = "";
     }
-    return [{ file, text, existing }];
+    const spec = specsByFile.get(file);
+    const postEditText: string | null =
+      spec === undefined
+        ? null
+        : spec.fullText !== undefined
+          ? spec.fullText
+          : applyWrittenEdit(existing, spec) ?? null;
+    return [{ file, text, existing, postEditText }];
   });
   return sessionAdvice(root, session, writes);
 }
@@ -1832,8 +1910,8 @@ export const boundariesContributor: HookContributor = {
     }
     if (ctx.event === "PreToolUse") {
       if (ctx.writtenFiles.length === 0 && ctx.writtenTexts.length === 0) return;
-      const context = await boundaryBeforeWrite(ctx.root, ctx.input, ctx.host);
-      return context === "" ? undefined : { context };
+      const before = await boundaryBeforeWrite(ctx.root, ctx.input, ctx.host, ctx.session);
+      return before.text === "" ? undefined : { context: before.text, commit: before.commit };
     }
     if (ctx.event === "PostToolUse") {
       if (ctx.writtenFiles.length === 0) return;

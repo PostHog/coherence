@@ -56,12 +56,34 @@ export { readOwners, ScaffoldError, type BoundaryModule, type BoundarySource, ty
 export { spawn, spawnSync } from "../../core/index.ts";
 export { typescriptCompiler } from "../specifiers.ts";
 export type { InterfaceSymbol } from "../../observation/interfaces.ts";
-export { DERIVED, DERIVED_EXCLUSION_KEYS, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type EffectSite, type EffectWrapper, type Exclusion, type ExclusionKey, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type Restatement, type RestatementConfig, type RestatementKind, type RestatementSite, type SetRef, type Verdict } from "../../readings/mirrors/model.ts";
+export { DERIVED, DERIVED_EXCLUSION_KEYS, DOC_FORMS, EXCLUSION_KEYS, type EffectMotif, type EffectSite, type EffectWrapper, type Exclusion, type ExclusionKey, type Finding, type Form, type Group, type MigrationArrow, type MirrorHistory, type MirrorReading, type Restatement, type RestatementConfig, type RestatementKind, type RestatementSite, type SetRef, type StackedMigration, type Verdict } from "../../readings/mirrors/model.ts";
 export { Counts, Rarity, RARITY_MIN, wordsOf } from "../../readings/mirrors/rarity.ts";
 export { equalsChainsIn, exactRegexKey, regexWords, setKey, wordsIn } from "../../readings/mirrors/predicates.ts";
 export { DIFFERS, NO_EXCLUSIONS, ownerOf, restatementsOf, sourceOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type RestatementInput, type Shape, type ValueSite } from "../../readings/mirrors/restatements.ts";
 export { effectMotifsOf, extractEffectFunctions, type FunctionEffects } from "../../readings/mirrors/motifs.ts";
-export { adviceMigrationsOf, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf } from "../../readings/mirrors/migrations.ts";
-export { extractImports, formatMigrationImport, inScope, isSameLogicalSymbol, lcaFolder, splitImport } from "../../readings/mirrors/import-scan.ts";
+export { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf } from "../../readings/mirrors/migrations.ts";
+export { extractImports, fileDelegatesToTarget, formatMigrationImport, inScope, isSameFolderBarrelCaller, isSameFolderFacadeCaller, isSameLogicalSymbol, lcaFolder, splitImport } from "../../readings/mirrors/import-scan.ts";
+export { unfinishedCallerCount } from "../../readings/mirrors/policy.ts";
 export { ADVICE_CLASSES, ADVICE_VERSION, adviceFor, adviceForCore, adviceForProvider, loadAdvice, mostlyFacts, pathEntry, recordAdviceIndex, sameRole, sessionAdvice, structured, tuningAt, tuningOf, tuningProposals, withoutComments, type Advice, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Decline, type Home, type TuningProposal } from "../../readings/mirrors/advice.ts";
 export { MirrorUnable, RULES, defaultMirrorsProvider, readMirrors, readMirrorsCore, regexAlternations, rulesDigest, stringAlternations } from "../../readings/mirrors/mirrors.ts";
+export {
+  GRAVITY_WELL_FAN_IN,
+  HUB_EXTERNAL_FILE_FAN_IN,
+  analyzeBoundaries,
+  checkBoundaryWrites,
+  checkHubContextBeforeWrite,
+  computeBoundaryDelta,
+  formatBoundaryDelta,
+  formatHubContextNudges,
+  hasBreakingExportEdit,
+  hubContextForSession,
+  isCleanFacadeHub,
+  loadBoundaryCache,
+  type BoundaryCache,
+  type BoundaryDelta,
+  type BoundaryFinding,
+  type BoundaryReport,
+  type CachedHub,
+  type HubContextNudge,
+  type MetricDelta,
+} from "../../economy/boundaries.ts";

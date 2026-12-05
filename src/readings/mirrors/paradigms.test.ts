@@ -10,7 +10,9 @@ import { runHook } from "../../lifecycle/hook.ts";
 import { ADVICE_VERSION, adviceFor, adviceStopText, loadAdvice, recordAdviceIndex, tuningOf, tuningProposals, type AdviceIndex } from "./advice.ts";
 import { mirrorsCommand } from "./cli.ts";
 import { extractImports, formatMigrationImport, isSameLogicalSymbol } from "./import-scan.ts";
-import { adviceMigrationsOf, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf, type CommitImportDiff } from "./migrations.ts";
+import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf, type CommitImportDiff } from "./migrations.ts";
+import { paradigmsText } from "./policy.ts";
+import { orientMirrorText } from "./recorded.ts";
 import { effectMotifsOf, extractEffectFunctions } from "./motifs.ts";
 
 function makeRepo(commits: readonly Record<string, string | null>[]): string {
@@ -487,5 +489,261 @@ test("bounded side-effect motifs catch repeated boundary protocols, name existin
     assert.equal(adviceFor(unnamedLoaded, "src/ordinary3.ts", 'import { spawnSync } from "node:child_process";\nexport function run() { return JSON.stringify(spawnSync("git", ["status"])); }\n').length, 0);
   } finally {
     rmSync(adviceDir, { recursive: true, force: true });
+  }
+});
+
+test("unfinished migration progress, stacked chains/forks, orient summary, and near-finished write nudge", () => {
+  const baseArrow = {
+    language: "ts",
+    sameSymbol: true,
+    files: 5,
+    commits: ["abc1234", "def5678"],
+    directionality: 1,
+    netDelta: -5,
+    scope: "src",
+    liveSource: true,
+    liveTarget: true,
+  };
+  const rawArrows = [
+    { ...baseArrow, from: "src/old::fetchData", to: "src/mid::fetchData", targetFile: "src/mid.ts" },
+    { ...baseArrow, from: "src/mid::fetchData", to: "src/new::fetchData", targetFile: "src/new.ts" },
+    { ...baseArrow, from: "src/old::fetchData", to: "src/alt::fetchData", files: 3, targetFile: "src/alt.ts" },
+    { ...baseArrow, from: "src/done::oldFn", to: "src/new::oldFn", targetFile: "src/new.ts" },
+  ];
+  const texts = new Map<string, string>([
+    ["src/old.ts", "export function fetchData() {}\n"],
+    // Wrapper importing old must NOT be counted as an unfinished caller of old -> mid.
+    ["src/mid.ts", 'import { fetchData } from "./old.ts";\nexport { fetchData };\n'],
+    ["src/new.ts", "export function fetchData() {}\n"],
+    ["src/a.ts", 'import { fetchData } from "./old.ts";\nexport const a = fetchData;\n'],
+    ["src/b.ts", 'import { fetchData } from "./old.ts";\nexport const b = fetchData;\n'],
+    ["src/c.ts", 'import { fetchData } from "./mid.ts";\nexport const c = fetchData;\n'],
+    // Test file and out-of-scope file must not count.
+    ["src/a.test.ts", 'import { fetchData } from "./old.ts";\n'],
+    ["other/x.ts", 'import { fetchData } from "./old.ts";\n'],
+  ]);
+
+  const annotated = annotateMigrationProgress(rawArrows, texts);
+  assert.equal(annotated[0]!.remaining, 2, "old -> mid counts src/a.ts and src/b.ts, excluding wrapper src/mid.ts, tests, and out-of-scope files");
+  assert.deepEqual(annotated[0]!.remainingFiles, ["src/a.ts", "src/b.ts"]);
+  assert.equal(annotated[1]!.remaining, 1, "mid -> new counts src/c.ts");
+  assert.deepEqual(annotated[1]!.remainingFiles, ["src/c.ts"]);
+  assert.equal(annotated[3]!.remaining, 0, "completed migration has remaining=0");
+  assert.equal(annotated[3]!.remainingFiles, undefined);
+
+  const stacked = detectStackedMigrations(annotated);
+  assert.ok(stacked.some((s) => s.kind === "chain" && s.pivot === "src/mid::fetchData"), "detects A ==> B ==> C active chain");
+  assert.ok(stacked.some((s) => s.kind === "fork" && s.pivot === "src/old::fetchData"), "detects A ==> B vs A ==> C active fork");
+
+  const fakeReading = {
+    rev: "HEAD",
+    commit: "1234567890",
+    ms: 1,
+    phases: {},
+    sets: 0,
+    read: 6,
+    unread: {},
+    groups: [],
+    restatements: [],
+    held: 0,
+    excluded: [],
+    testNamed: [],
+    declared: [],
+    rules: "r",
+    migrations: annotated,
+    stackedMigrations: stacked,
+    motifs: [],
+  };
+  const pText = paradigmsText(fakeReading);
+  assert.match(pText, /Stacked active migrations \(2\)/);
+  assert.match(pText, /\[chain scope=src\] src\/old::fetchData  ==>  src\/mid::fetchData \(2 left\)  ==>  src\/new::fetchData \(1 left\)/);
+  assert.match(pText, /\[fork scope=src\] src\/old::fetchData \(2 left\)/);
+  assert.match(pText, /remaining \(2\): src\/a\.ts, src\/b\.ts/);
+
+  const orient = orientMirrorText(
+    { version: 2, commit: "1234567890", at: "2026-12-04T00:00:00Z", ms: 1, sets: 0, read: 6, unread: {}, groups: 0, surfaced: [], alarms: [] },
+    "coherence",
+    {
+      version: 2,
+      commit: "1234567890",
+      at: "2026-12-04T00:00:00Z",
+      ms: 1,
+      rules: "r",
+      read: 6,
+      unread: {},
+      counts: { unheld: 0, held: 0, testNamed: 0, excluded: 0, excludedBy: [], declared: 0, unnamed: 0, drifted: 0 },
+      restatements: [],
+      testNamed: [],
+      excluded: [],
+      declared: [],
+      migrations: annotated,
+      stackedMigrations: stacked,
+      motifs: [],
+      rawMotifFiles: 0,
+      alarms: [],
+    },
+  );
+  assert.match(orient, /4 migration arrows \(3 unfinished, 3 callers left, 2 stacked\)/);
+
+  // Near-finished nudge: migrating into a superseded chain middle (`old -> mid` while `mid -> new` exists)
+  // emits ONLY the migration warning toward `new` (never nudging to finish moving into `mid`),
+  // while migrating toward a terminal target with 1..5 callers left emits the near-finished nudge.
+  const dir = mkdtempSync(join(tmpdir(), "coherence-mig-nudge-"));
+  try {
+    recordAdviceIndex(dir, {
+      version: ADVICE_VERSION,
+      commit: "1234567",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      constants: [],
+      lists: [],
+      rules: [],
+      parsers: [],
+      migrations: [annotated[0]!, annotated[1]!],
+    });
+    const stackedLoaded = loadAdvice(dir)!;
+    const midStep = adviceFor(
+      stackedLoaded,
+      "src/a.ts",
+      'import { fetchData } from "./mid.ts";\nexport const a = fetchData;\n',
+      'import { fetchData } from "./old.ts";\nexport const a = fetchData;\n',
+    );
+    assert.equal(midStep.length, 1, "stacked middle target steers to final target without nudging to finish migrating to middle");
+    assert.match(midStep[0]!.text, /Migration: `src\/mid::fetchData` was migrated to `src\/new::fetchData`/);
+
+    // Terminal migration (`old -> mid` alone, with 2 remaining): migrating src/a.ts leaves 1 file (src/b.ts) -> nudges cleanly.
+    recordAdviceIndex(dir, {
+      version: ADVICE_VERSION,
+      commit: "1234568",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      constants: [],
+      lists: [],
+      rules: [],
+      parsers: [],
+      migrations: [annotated[0]!],
+    });
+    const terminalLoaded = loadAdvice(dir)!;
+    const nudge = adviceFor(
+      terminalLoaded,
+      "src/a.ts",
+      'import { fetchData } from "./mid.ts";\nexport const a = fetchData;\n',
+      'import { fetchData } from "./old.ts";\nexport const a = fetchData;\n',
+    );
+    assert.equal(nudge.length, 1, "emits near-finished nudge when 1..5 callers remain on a terminal migration");
+    assert.match(nudge[0]!.text, /Migration nearly complete:.*leaves only 1 other file under src \(src\/b\.ts\)/);
+
+    // Migrating the LAST remaining caller (remaining=1 -> remainingAfter=0) stays silent.
+    const last = adviceFor(
+      stackedLoaded,
+      "src/c.ts",
+      'import { fetchData } from "./new.ts";\nexport const c = fetchData;\n',
+      'import { fetchData } from "./mid.ts";\nexport const c = fetchData;\n',
+    );
+    assert.equal(last.length, 0, "last caller migration stays silent");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unfinished migration progress excludes same-folder barrel and local-facade siblings while keeping cross-folder callers", () => {
+  const baseArrow = {
+    language: "ts",
+    sameSymbol: true,
+    files: 4,
+    commits: ["aaa1111"],
+    directionality: 1,
+    netDelta: -4,
+    scope: "src",
+    liveSource: true,
+    liveTarget: true,
+  };
+  const arrows = [
+    // Barrel promotion: external callers moved from src/journal/store to src/journal (index.ts).
+    { ...baseArrow, from: "src/journal/store::loadJournal", to: "src/journal::loadJournal", targetFile: "src/journal/index.ts" },
+    // Local facade: external callers moved from src/economy/source to src/adapters/source,
+    // and src/economy/source.ts genuinely re-exports ../adapters/source.ts.
+    { ...baseArrow, from: "src/economy/source::importsOf", to: "src/adapters/source::importsOf", targetFile: "src/adapters/source.ts" },
+    // Non-facade cross-folder move: src/legacy/old.ts does NOT re-export src/modern/old.ts,
+    // so a same-folder sibling src/legacy/sibling.ts MUST still count as an unfinished caller.
+    { ...baseArrow, from: "src/legacy/old::fn", to: "src/modern/old::fn", targetFile: "src/modern/old.ts" },
+  ];
+  const texts = new Map<string, string>([
+    ["src/journal/store.ts", "export function loadJournal() {}\n"],
+    ["src/journal/index.ts", 'export { loadJournal } from "./store.ts";\n'],
+    // Sibling inside src/journal importing ./store.ts MUST NOT be counted (importing ./index.ts would cycle).
+    ["src/journal/verbs.ts", 'import { loadJournal } from "./store.ts";\nexport const v = loadJournal;\n'],
+    // Cross-folder caller importing ../journal/store.ts MUST be counted.
+    ["src/lexicon/work.ts", 'import { loadJournal } from "../journal/store.ts";\nexport const w = loadJournal;\n'],
+    ["src/adapters/source.ts", "export function importsOf() {}\n"],
+    ["src/economy/source.ts", 'export { importsOf } from "../adapters/source.ts";\n'],
+    // Sibling inside src/economy importing verified local facade ./source.ts is excluded.
+    ["src/economy/closure.ts", 'import { importsOf } from "./source.ts";\nexport const c = importsOf;\n'],
+    // Cross-folder caller importing ../economy/source.ts MUST be counted.
+    ["src/spec/check.ts", 'import { importsOf } from "../economy/source.ts";\nexport const s = importsOf;\n'],
+    // Non-facade module + same-folder sibling caller MUST still be counted!
+    ["src/legacy/old.ts", "export function fn() { return 1; }\n"],
+    ["src/modern/old.ts", "export function fn() { return 2; }\n"],
+    ["src/legacy/sibling.ts", 'import { fn } from "./old.ts";\nexport const x = fn();\n'],
+  ]);
+
+  const annotated = annotateMigrationProgress(arrows, texts);
+  assert.equal(annotated[0]!.remaining, 1, "barrel promotion skips sibling src/journal/verbs.ts and keeps cross-folder src/lexicon/work.ts");
+  assert.deepEqual(annotated[0]!.remainingFiles, ["src/lexicon/work.ts"]);
+  assert.equal(annotated[1]!.remaining, 1, "verified local facade skips sibling src/economy/closure.ts and keeps cross-folder src/spec/check.ts");
+  assert.deepEqual(annotated[1]!.remainingFiles, ["src/spec/check.ts"]);
+  assert.equal(annotated[2]!.remaining, 1, "non-facade module still counts same-folder sibling src/legacy/sibling.ts as unfinished");
+  assert.deepEqual(annotated[2]!.remainingFiles, ["src/legacy/sibling.ts"]);
+
+  // Namespace re-export (`export * as ns from`) is recognized as a delegating facade shim via language plugin `extractReExports`.
+  const nsFiles = new Map<string, string>([
+    ["src/legacy/ns-facade.ts", 'export * as modernNs from "../modern/ns-target.ts";\n'],
+    ["src/legacy/sibling.ts", 'import { modernNs } from "./ns-facade.ts";\nexport const n = modernNs;\n'],
+  ]);
+  const nsArrow = {
+    from: "src/legacy/ns-facade::modernNs",
+    to: "src/modern/ns-target::modernNs",
+    language: "ts",
+    sameSymbol: true,
+    files: 4,
+    commits: ["eee5555"],
+    directionality: 1,
+    netDelta: -4,
+    scope: "src",
+    liveSource: true,
+    liveTarget: true,
+  };
+  const [nsAnnotated] = annotateMigrationProgress([nsArrow], nsFiles);
+  assert.equal(nsAnnotated!.remaining, 0, "namespace re-export facade (export * as ns from) must skip same-folder sibling");
+
+  // Partial Edit snippet that adds the new import without removing the old import elsewhere in the file
+  // must NOT falsely trigger the near-finished migration nudge when projected postEditText still imports `from`.
+  const dir = mkdtempSync(join(tmpdir(), "coherence-partial-nudge-"));
+  try {
+    recordAdviceIndex(dir, {
+      version: ADVICE_VERSION,
+      commit: "aaa1111",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      constants: [],
+      lists: [],
+      rules: [],
+      parsers: [],
+      migrations: [{ ...annotated[2]!, remaining: 2, remainingFiles: ["src/legacy/sibling.ts", "src/other.ts"] }],
+    });
+    const loaded = loadAdvice(dir)!;
+    const existing = 'import { fn } from "./old.ts";\nexport const a = fn();\n';
+    const partialAdd = 'import { fn as newFn } from "../modern/old.ts";\n';
+    const projectedStillHasOld = `${existing}${partialAdd}`;
+    assert.equal(adviceFor(loaded, "src/legacy/sibling.ts", partialAdd, existing, undefined, projectedStillHasOld).length, 0, "adding new import while old import remains must not fire near-finished nudge");
+    assert.equal(adviceFor(loaded, "src/legacy/sibling.ts", partialAdd, existing, undefined, null).length, 0, "unprojectable partial edit must not fire near-finished nudge");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

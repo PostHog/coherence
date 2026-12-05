@@ -19,6 +19,7 @@ export type {
   Form,
   Group,
   MigrationArrow,
+  StackedMigration,
   MirrorHistory,
   MirrorReading,
   MirrorVerdict as Verdict,

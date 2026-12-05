@@ -17,6 +17,7 @@ import {
   BASELINE_FILE,
   boundariesCommand,
   checkBoundaryWrites,
+  computeBoundaryDelta,
   detectSplitClusters,
   formatBoundaries,
   loadBoundaryCache,
@@ -925,6 +926,270 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       assert.match(ctx, /`boundaries baseline`/);
       assert.match(ctx, /`## layers`/);
       assert.match(ctx, /`exposes:`/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("PreToolUse nudges once per session when editing a high-fan-in hub before reading its spec or callers, and stays silent once read", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/hub/Hub.spec.md": "# Hub\n\nHub.\n\n## invariants\n",
+        "src/hub/hub.ts": "export const HUB = 1;\n",
+        "src/c1/C1.spec.md": "# C1\n\nC1.\n\n## invariants\n",
+        "src/c1/c1.ts": 'import { HUB } from "../hub/hub.ts";\nexport const C1 = HUB;\n',
+        "src/c2/C2.spec.md": "# C2\n\nC2.\n\n## invariants\n",
+        "src/c2/c2.ts": 'import { HUB } from "../hub/hub.ts";\nexport const C2 = HUB;\n',
+        "src/c3/C3.spec.md": "# C3\n\nC3.\n\n## invariants\n",
+        "src/c3/c3.ts": 'import { HUB } from "../hub/hub.ts";\nexport const C3 = HUB;\n',
+      },
+      true,
+    );
+    try {
+      // Seed cache via SessionStart.
+      const start = await runHook("SessionStart", { cwd: dir, session_id: "s-hub-1" }, dir);
+      assert.equal(start.exit, 0, start.stderr);
+
+      // 1. First edit to src/hub/hub.ts without reading spec or callers -> nudges with spec + callers.
+      const pre1 = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-1",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 2;\n" },
+        },
+        dir,
+      );
+      assert.equal(pre1.exit, 0, pre1.stderr);
+      const ctx1 = (JSON.parse(pre1.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+      assert.match(ctx1, /Hub context \(advisory\): src\/hub\/hub\.ts is imported by 3 components \(3 external files\)/);
+      assert.match(ctx1, /src\/hub\/Hub\.spec\.md/);
+      assert.match(ctx1, /src\/c1\/c1\.ts/);
+      pre1.commit?.();
+
+      // 2. Second edit to the same hub in the same session -> deduplicated (no second nag).
+      const pre2 = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-1",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 3;\n" },
+        },
+        dir,
+      );
+      assert.equal(pre2.exit, 0, pre2.stderr);
+      assert.equal(pre2.stdout.trim(), "", "same hub is never nudged twice in one session");
+
+      // 3. Fresh session that reads the spec first -> stays silent on hub edit.
+      await runHook(
+        "PostToolUse",
+        { cwd: dir, session_id: "s-hub-read-spec", tool_name: "Read", tool_input: { file_path: join(dir, "src/hub/Hub.spec.md") } },
+        dir,
+      );
+      const preReadSpec = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-read-spec",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 4;\n" },
+        },
+        dir,
+      );
+      assert.equal(preReadSpec.stdout.trim(), "", "reading component spec suppresses hub nudge");
+
+      // 4. Fresh session that reads one external caller first -> stays silent on hub edit.
+      await runHook(
+        "PostToolUse",
+        { cwd: dir, session_id: "s-hub-read-caller", tool_name: "Read", tool_input: { file_path: join(dir, "src/c2/c2.ts") } },
+        dir,
+      );
+      const preReadCaller = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-read-caller",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 5;\n" },
+        },
+        dir,
+      );
+      assert.equal(preReadCaller.stdout.trim(), "", "reading an external caller suppresses hub nudge");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("clean exposed/bottom-layer hub stays silent on additive edits and nudges only on breaking export removals or renames", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "Root.spec.md": "# Root\n\nRoot.\n\n## layers\n- foundation: bottom\n- app -> foundation: top\n\n## invariants\n",
+        "src/core/Core.spec.md": "# Core\n\nCore.\nlayer: foundation\nexposes: index.ts, api.ts\n\n## invariants\n",
+        "src/core/impl.ts": "export const KEEP = 1;\nexport const DROP = 2;\n",
+        "src/core/index.ts": 'export { KEEP, DROP } from "./impl.ts";\n',
+        "src/core/api.ts": "export function stableFn() { return 1; }\nexport const VALUE = 2;\n",
+        "src/c1/C1.spec.md": "# C1\n\nC1.\nlayer: app\n\n## invariants\n",
+        "src/c1/c1.ts": 'import { KEEP } from "../core/index.ts";\nimport { stableFn } from "../core/api.ts";\nexport const C1 = KEEP + stableFn();\n',
+        "src/c2/C2.spec.md": "# C2\n\nC2.\nlayer: app\n\n## invariants\n",
+        "src/c2/c2.ts": 'import { KEEP } from "../core/index.ts";\nimport { stableFn } from "../core/api.ts";\nexport const C2 = KEEP + stableFn();\n',
+        "src/c3/C3.spec.md": "# C3\n\nC3.\nlayer: app\n\n## invariants\n",
+        "src/c3/c3.ts": 'import { KEEP } from "../core/index.ts";\nimport { stableFn } from "../core/api.ts";\nexport const C3 = KEEP + stableFn();\n',
+      },
+      true,
+    );
+    try {
+      const start = await runHook("SessionStart", { cwd: dir, session_id: "s-clean-hub" }, dir);
+      assert.equal(start.exit, 0, start.stderr);
+
+      // 1. Additive Edit on exposed bottom-layer module src/core/api.ts -> silent (no alert fatigue).
+      const additive = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-clean-hub",
+          tool_name: "Edit",
+          tool_input: {
+            file_path: join(dir, "src/core/api.ts"),
+            old_string: "export const VALUE = 2;",
+            new_string: "export const VALUE = 2;\nexport const EXTRA = 3;",
+          },
+        },
+        dir,
+      );
+      assert.equal(additive.stdout.trim(), "", "additive edit to clean exposed facade must stay silent");
+
+      // 2. Breaking Edit renaming an exported function on src/core/api.ts -> nudges with breaking-export message.
+      const breakingMod = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-clean-hub",
+          tool_name: "Edit",
+          tool_input: {
+            file_path: join(dir, "src/core/api.ts"),
+            old_string: "export function stableFn() { return 1; }",
+            new_string: "export function renamedFn() { return 1; }",
+          },
+        },
+        dir,
+      );
+      const ctxMod = (JSON.parse(breakingMod.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+      assert.match(ctxMod, /Hub context \(advisory\): src\/core\/api\.ts removes or renames an exported symbol and is imported by 3 components/);
+
+      // 3. Breaking Edit dropping a re-exported symbol on pure barrel src/core/index.ts -> nudges.
+      const breakingBarrel = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-clean-hub",
+          tool_name: "Edit",
+          tool_input: {
+            file_path: join(dir, "src/core/index.ts"),
+            old_string: 'export { KEEP, DROP } from "./impl.ts";',
+            new_string: 'export { KEEP } from "./impl.ts";',
+          },
+        },
+        dir,
+      );
+      const ctxBarrel = (JSON.parse(breakingBarrel.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+      assert.match(ctxBarrel, /Hub context \(advisory\): src\/core\/index\.ts removes or renames an exported symbol and is imported by 3 components/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("computeBoundaryDelta and boundaries --base report exact cycle deltas and only non-composer fan-out increases", () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "Root.spec.md": "# Root\n\nRoot.\n\n## layers\n- low: bottom\n- mid -> low: middle\n- top -> mid, low: composers\n\n## invariants\n",
+        "src/l1/L1.spec.md": "# L1\n\nL1.\nlayer: low\n\n## invariants\n",
+        "src/l1/l1.ts": "export const L1 = 1;\n",
+        "src/l2/L2.spec.md": "# L2\n\nL2.\nlayer: low\n\n## invariants\n",
+        "src/l2/l2.ts": "export const L2 = 2;\n",
+        "src/l3/L3.spec.md": "# L3\n\nL3.\nlayer: low\n\n## invariants\n",
+        "src/l3/l3.ts": "export const L3 = 3;\n",
+        "src/mid/Mid.spec.md": "# Mid\n\nMid.\nlayer: mid\n\n## invariants\n",
+        "src/mid/work.ts": 'import { L1 } from "../l1/l1.ts";\nimport { L2 } from "../l2/l2.ts";\nexport const W = L1 + L2;\n',
+        "src/top/Top.spec.md": "# Top\n\nTop.\nlayer: top\n\n## invariants\n",
+        "src/top/composer.ts": 'import { L1 } from "../l1/l1.ts";\nimport { L2 } from "../l2/l2.ts";\nexport const C = L1 + L2;\n',
+      },
+      true,
+    );
+    try {
+      // 1. Increasing fan-out on top-layer composer only -> stays silent (composers are expected to fan out).
+      writeFileSync(
+        join(dir, "src/top/composer.ts"),
+        'import { L1 } from "../l1/l1.ts";\nimport { L2 } from "../l2/l2.ts";\nimport { L3 } from "../l3/l3.ts";\nexport const C = L1 + L2 + L3;\n',
+      );
+      const outComposer: string[] = [];
+      const errComposer: string[] = [];
+      assert.equal(boundariesCommand(["--base", "HEAD"], { cwd: dir, out: (s) => outComposer.push(s), err: (s) => errComposer.push(s) }), 0, errComposer.join("\n"));
+      assert.doesNotMatch(outComposer.join("\n"), /fan-out increase/, "top-layer composer must not emit fan-out increase noise");
+
+      // 2. Increasing fan-out on mid-layer worker from 2 -> 3 -> emits exact before -> after (+1).
+      writeFileSync(
+        join(dir, "src/mid/work.ts"),
+        'import { L1 } from "../l1/l1.ts";\nimport { L2 } from "../l2/l2.ts";\nimport { L3 } from "../l3/l3.ts";\nexport const W = L1 + L2 + L3;\n',
+      );
+      const outMid: string[] = [];
+      const errMid: string[] = [];
+      assert.equal(boundariesCommand(["--base", "HEAD"], { cwd: dir, out: (s) => outMid.push(s), err: (s) => errMid.push(s) }), 0, errMid.join("\n"));
+      assert.match(outMid.join("\n"), /delta vs [0-9a-f]{7}: .*fan-out increase: src\/mid\/work\.ts \(2 -> 3 components, \+1\)/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("computeBoundaryDelta ignores config-ignored files at base revision and apply_patch parses multi-hunk updates and deletions", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript", ignore: ["promo"] }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": "export const A = 1;\n",
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": "export const B = 2;\n",
+        // Ignored folder importing both components — must be excluded from BOTH head and base readings!
+        "promo/demo.ts": 'import { A } from "../src/a/a.ts";\nimport { B } from "../src/b/b.ts";\nexport const D = A + B;\n',
+      },
+      true,
+    );
+    try {
+      writeFileSync(join(dir, "promo/demo.ts"), "export const D = 0;\n");
+      const delta = computeBoundaryDelta(dir, "HEAD", ["promo/demo.ts"]);
+      assert.ok(delta !== undefined);
+      assert.deepEqual(delta.findings, { before: 0, after: 0 });
+      assert.deepEqual(delta.cycles, { before: 0, after: 0 });
+      assert.deepEqual(delta.gravityWells, { before: 0, after: 0 });
+      assert.equal(delta.maxFanOutIncrease, undefined);
+
+      // Multi-hunk apply_patch + *** Delete File:
+      const { applyWrittenEdit, writtenEditSpecs } = await import("../core/pure.ts");
+      const patch = [
+        "*** Begin Patch",
+        "*** Update File: src/a/a.ts",
+        "@@",
+        " export const A = 1;",
+        "-export const OLD1 = 10;",
+        "+export const NEW1 = 10;",
+        "@@",
+        " export const MID = 2;",
+        "-export const OLD2 = 20;",
+        "+export const NEW2 = 20;",
+        "*** Delete File: src/b/b.ts",
+        "*** End Patch",
+      ].join("\n");
+      const specs = writtenEditSpecs({ tool_name: "apply_patch", tool_input: { patch } });
+      assert.equal(specs.length, 2);
+      const existing = "export const A = 1;\nexport const OLD1 = 10;\nexport const MID = 2;\nexport const OLD2 = 20;\n";
+      const projected = applyWrittenEdit(existing, specs[0]!);
+      assert.equal(projected, "export const A = 1;\nexport const NEW1 = 10;\nexport const MID = 2;\nexport const NEW2 = 20;\n");
+      assert.equal(specs[1]!.name, "src/b/b.ts");
+      assert.equal(specs[1]!.fullText, "");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
