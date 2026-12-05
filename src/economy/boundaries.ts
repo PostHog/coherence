@@ -1495,9 +1495,32 @@ export function computeBoundaryDelta(
   const root = resolve(rootGiven);
   readEnforcementConfig(root);
   const provider = customBoundariesProvider(root);
-  return provider?.computeDelta === undefined
-    ? computeBoundaryDeltaCore(root, base, changedFiles, options)
-    : provider.computeDelta(root, base, changedFiles, options);
+  if (provider?.computeDelta === undefined) {
+    return computeBoundaryDeltaCore(root, base, changedFiles, options);
+  }
+  const custom = provider.computeDelta(root, base, changedFiles, options);
+  if (custom === undefined) return undefined;
+  if (custom.fileBloat !== undefined && custom.moduleStateGrowth !== undefined) return custom;
+  const resolvedBase = resolveCommit(root, base);
+  if (resolvedBase === undefined) return custom;
+  const overrides = new Map<string, string | null>();
+  for (const file of changedFiles) {
+    if (file.startsWith(".coherence/") || file.endsWith(".spec.md")) continue;
+    overrides.set(file, readFileAtRev(root, resolvedBase, file));
+  }
+  const health = computeFileHealthDelta(root, changedFiles, overrides, {
+    renames: renamesSinceRev(root, resolvedBase),
+    readBaseFile: (oldPath) => readFileAtRev(root, resolvedBase, oldPath),
+  });
+  return {
+    ...custom,
+    ...(custom.fileBloat !== undefined ? {} : health.fileBloat.length === 0 ? {} : { fileBloat: health.fileBloat }),
+    ...(custom.moduleStateGrowth !== undefined
+      ? {}
+      : health.moduleStateGrowth.length === 0
+        ? {}
+        : { moduleStateGrowth: health.moduleStateGrowth }),
+  };
 }
 
 function signedDelta(d: MetricDelta): string {

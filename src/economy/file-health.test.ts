@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +68,11 @@ test("moduleLevelMutableStores detects mutated ALL_CAPS and camelCase caches whi
       '  cache.push("y");',
       '  return local + localMap.size + (ALLOWED_ROLES.has("a") ? 1 : 0);',
       "}",
+      "export function shadowsTopLevel() {",
+      '  const ALLOWED_ROLES = new Set<string>();',
+      '  ALLOWED_ROLES.add("shadowed");',
+      "  return ALLOWED_ROLES.size;",
+      "}",
     ].join("\n"),
   );
   assert.deepEqual([...found].sort(), ["CACHED_PROVIDERS", "activeSink", "byRoot", "cache", "seen"]);
@@ -79,13 +84,15 @@ test("computeBoundaryDelta handles moved/renamed large files without false bloat
     "coherence.config.json": JSON.stringify({ name: "health-single", language: "typescript", ignore: ["src/generated"] }),
     "src/Project.spec.md": "# Health Single\n\nSingle-component project.\n",
     "src/old-big.ts": bigFile,
+    "src/plain-mv-old.ts": bigFile,
     "src/small.ts": "export const start = 1;\n",
   });
 
   try {
-    // 1. Moving a 900-line file via git mv must NOT report file bloat.
+    // 1. Moving a 900-line file via git mv OR unstaged plain mv must NOT report file bloat.
     const mv = spawnSync("git", ["mv", "src/old-big.ts", "src/new-big.ts"], { cwd: root, encoding: "utf8" });
     assert.equal(mv.status, 0, mv.stderr);
+    renameSync(join(root, "src/plain-mv-old.ts"), join(root, "src/plain-mv-new.ts"));
 
     // 2. Ignored folder bloat must NOT be reported.
     mkdirSync(join(root, "src", "generated"), { recursive: true });
@@ -102,7 +109,7 @@ test("computeBoundaryDelta handles moved/renamed large files without false bloat
       ].join("\n") + "\n",
     );
 
-    const delta = computeBoundaryDelta(root, "HEAD", ["src/new-big.ts", "src/generated/gen.ts", "src/small.ts"]);
+    const delta = computeBoundaryDelta(root, "HEAD", ["src/new-big.ts", "src/plain-mv-old.ts", "src/plain-mv-new.ts", "src/generated/gen.ts", "src/small.ts"]);
     assert.ok(delta !== undefined, "1-component project with state growth should still return a delta");
     assert.equal(delta.fileBloat, undefined, "renamed 900-line file and ignored folder must not report bloat");
     assert.equal(delta.moduleStateGrowth?.length, 1);

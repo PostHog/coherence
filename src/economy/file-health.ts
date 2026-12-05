@@ -106,15 +106,61 @@ function rootIdentifierOfAccess(ts: typeof TS, expr: TS.Expression): string | un
   return ts.isIdentifier(cur) ? cur.text : undefined;
 }
 
+function collectBindingNames(ts: typeof TS, name: TS.BindingName, out: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    out.add(name.text);
+  } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const el of name.elements) {
+      if (ts.isBindingElement(el)) collectBindingNames(ts, el.name, out);
+    }
+  }
+}
+
+function innerBlockDeclarations(ts: typeof TS, block: TS.Block, into: Set<string>): void {
+  for (const stmt of block.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) collectBindingNames(ts, decl.name, into);
+    } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name !== undefined) {
+      into.add(stmt.name.text);
+    }
+  }
+}
+
 function findMutatedBindings(ts: typeof TS, sf: TS.SourceFile, candidates: ReadonlySet<string>): Set<string> {
   const mutated = new Set<string>();
   if (candidates.size === 0) return mutated;
 
-  const walk = (node: TS.Node): void => {
+  const isActiveCandidate = (name: string, shadowed: ReadonlySet<string>): boolean =>
+    candidates.has(name) && !shadowed.has(name);
+
+  const walk = (node: TS.Node, shadowed: ReadonlySet<string>): void => {
+    let nextShadowed = shadowed;
+    if (ts.isFunctionLike(node)) {
+      const local = new Set(shadowed);
+      if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name !== undefined) {
+        local.add(node.name.text);
+      }
+      for (const param of node.parameters) collectBindingNames(ts, param.name, local);
+      if ("body" in node && node.body !== undefined && ts.isBlock(node.body)) innerBlockDeclarations(ts, node.body, local);
+      nextShadowed = local;
+    } else if (ts.isBlock(node) && node.parent !== undefined && !ts.isFunctionLike(node.parent)) {
+      const local = new Set(shadowed);
+      innerBlockDeclarations(ts, node, local);
+      nextShadowed = local;
+    } else if (ts.isCatchClause(node) && node.variableDeclaration !== undefined) {
+      const local = new Set(shadowed);
+      collectBindingNames(ts, node.variableDeclaration.name, local);
+      nextShadowed = local;
+    } else if ((ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) && node.initializer !== undefined && ts.isVariableDeclarationList(node.initializer)) {
+      const local = new Set(shadowed);
+      for (const decl of node.initializer.declarations) collectBindingNames(ts, decl.name, local);
+      nextShadowed = local;
+    }
+
     if (ts.isCallExpression(node)) {
       if (ts.isPropertyAccessExpression(node.expression) && MUTATING_METHODS.has(node.expression.name.text)) {
         const target = unwrapParens(ts, node.expression.expression);
-        if (ts.isIdentifier(target) && candidates.has(target.text)) mutated.add(target.text);
+        if (ts.isIdentifier(target) && isActiveCandidate(target.text, nextShadowed)) mutated.add(target.text);
       } else if (
         ts.isPropertyAccessExpression(node.expression) &&
         ts.isIdentifier(node.expression.expression) &&
@@ -123,27 +169,27 @@ function findMutatedBindings(ts: typeof TS, sf: TS.SourceFile, candidates: Reado
         node.arguments.length > 0
       ) {
         const first = unwrapParens(ts, node.arguments[0]!);
-        if (ts.isIdentifier(first) && candidates.has(first.text)) mutated.add(first.text);
+        if (ts.isIdentifier(first) && isActiveCandidate(first.text, nextShadowed)) mutated.add(first.text);
       }
     } else if (ts.isBinaryExpression(node) && isAssignmentOperator(ts, node.operatorToken.kind)) {
       if (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left)) {
         const rootName = rootIdentifierOfAccess(ts, node.left);
-        if (rootName !== undefined && candidates.has(rootName)) mutated.add(rootName);
+        if (rootName !== undefined && isActiveCandidate(rootName, nextShadowed)) mutated.add(rootName);
       }
     } else if (ts.isDeleteExpression(node)) {
       const rootName = rootIdentifierOfAccess(ts, node.expression);
-      if (rootName !== undefined && candidates.has(rootName)) mutated.add(rootName);
+      if (rootName !== undefined && isActiveCandidate(rootName, nextShadowed)) mutated.add(rootName);
     } else if (
       (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
       (ts.isPropertyAccessExpression(node.operand) || ts.isElementAccessExpression(node.operand))
     ) {
       const rootName = rootIdentifierOfAccess(ts, node.operand);
-      if (rootName !== undefined && candidates.has(rootName)) mutated.add(rootName);
+      if (rootName !== undefined && isActiveCandidate(rootName, nextShadowed)) mutated.add(rootName);
     }
-    ts.forEachChild(node, walk);
+    ts.forEachChild(node, (child) => walk(child, nextShadowed));
   };
-  walk(sf);
+  walk(sf, new Set());
   return mutated;
 }
 
@@ -194,10 +240,81 @@ export interface FileHealthOptions {
   tsOverride?: typeof TS | null;
 }
 
+function nonEmptyLineSet(text: string): Set<string> {
+  const set = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed !== "") set.add(trimmed);
+  }
+  return set;
+}
+
+/**
+ * Pair unstaged plain-`mv` moves (a file deleted on disk whose base text is in
+ * `baseOverrides` alongside an untracked new file with matching or >=80%
+ * overlapping non-empty lines) so local unstaged moves never report false bloat.
+ */
+function inferUnstagedRenames(
+  root: string,
+  changedFiles: readonly string[],
+  baseOverrides: ReadonlyMap<string, string | null>,
+  knownRenames: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const paired = new Map<string, string>(knownRenames);
+  const deletedBase: { path: string; text: string; lines: Set<string> }[] = [];
+  const addedDisk: { path: string; text: string }[] = [];
+
+  for (const rawFile of [...new Set(changedFiles)]) {
+    const file = rawFile.replace(/\\/g, "/").replace(/^\.\//, "");
+    const baseText = baseOverrides.get(file) ?? baseOverrides.get(rawFile) ?? null;
+    const onDisk = existsSync(join(root, file));
+    if (baseText !== null && !onDisk) {
+      deletedBase.push({ path: file, text: baseText, lines: nonEmptyLineSet(baseText) });
+    } else if (baseText === null && onDisk && !paired.has(file)) {
+      try {
+        addedDisk.push({ path: file, text: readFileSync(join(root, file), "utf8") });
+      } catch {
+        // Skip unreadable file.
+      }
+    }
+  }
+  if (deletedBase.length === 0 || addedDisk.length === 0) return paired;
+
+  const usedOld = new Set<string>(paired.values());
+  for (const added of addedDisk) {
+    const addedLines = nonEmptyLineSet(added.text);
+    if (addedLines.size === 0) continue;
+    let bestPath: string | undefined;
+    let bestScore = 0;
+    for (const del of deletedBase) {
+      if (usedOld.has(del.path)) continue;
+      if (del.text === added.text) {
+        bestPath = del.path;
+        bestScore = 1;
+        break;
+      }
+      const denom = Math.max(del.lines.size, addedLines.size);
+      if (denom === 0) continue;
+      let shared = 0;
+      for (const l of addedLines) if (del.lines.has(l)) shared++;
+      const score = shared / denom;
+      if (score >= 0.8 && score > bestScore) {
+        bestScore = score;
+        bestPath = del.path;
+      }
+    }
+    if (bestPath !== undefined) {
+      paired.set(added.path, bestPath);
+      usedOld.add(bestPath);
+    }
+  }
+  return paired;
+}
+
 /**
  * Compute intra-component file-bloat and mutable module-state deltas over
  * `changedFiles` using the project's canonical ignore config and already-fetched
- * `baseOverrides` (handling renames via `options.renames`).
+ * `baseOverrides` (handling both git-detected and unstaged plain-`mv` renames).
  */
 export function computeFileHealthDelta(
   root: string,
@@ -211,6 +328,7 @@ export function computeFileHealthDelta(
   const bounds = walkBounds(root, configIgnore(root));
   const languages = config.languages;
   const ts = options.tsOverride === undefined ? tryTypescript() : options.tsOverride ?? undefined;
+  const effectiveRenames = inferUnstagedRenames(root, changedFiles, baseOverrides, options.renames ?? new Map());
 
   for (const rawFile of [...new Set(changedFiles)]) {
     const file = rawFile.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -225,7 +343,7 @@ export function computeFileHealthDelta(
       continue;
     }
 
-    const basePath = options.renames?.get(file) ?? file;
+    const basePath = effectiveRenames.get(file) ?? file;
     let baseText: string | null =
       baseOverrides.has(basePath)
         ? (baseOverrides.get(basePath) ?? null)
