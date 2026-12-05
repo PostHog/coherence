@@ -116,6 +116,7 @@ interface EngineRegistration {
  * keyed by active plugin set + module stamp.
  */
 interface ProjectPluginState {
+  plugins: readonly LoadedPlugin[];
   swaps: ReadonlyMap<string, LoadedPlugin>;
   extenders: readonly LoadedPlugin[];
   added: readonly LoadedPlugin[];
@@ -227,7 +228,7 @@ export function registerProjectPlugins(root: string, plugins: readonly LoadedPlu
     .join("\0");
   const prev = projectsByRoot.get(key);
   const epoch = prev === undefined || prev.signature !== signature ? (prev?.epoch ?? 0) + 1 : prev.epoch;
-  projectsByRoot.set(key, { swaps, extenders, added, engines, contributions, epoch, signature });
+  projectsByRoot.set(key, { plugins: [...plugins], swaps, extenders, added, engines, contributions, epoch, signature });
   lastRoot = key;
   setLanguageData(languageDataTable());
 }
@@ -362,6 +363,11 @@ export function hookContributorPlugins(root?: string): readonly LoadedPlugin[] {
 /** Project plugins contributing advisory CI delta lines (`contributes: { ciDelta: true }`), in config order. */
 export function ciDeltaContributorPlugins(root?: string): readonly LoadedPlugin[] {
   return contributionPlugins("ciDelta", root);
+}
+
+/** All plugins currently registered for `root` (as passed to `registerProjectPlugins`). */
+export function registeredPluginsOf(root?: string): readonly LoadedPlugin[] {
+  return projectState(root)?.plugins ?? [];
 }
 
 /** Registration epoch for `root`, incremented whenever `registerProjectPlugins(root, ...)` changes the active plugin set or a plugin module's mtime. */

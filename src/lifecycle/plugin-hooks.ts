@@ -1,19 +1,22 @@
 /**
  * Runtime hook plugin resolution and session-scoped plugin warning deduplication.
  *
- * Extracted from `hook.ts` so plugin hook loading, timeout bounding, and
- * fail-loud warning deduplication live in one dedicated module shared by both
- * `contributes: { hooks: true }` plugins and custom engine hooks (`boundaries`).
+ * Project plugins declaring `contributes: { hooks: true }` are loaded and
+ * executed inside an isolated `node:worker_threads` sandbox (`plugin-runner.ts`)
+ * so even a synchronous infinite loop (`while (true) {}`) at module load, in
+ * `hooks()`, in `contributor.run()`, or in `commit()` is terminated immediately
+ * when its timeout elapses and can never hang a hook.
  */
 
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileStemOf, writeAtomically } from "../core/index.ts";
-import type { PluginHookContributor } from "../core/pure.ts";
-import { DEFAULT_PLUGIN_TIMEOUT_MS, invokePlugin } from "../plugins/invoke.ts";
+import { DEFAULT_PLUGIN_TIMEOUT_MS } from "../plugins/invoke.ts";
 import { hookContributorPlugins } from "../plugins/languages.ts";
 import { readEnforcementConfig } from "../records/index.ts";
-import { isHookEvent, TOOL_HOOKS, type HookEvent } from "./hook-events.ts";
+import { TOOL_HOOKS, type HookEvent } from "./hook-events.ts";
+import { activeWorkerPlugins, callPluginWorker, runWorkerCommitSync } from "./plugin-runner.ts";
+import type { DefaultContributorSummary, LoadedHookContributorMeta, SerializedHookResult } from "./plugin-worker.ts";
 
 const PLUGIN_WARN_DIR = join(".coherence", "cache", "plugin-warned");
 
@@ -23,6 +26,24 @@ export interface PluginWarning {
   key: string;
   /** Human- and agent-readable failure description. */
   message: string;
+}
+
+/** Structural subset of `ContributorContext` needed to bridge a worker-isolated plugin hook contributor. */
+export interface BridgeableContributorContext {
+  event: HookEvent;
+  root: string;
+  host: string;
+  given: string;
+  session: string | undefined;
+  input: Record<string, unknown>;
+  startedAt: number;
+  deadlineAt?: number | undefined;
+  options: { contributorTimeoutMs?: number | undefined };
+  writtenFiles: readonly string[];
+  readonly writtenTexts: readonly { file: string; text: string }[];
+  signal?: AbortSignal | undefined;
+  changed: () => Promise<{ files: string[]; failure?: string }>;
+  cli: () => Promise<string>;
 }
 
 function pluginWarnPath(root: string, session: string): string {
@@ -97,13 +118,20 @@ export function boundedPluginTimeoutMs(deadlineAt?: number, perCapMs?: number): 
  *
  * Strictly additive and namespaced (`plugin:<pluginName>:<id>`): a hook plugin
  * can NEVER replace, remove, or shadow a built-in contributor (enforcing or
- * otherwise), and receives a frozen snapshot of `defaults`. Each plugin's
- * module load and `hooks()` factory share the hook's single `deadlineAt` and
- * are capped at `DEFAULT_PLUGIN_TIMEOUT_MS` (3 s), so one hanging plugin cannot
- * stall tool calls. Failures surface visibly, deduplicated by stable key once
- * per session on tool hooks.
+ * otherwise), and receives a frozen snapshot of `defaults`. Each plugin runs in
+ * its own preemptible worker thread capped by the hook's shared `deadlineAt`
+ * and `DEFAULT_PLUGIN_TIMEOUT_MS` (3 s), so even a tight `while (true) {}`
+ * loop cannot hang the hook. Failures surface visibly, deduplicated by stable
+ * key once per session on tool hooks.
  */
-export async function resolveActiveContributors<C extends { readonly id: string; readonly events: readonly HookEvent[] }>(
+export async function resolveActiveContributors<
+  C extends {
+    readonly id: string;
+    readonly events: readonly HookEvent[];
+    readonly enforces?: boolean | undefined;
+    readonly priority?: Partial<Record<HookEvent, number>> | undefined;
+  },
+>(
   root: string,
   event: HookEvent,
   session: string | undefined,
@@ -121,22 +149,35 @@ export async function resolveActiveContributors<C extends { readonly id: string;
   }
   const plugins = hookContributorPlugins(root);
   if (plugins.length === 0) return defaults;
-  const builtInIds = new Set(defaults.map((c) => c.id));
-  const frozenDefaults = Object.freeze([...defaults]) as unknown as readonly PluginHookContributor[];
+  const builtInIds = defaults.map((c) => c.id);
+  const defaultSummaries: DefaultContributorSummary[] = defaults.map((c) => ({
+    id: c.id,
+    events: [...c.events],
+    ...(c.enforces === undefined ? {} : { enforces: c.enforces }),
+    ...(c.priority === undefined ? {} : { priority: { ...c.priority } }),
+  }));
+  const allPlugins = activeWorkerPlugins(root);
   const merged: C[] = [...defaults];
   const warnings: PluginWarning[] = [];
+  const loadedMetas: { pluginName: string; scope: string; meta: LoadedHookContributorMeta }[] = [];
+
   for (const plugin of plugins) {
+    const scope = `hooks:${plugin.name}`;
     const timeoutMs = boundedPluginTimeoutMs(deadlineAt, perCapMs);
-    const result = await invokePlugin(
-      plugin,
-      (mod) => {
-        if (typeof mod.hooks !== "function") throw new Error("module exports no hooks factory");
-        const supplied = mod.hooks({ root, defaults: frozenDefaults });
-        if (!Array.isArray(supplied)) throw new Error("hooks() must return an array of HookContributors");
-        return supplied;
+    const result = await callPluginWorker<{ contributors: LoadedHookContributorMeta[]; warnings: PluginWarning[] }>({
+      root,
+      scope,
+      pluginName: plugin.name,
+      timeoutMs,
+      payload: {
+        op: "loadHooks",
+        root,
+        plugins: allPlugins,
+        plugin,
+        builtInIds,
+        defaultSummaries,
       },
-      { timeoutMs },
-    );
+    });
     if (!result.ok) {
       warnings.push({
         key: `hooks:${result.plugin}:factory:${result.timedOut === true ? "timeout" : "error"}`,
@@ -144,43 +185,61 @@ export async function resolveActiveContributors<C extends { readonly id: string;
       });
       continue;
     }
-    for (const item of result.value) {
-      if (
-        item === null ||
-        typeof item !== "object" ||
-        typeof item.id !== "string" ||
-        item.id === "" ||
-        !Array.isArray(item.events) ||
-        typeof item.run !== "function"
-      ) {
-        warnings.push({
-          key: `hooks:${plugin.name}:invalid`,
-          message: `Hook plugin "${plugin.name}" returned an invalid contributor (requires non-empty id, events, run)`,
-        });
-        continue;
-      }
-      if (builtInIds.has(item.id)) {
-        warnings.push({
-          key: `hooks:${plugin.name}:claim:${item.id}`,
-          message: `Hook plugin "${plugin.name}" tried to claim built-in contributor id "${item.id}" — contributes.hooks is strictly additive and cannot replace built-in contributors`,
-        });
-        continue;
-      }
-      const badEvents = (item.events as readonly unknown[]).filter((e) => typeof e !== "string" || !isHookEvent(e));
-      if (badEvents.length > 0) {
-        warnings.push({
-          key: `hooks:${plugin.name}:bad-events:${item.id}`,
-          message: `Hook plugin "${plugin.name}" contributor "${item.id}" names unknown hook event(s): ${badEvents.join(", ")}`,
-        });
-        continue;
-      }
-      const contrib = {
-        ...(item as unknown as C),
-        id: `plugin:${plugin.name}:${item.id}`,
-      };
-      merged.push(contrib);
+    warnings.push(...result.value.warnings);
+    for (const meta of result.value.contributors) {
+      loadedMetas.push({ pluginName: plugin.name, scope, meta });
     }
   }
+
+  const allContributorIds = [...merged.map((c) => c.id), ...loadedMetas.map((m) => m.meta.id)];
+  for (const { pluginName, scope, meta } of loadedMetas) {
+    const wrapped = {
+      id: meta.id,
+      events: meta.events,
+      ...(meta.enforces === undefined ? {} : { enforces: meta.enforces }),
+      ...(meta.priority === undefined ? {} : { priority: meta.priority }),
+      async run(ctx: BridgeableContributorContext) {
+        const timeoutMs = boundedPluginTimeoutMs(ctx.deadlineAt, ctx.options.contributorTimeoutMs);
+        const res = await callPluginWorker<SerializedHookResult | undefined>({
+          root: ctx.root,
+          scope,
+          pluginName,
+          timeoutMs,
+          signal: ctx.signal,
+          payload: {
+            op: "runHookContributor",
+            handleId: meta.handleId,
+            ctx: {
+              event: ctx.event,
+              root: ctx.root,
+              host: ctx.host,
+              given: ctx.given,
+              session: ctx.session,
+              input: ctx.input,
+              startedAt: ctx.startedAt,
+              writtenFiles: [...ctx.writtenFiles],
+              writtenTexts: [...ctx.writtenTexts],
+              contributorIds: allContributorIds,
+            },
+          },
+          onMainRpc: (method) => (method === "changed" ? ctx.changed() : ctx.cli()),
+        });
+        if (!res.ok) throw new Error(res.reason);
+        const value = res.value;
+        if (value === undefined) return undefined;
+        return {
+          ...(value.context === undefined ? {} : { context: value.context }),
+          ...(value.refuse === undefined ? {} : { refuse: value.refuse }),
+          ...(value.advisory === undefined ? {} : { advisory: value.advisory }),
+          ...(value.blockStop === undefined ? {} : { blockStop: value.blockStop }),
+          ...(value.commitAlways === undefined ? {} : { commitAlways: value.commitAlways }),
+          ...(value.commitId === undefined ? {} : { commit: () => runWorkerCommitSync(ctx.root, scope, value.commitId) }),
+        };
+      },
+    } as unknown as C;
+    merged.push(wrapped);
+  }
+
   if (warnings.length > 0) {
     const deduped = dedupePluginWarnings(root, event, session, warnings);
     if (deduped.text !== "") {

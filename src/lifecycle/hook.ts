@@ -87,14 +87,15 @@ import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLi
 import { saidIn, toolOf } from "../records/index.ts";
 import { keepSaid } from "../records/write.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
-import { languageOfFile, syntaxOf } from "../plugins/languages.ts";
+import { customEnginePluginNames, hasCustomMirrorsPlugin, languageOfFile, syntaxOf } from "../plugins/languages.ts";
 import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";
 import { enforcedLanguageOf, readEnforcementConfig } from "../records/index.ts";
 import { viaForm } from "../plugins/verify.ts";
 import { readPlugins } from "../plugins/registry.ts";
 import { changesSince, hookCapabilitiesOf, PLUGIN_API } from "../plugins/plugin.ts";
 import { boundaryAfterWrite, boundaryAfterWriteWithCommit, boundaryBeforeWrite, boundaryBlock, boundaryStopText, seedBoundaryCache } from "./hook-boundaries.ts";
-import { boundedPluginTimeoutMs, resolveActiveContributors } from "./plugin-hooks.ts";
+import { boundedPluginTimeoutMs, dedupePluginWarnings, resolveActiveContributors } from "./plugin-hooks.ts";
+import { activeWorkerPlugins, callPluginWorker, runWorkerCommitSync } from "./plugin-runner.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readConfigFile } from "../adapters/project-config.ts";
 import { keepProjectFiles } from "../adapters/project-files.ts";
@@ -603,7 +604,13 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
 }
 
 /** Write-time advice before a writing tool's write lands: its text, and the file's text now, looked up in the kept index; silent when none is kept. */
-export async function adviceBeforeWrite(root: string, session: string | undefined, input: HookInput, host: string): Promise<{ text: string; commit: () => void }> {
+export async function adviceBeforeWrite(
+  root: string,
+  session: string | undefined,
+  input: HookInput,
+  host: string,
+  budget?: { deadlineAt?: number | undefined; perCapMs?: number | undefined; signal?: AbortSignal | undefined },
+): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
   const { loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
   if (session === undefined || loadAdvice(root) === undefined) return none;
@@ -632,6 +639,34 @@ export async function adviceBeforeWrite(root: string, session: string | undefine
           : applyWrittenEdit(existing, spec) ?? null;
     return [{ file, text, existing, postEditText }];
   });
+  if (hasCustomMirrorsPlugin(root)) {
+    const label = customEnginePluginNames("mirrors", root).join(", ") || "mirrors";
+    const innerCap = budget?.perCapMs !== undefined && budget.perCapMs > 0 ? Math.max(1, budget.perCapMs - 25) : undefined;
+    const res = await callPluginWorker<{ text: string; commitId?: string }>({
+      root,
+      scope: "mirrors",
+      pluginName: label,
+      timeoutMs: boundedPluginTimeoutMs(budget?.deadlineAt, innerCap),
+      signal: budget?.signal,
+      payload: {
+        op: "mirrorsSessionAdvice",
+        root,
+        plugins: activeWorkerPlugins(root),
+        session,
+        writes,
+        recheck: false,
+      },
+    });
+    if (!res.ok) {
+      return dedupePluginWarnings(root, "PreToolUse", session, [
+        {
+          key: `mirrors:${res.plugin}:PreToolUse:${res.timedOut === true ? "timeout" : "error"}`,
+          message: `Mirrors plugin "${res.plugin}" failed: ${res.reason}`,
+        },
+      ]);
+    }
+    return { text: res.value.text, commit: () => runWorkerCommitSync(root, "mirrors", res.value.commitId) };
+  }
   return sessionAdvice(root, session, writes);
 }
 
@@ -650,7 +685,11 @@ export async function foldAfterWrite(root: string, session: string | undefined, 
 }
 
 /** Write-time advice after a shell command: the project's code files it changed since this session last looked, looked up whole; silent when no index is kept. */
-export async function adviceAfterShell(root: string, session: string | undefined): Promise<{ text: string; commit: () => void }> {
+export async function adviceAfterShell(
+  root: string,
+  session: string | undefined,
+  budget?: { deadlineAt?: number | undefined; perCapMs?: number | undefined; signal?: AbortSignal | undefined },
+): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
   const { changedSince, foldWrites, loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
   const loaded = loadAdvice(root);
@@ -671,7 +710,38 @@ export async function adviceAfterShell(root: string, session: string | undefined
       return { ...f, existing: f.text, ...(priorImports === undefined ? {} : { priorImports }) };
     })
   );
-  const said = sessionAdvice(root, session, writes, undefined, { recheck: true });
+  let said: { text: string; commit: () => void };
+  if (hasCustomMirrorsPlugin(root)) {
+    const label = customEnginePluginNames("mirrors", root).join(", ") || "mirrors";
+    const innerCap = budget?.perCapMs !== undefined && budget.perCapMs > 0 ? Math.max(1, budget.perCapMs - 25) : undefined;
+    const res = await callPluginWorker<{ text: string; commitId?: string }>({
+      root,
+      scope: "mirrors",
+      pluginName: label,
+      timeoutMs: boundedPluginTimeoutMs(budget?.deadlineAt, innerCap),
+      signal: budget?.signal,
+      payload: {
+        op: "mirrorsSessionAdvice",
+        root,
+        plugins: activeWorkerPlugins(root),
+        session,
+        writes,
+        recheck: true,
+      },
+    });
+    if (!res.ok) {
+      said = dedupePluginWarnings(root, "PostToolUse", session, [
+        {
+          key: `mirrors:${res.plugin}:PostToolUse:${res.timedOut === true ? "timeout" : "error"}`,
+          message: `Mirrors plugin "${res.plugin}" failed: ${res.reason}`,
+        },
+      ]);
+    } else {
+      said = { text: res.value.text, commit: () => runWorkerCommitSync(root, "mirrors", res.value.commitId) };
+    }
+  } else {
+    said = sessionAdvice(root, session, writes, undefined, { recheck: true });
+  }
   foldWrites(root, session, files);
   return said;
 }
@@ -1625,7 +1695,11 @@ export const boundariesContributor: HookContributor = {
   enforces: true,
   priority: { SessionStart: -1, PostToolUse: -1 },
   async run(ctx) {
-    const budget = { deadlineAt: ctx.deadlineAt, perCapMs: ctx.options.contributorTimeoutMs };
+    const contribDeadlineAt =
+      ctx.options.contributorTimeoutMs !== undefined && ctx.options.contributorTimeoutMs > 0
+        ? Math.min(ctx.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + Math.max(1, ctx.options.contributorTimeoutMs - 25))
+        : ctx.deadlineAt;
+    const budget = { deadlineAt: contribDeadlineAt, perCapMs: ctx.options.contributorTimeoutMs, signal: ctx.signal };
     if (ctx.event === "SessionStart") {
       await startParsers();
       const held = ctx.model();
@@ -1657,7 +1731,7 @@ export const boundariesContributor: HookContributor = {
     await parsers;
     const heldModel = ctx.model();
     if ("error" in heldModel && ctx.hasContributor("spec-stop")) return;
-    const boundary = await boundaryStopText(ctx.root, changed.files, ctx.walls(), "error" in heldModel ? undefined : heldModel);
+    const boundary = await boundaryStopText(ctx.root, changed.files, ctx.walls(), "error" in heldModel ? undefined : heldModel, budget);
     if (boundary.text === "") return;
     const formatted = `Boundaries:\n${boundary.text}`;
     return boundary.owed > 0 ? { refuse: formatted } : { advisory: formatted };
@@ -1844,14 +1918,19 @@ export const mirrorsAdviceContributor: HookContributor = {
   events: [...TOOL_EVENT_LIST, ...STOP_EVENT_LIST],
   priority: { PreToolUse: -1, PostToolUse: -1 },
   async run(ctx) {
+    const contribDeadlineAt =
+      ctx.options.contributorTimeoutMs !== undefined && ctx.options.contributorTimeoutMs > 0
+        ? Math.min(ctx.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + Math.max(1, ctx.options.contributorTimeoutMs - 25))
+        : ctx.deadlineAt;
+    const budget = { deadlineAt: contribDeadlineAt, perCapMs: ctx.options.contributorTimeoutMs, signal: ctx.signal };
     if (ctx.event === "PreToolUse") {
       if (ctx.writtenFiles.length === 0 && ctx.writtenTexts.length === 0) return;
-      const advised = await adviceBeforeWrite(ctx.root, ctx.session, ctx.input, ctx.host);
+      const advised = await adviceBeforeWrite(ctx.root, ctx.session, ctx.input, ctx.host, budget);
       return advised.text === "" ? undefined : { context: advised.text, commit: advised.commit };
     }
     if (ctx.event === "PostToolUse") {
       if (writerNaming(ctx.input.tool_name) === "command") {
-        const advised = await adviceAfterShell(ctx.root, ctx.session);
+        const advised = await adviceAfterShell(ctx.root, ctx.session, budget);
         return advised.text === "" ? undefined : { context: advised.text, commit: advised.commit };
       }
       if (ctx.writtenFiles.length > 0) await foldAfterWrite(ctx.root, ctx.session, [...ctx.writtenFiles]);
@@ -2420,15 +2499,21 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
         } else {
           res = await contributor.run(ctx);
         }
-        // Catch synchronous (or tight-loop) contributors that overrun the deadline before the event loop can fire setTimeout.
+        // Catch synchronous (or tight-loop) contributors that overrun the deadline or per-contributor/plugin cap before the event loop can fire setTimeout.
         const now = Date.now();
         if (deadlineAt !== undefined && now > deadlineAt) {
           const err = new Error(`hook deadline exceeded (${deadlineMs}ms)`);
           controller.abort(err);
           throw err;
         }
-        if (perCapMs !== undefined && perCapMs > 0 && now - contribStart > perCapMs) {
-          const err = new Error(`timed out after ${perCapMs}ms`);
+        const syncCap =
+          isPluginContributor
+            ? effectiveTimeoutMs
+            : perCapMs !== undefined && perCapMs > 0
+              ? perCapMs
+              : undefined;
+        if (syncCap !== undefined && syncCap > 0 && now - contribStart > syncCap) {
+          const err = new Error(`timed out after ${syncCap}ms`);
           controller.abort(err);
           throw err;
         }

@@ -1,14 +1,16 @@
 /**
- * Bounded, fail-loud runtime plugin invocation chokepoint.
+ * Runtime plugin invocation helpers.
  *
- * Every runtime plugin call (`contributes.hooks`, `contributes.ciDelta`, and
- * custom engine providers like `boundaries`) loads and executes through this
- * module so:
- *   1. Module loading (`moduleOf` / `moduleSyncOf`) and factory/callback
- *      execution share one explicit timeout budget (a hanging or slow plugin
- *      cannot stall hooks or CI).
- *   2. Failures return a discriminated `{ ok: false, plugin, reason, timedOut? }`
- *      result instead of disappearing in an empty `catch {}` block.
+ * - `invokePlugin` loads and runs async plugin calls in-process with a promise
+ *   timeout (used by `plugin check` and off-loop readings).
+ * - `invokePluginSync` / `runPluginCallSync` wrap synchronous direct API calls
+ *   (CLI / library entry points) so load/runtime errors return a discriminated
+ *   `{ ok: false, plugin, reason }` result without discarding valid completed
+ *   results.
+ * - For harness hooks and CI (`runHook`, `ci report`), where even a synchronous
+ *   infinite loop (`while (true) {}`) must never stall the caller,
+ *   `src/lifecycle/plugin-runner.ts` executes project plugins inside a
+ *   preemptible `node:worker_threads` sandbox and terminates timed-out workers.
  */
 
 import type { LoadedPlugin, PluginModule } from "./plugin.ts";
@@ -64,15 +66,6 @@ export async function invokePlugin<T>(
     });
     const value = await Promise.race([task, timeout]);
     const elapsedMs = Date.now() - started;
-    if (elapsedMs > timeoutMs) {
-      return {
-        ok: false,
-        plugin: plugin.name,
-        reason: `timed out after ${timeoutMs}ms (took ${elapsedMs}ms)`,
-        timedOut: true,
-        elapsedMs,
-      };
-    }
     return { ok: true, value, elapsedMs };
   } catch (error) {
     if (options.rethrow?.(error) === true) throw error;
@@ -90,38 +83,21 @@ export async function invokePlugin<T>(
 }
 
 /**
- * Execute a synchronous plugin callback under the same bounded, fail-loud
- * result shape as `invokePlugin`.
+ * Execute a synchronous in-process plugin callback and return a discriminated
+ * result. Synchronous code cannot be preempted in-process, so completed calls
+ * always preserve their computed value rather than discarding it after the fact;
+ * hook and CI callers use `src/lifecycle/plugin-runner.ts` for hard worker
+ * termination.
  */
 export function runPluginCallSync<T>(
   pluginName: string,
   fn: () => T,
   options: PluginInvokeOptions = {},
 ): PluginInvokeResult<T> {
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PLUGIN_TIMEOUT_MS;
-  if (timeoutMs <= 0) {
-    return {
-      ok: false,
-      plugin: pluginName,
-      reason: `plugin deadline exceeded (${timeoutMs}ms remaining)`,
-      timedOut: true,
-      elapsedMs: 0,
-    };
-  }
   const started = Date.now();
   try {
     const value = fn();
-    const elapsedMs = Date.now() - started;
-    if (elapsedMs > timeoutMs) {
-      return {
-        ok: false,
-        plugin: pluginName,
-        reason: `timed out after ${timeoutMs}ms (took ${elapsedMs}ms)`,
-        timedOut: true,
-        elapsedMs,
-      };
-    }
-    return { ok: true, value, elapsedMs };
+    return { ok: true, value, elapsedMs: Date.now() - started };
   } catch (error) {
     if (options.rethrow?.(error) === true) throw error;
     const reason = error instanceof Error ? error.message : String(error);
@@ -130,8 +106,8 @@ export function runPluginCallSync<T>(
 }
 
 /**
- * Load `plugin`'s module synchronously and execute `fn(mod)` through the
- * unified bounded, fail-loud result chokepoint.
+ * Load `plugin`'s module synchronously and execute `fn(mod)` through
+ * `runPluginCallSync`.
  */
 export function invokePluginSync<T>(
   plugin: LoadedPlugin,

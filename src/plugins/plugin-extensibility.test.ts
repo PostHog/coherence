@@ -15,6 +15,7 @@ import { analyzeBoundaries, boundariesCommand, invalidateBoundaryCache, loadBoun
 import { appendRun } from "../enforcement/record.ts";
 import { buildReport } from "../lifecycle/ci-report.ts";
 import { runHook } from "../lifecycle/hook.ts";
+import { boundedColdBoundaryTimeoutMs, callPluginWorker, COLD_BOUNDARY_TIMEOUT_MS } from "../lifecycle/plugin-runner.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { ADVICE_VERSION, adviceFor, loadAdvice, recordAdviceIndex } from "../readings/mirrors/advice.ts";
 import { annotateMigrationProgress, detectStackedMigrations } from "../readings/mirrors/migrations.ts";
@@ -459,6 +460,12 @@ test("standalone provides:{boundaries} replacement owns no cache yet still gets 
     const report = analyzeBoundaries(dir);
     assert.equal(report.unbaselined, 1);
     refreshBoundaryCache(dir);
+    const { readFileSync } = await import("node:fs");
+    assert.equal(
+      readFileSync(join(dir, ".factory-calls"), "utf8").trim().split("\n").length,
+      1,
+      "main-thread boundaries() factory must be memoized across analyzeBoundaries + refreshBoundaryCache",
+    );
     const cache = loadBoundaryCache(dir);
     assert.ok(cache !== undefined, "core must write the hook cache even when a replacement provider does not delegate to context.base");
     assert.equal(cache.unbaselined, 1, "cache unbaselined count must reflect the replacement provider's report");
@@ -496,10 +503,9 @@ test("standalone provides:{boundaries} replacement owns no cache yet still gets 
     assert.match(ctxNoCache, /SWAP RULE/, "replacement provider checkWrites must still run when cache is absent");
     assert.match(ctxNoCache, /SWAP_HUB_CALLER\.ts/, "replacement provider checkHubContext must still run when cache is absent");
 
-    // 5. Provider chain is memoized per root registration epoch (not rebuilt on every call).
-    const { readFileSync } = await import("node:fs");
+    // 5. Provider chain is memoized per root registration epoch both on the main thread (1) and inside the isolated hook worker across both PreToolUse calls (1 -> total 2, never rebuilt per write).
     const factoryCalls = readFileSync(join(dir, ".factory-calls"), "utf8").trim().split("\n").length;
-    assert.equal(factoryCalls, 1, `expected boundaries() factory to run once per registration epoch, got ${factoryCalls}`);
+    assert.equal(factoryCalls, 2, `expected boundaries() factory to run once on main thread and once in the pooled hook worker, got ${factoryCalls}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -943,5 +949,250 @@ test("pluginApi < 6 manifests retain backwards-compatible provides loading while
     assert.throws(() => readEnforcementConfig(strictDir), /provides is/);
   } finally {
     rmSync(strictDir, { recursive: true, force: true });
+  }
+});
+
+test("synchronous infinite loops (while (true) {}) in hooks, boundaries, mirrors, and ciDelta plugins are preempted and can never hang hooks", async () => {
+  // 1. Synchronous infinite loop in hooks() factory AND in contributor.run() are both terminated cleanly.
+  const hookLoopDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: {
+        spinFactory: "./plugins/spin-factory",
+        spinRun: "./plugins/spin-run",
+      },
+    }),
+    "plugins/spin-factory/plugin.json": JSON.stringify({
+      name: "spinFactory",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    "plugins/spin-factory/index.ts": "export default { hooks() { while (true) {} } };\n",
+    "plugins/spin-run/plugin.json": JSON.stringify({
+      name: "spinRun",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    "plugins/spin-run/index.ts": [
+      "export default {",
+      "  hooks() {",
+      '    return [{ id: "forever", events: ["PreToolUse"], run() { while (true) {} } }];',
+      "  },",
+      "};",
+    ].join("\n"),
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+    "src/a.ts": "export const A = 1;\n",
+  });
+  try {
+    const t0 = Date.now();
+    const pre = await runHook(
+      "PreToolUse",
+      { cwd: hookLoopDir, session_id: "s-spin-h", tool_name: "Write", tool_input: { file_path: join(hookLoopDir, "src/a.ts"), content: "export const A = 2;\n" } },
+      hookLoopDir,
+      { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(pre.exit, 0, pre.stderr);
+    assert.ok(elapsed < 2_500, `while(true) hooks plugins must be terminated promptly (took ${elapsed}ms)`);
+    assert.match(pre.stdout, /Hook plugin \\"spinFactory\\" failed: timed out after/, "infinite loop in hooks() factory must be preempted and reported");
+    assert.match(pre.stdout, /Hook contributor \\"plugin:spinRun:forever\\" failed: timed out after/, "infinite loop in contributor.run() must be preempted and reported");
+  } finally {
+    rmSync(hookLoopDir, { recursive: true, force: true });
+  }
+
+  // 2. Synchronous infinite loop in custom boundaries plugin (PreToolUse checkWrites, SessionStart seedBoundaryCache, Stop analyze).
+  const boundLoopDir = makeRepo(
+    {
+      ".gitignore": ".coherence/\n",
+      "coherence.config.json": JSON.stringify({
+        language: "typescript",
+        plugins: { spinBound: "./plugins/spin-bound" },
+      }),
+      "plugins/spin-bound/plugin.json": JSON.stringify({
+        name: "spinBound",
+        version: "0.1.0",
+        pluginApi: PLUGIN_API,
+        provides: { boundaries: true },
+        module: "./index.ts",
+      }),
+      "plugins/spin-bound/index.ts": [
+        "export default {",
+        "  boundaries() {",
+        "    return {",
+        "      analyze() { while (true) {} },",
+        "      checkWrites() { while (true) {} },",
+        "      checkHubContext() { return []; },",
+        "    };",
+        "  },",
+        "};",
+      ].join("\n"),
+      "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+      "src/a/a.ts": "export const A = 1;\n",
+      "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+      "src/b/b.ts": "export const B = 1;\n",
+    },
+    true,
+  );
+  try {
+    const target = join(boundLoopDir, "src/a/a.ts");
+    const pre = await runHook(
+      "PreToolUse",
+      { cwd: boundLoopDir, session_id: "s-spin-b", tool_name: "Write", tool_input: { file_path: target, content: "export const A = 2;\n" } },
+      boundLoopDir,
+      { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+    );
+    assert.equal(pre.exit, 0, pre.stderr);
+    assert.match(pre.stdout, /Boundaries plugin \\"spinBound\\" failed: timed out after/, "infinite loop in boundaries checkWrites must be preempted");
+
+    const start = await runHook(
+      "SessionStart",
+      { cwd: boundLoopDir, session_id: "s-spin-b-start" },
+      boundLoopDir,
+      { deadlineMs: 5_000, contributorTimeoutMs: 300 },
+    );
+    assert.equal(start.exit, 0, start.stderr);
+    assert.match(start.stdout, /Boundaries plugin \\"spinBound\\" failed: timed out after/, "infinite loop in boundaries SessionStart seed must be preempted");
+
+    writeFileSync(target, "export const A = 99;\n");
+    const stop = await runHook(
+      "Stop",
+      { cwd: boundLoopDir, session_id: "s-spin-b-stop" },
+      boundLoopDir,
+      { deadlineMs: 5_000, contributorTimeoutMs: 300 },
+    );
+    assert.equal(stop.exit, 0, stop.stderr);
+    assert.match(stop.stdout, /Boundaries plugin \\"spinBound\\" failed: timed out after/, "infinite loop in boundaries Stop analyze must be preempted");
+  } finally {
+    rmSync(boundLoopDir, { recursive: true, force: true });
+  }
+
+  // 3. Synchronous infinite loop in custom mirrors plugin (`advise()` at PreToolUse).
+  const mirLoopDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { spinMir: "./plugins/spin-mir" },
+    }),
+    "plugins/spin-mir/plugin.json": JSON.stringify({
+      name: "spinMir",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      provides: { mirrors: true },
+      module: "./index.ts",
+    }),
+    "plugins/spin-mir/index.ts": [
+      "export default {",
+      "  mirrors() {",
+      "    return {",
+      "      read: async () => { throw new Error('unused'); },",
+      "      advise() { while (true) {} },",
+      "    };",
+      "  },",
+      "};",
+    ].join("\n"),
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+    "src/a.ts": "export const A = 1;\n",
+  });
+  try {
+    recordAdviceIndex(mirLoopDir, {
+      version: ADVICE_VERSION,
+      commit: "aaa1111",
+      at: new Date().toISOString(),
+      importExtension: true,
+      testFolders: [],
+      quiet: [],
+      constants: [],
+      lists: [],
+      rules: [],
+      parsers: [],
+    });
+    const pre = await runHook(
+      "PreToolUse",
+      { cwd: mirLoopDir, session_id: "s-spin-m", tool_name: "Write", tool_input: { file_path: join(mirLoopDir, "src/a.ts"), content: "export const A = 2;\n" } },
+      mirLoopDir,
+      { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+    );
+    assert.equal(pre.exit, 0, pre.stderr);
+    assert.match(pre.stdout, /Mirrors plugin \\"spinMir\\" failed: timed out after/, "infinite loop in mirrors advise() must be preempted");
+  } finally {
+    rmSync(mirLoopDir, { recursive: true, force: true });
+  }
+
+  // 4. Synchronous infinite loop in ciDelta worker op + cold boundary timeout stays >= 15 s (never falsely times out large repo scans at 3 s).
+  const ciLoopDir = makeRepo({
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { spinCi: "./plugins/spin-ci" },
+    }),
+    "plugins/spin-ci/plugin.json": JSON.stringify({
+      name: "spinCi",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { ciDelta: true },
+      module: "./index.ts",
+    }),
+    "plugins/spin-ci/index.ts": "export default { ciDelta() { while (true) {} } };\n",
+  });
+  try {
+    const cfg = readEnforcementConfig(ciLoopDir);
+    const plugin = cfg.plugins.find((p) => p.name === "spinCi")!;
+    const res = await callPluginWorker<string[]>({
+      root: ciLoopDir,
+      scope: "ciDelta:spinCi",
+      pluginName: "spinCi",
+      timeoutMs: 120,
+      payload: {
+        op: "runCiDelta",
+        root: ciLoopDir,
+        plugins: cfg.plugins,
+        plugin,
+        context: { root: ciLoopDir, base: "HEAD", changedFiles: [], projectName: "." },
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.timedOut, true);
+    assert.equal(boundedColdBoundaryTimeoutMs(), COLD_BOUNDARY_TIMEOUT_MS, "cold boundary scans must get the full 15 s cold budget by default");
+  } finally {
+    rmSync(ciLoopDir, { recursive: true, force: true });
+  }
+});
+
+test("production default 3 s plugin timeout fires automatically without explicit contributorTimeoutMs or deadlineMs", async () => {
+  const dir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { spinDefault: "./plugins/spin-default" },
+    }),
+    "plugins/spin-default/plugin.json": JSON.stringify({
+      name: "spinDefault",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    "plugins/spin-default/index.ts": "export default { hooks() { while (true) {} } };\n",
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+    "src/a.ts": "export const A = 1;\n",
+  });
+  try {
+    const t0 = Date.now();
+    // No deadlineMs or contributorTimeoutMs passed — exercises the unmodified production defaults (50 s hook deadline, 3 s plugin cap).
+    const res = await runHook(
+      "PreToolUse",
+      { cwd: dir, session_id: "s-default-3s", tool_name: "Write", tool_input: { file_path: join(dir, "src/a.ts"), content: "export const A = 2;\n" } },
+      dir,
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(res.exit, 0, res.stderr);
+    assert.ok(elapsed >= 2_800 && elapsed < 6_000, `production default 3 s plugin cap must fire on its own (took ${elapsed}ms)`);
+    assert.match(res.stdout, /Hook plugin \\"spinDefault\\" failed: timed out after 3000ms/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

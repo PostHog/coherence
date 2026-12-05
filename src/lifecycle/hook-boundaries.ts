@@ -2,34 +2,48 @@
  * Component boundary hook handlers across session start, tool write, and stop
  * lifecycle events, extracted from `hook.ts`.
  *
- * Custom boundaries providers (`provides: { boundaries: true }` or
- * `extends: "boundaries"`) are invoked through `runPluginCallSync` with bounded
- * timeouts and fail-loud, session-deduplicated advisories — never silently
- * swallowed in a bare catch block.
+ * When a project configures a custom boundaries plugin
+ * (`provides: { boundaries: true }` or `extends: "boundaries"`), all hook-time
+ * provider calls run inside a preemptible `node:worker_threads` sandbox
+ * (`plugin-runner.ts`) with fail-loud, session-deduplicated advisories: even a
+ * tight `while (true) {}` loop inside a custom provider is terminated cleanly
+ * and cannot hang hooks. Built-in projects pay zero worker overhead.
  */
 
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { CONFIG_FILE, execFile, readProjectText, real as realSpelling, within } from "../core/index.ts";
-import type { BoundaryCache } from "../core/pure.ts";
+import type { BoundaryCache, BoundaryReport } from "../core/pure.ts";
 import { filesRead } from "../economy/trace.ts";
 import type { Unable } from "../journal/record.ts";
-import { runPluginCallSync } from "../plugins/invoke.ts";
 import { customEnginePluginNames, hasCustomBoundariesPlugin, languageOfFile } from "../plugins/languages.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { loadSpecModel, type SpecModel } from "../spec/model.ts";
-import type { HookEvent } from "./hook-events.ts";
 import { applyWrittenEdit, writtenEditSpecs, writtenNames, writtenTexts, type ToolEvent } from "./host-tools.ts";
 import { boundedPluginTimeoutMs, dedupePluginWarnings, type PluginWarning } from "./plugin-hooks.ts";
+import {
+  activeWorkerPlugins,
+  boundedColdBoundaryTimeoutMs,
+  callPluginWorker,
+  runWorkerCommitSync,
+} from "./plugin-runner.ts";
 
 const run = promisify(execFile);
 const GIT_LISTING_LIMIT = 64 * 1024 * 1024;
+const BOUNDARIES_WORKER_SCOPE = "boundaries";
 
 export interface BoundaryHookBudget {
   deadlineAt?: number | undefined;
   perCapMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+/** Leave a small margin inside an explicit outer contributor cap so the worker timeout fires first with the plugin's name. */
+function innerWorkerCap(perCapMs?: number): number | undefined {
+  if (perCapMs === undefined || perCapMs <= 0) return undefined;
+  return Math.max(1, perCapMs - 25);
 }
 
 function isParsersNotStarted(error: unknown): boolean {
@@ -68,44 +82,15 @@ function boundaryLanguagesFor(root: string, cache: BoundaryCache | undefined): r
   }
 }
 
-/**
- * Single hook-time chokepoint for write-time boundary checks: unconditionally
- * starts tree-sitter parsers before calling `checkBoundaryWrites` so neither
- * built-in nor delegating custom boundaries providers can ever throw
- * `COHERENCE_PARSERS_NOT_STARTED` on a cold cache. When a custom boundaries
- * plugin is active, routes execution through `runPluginCallSync` so missing
- * factories, runtime throws, and overruns surface visibly instead of disappearing.
- */
-async function checkBoundariesWithParsers(
+/** Single built-in hook-time chokepoint for write-time boundary checks: ensures tree-sitter parsers are started before calling `checkBoundaryWrites`. */
+async function checkBuiltInBoundariesWithParsers(
   root: string,
   writes: readonly { file: string; text: string; existing?: string }[],
   cache: BoundaryCache | undefined,
-  hasCustomProvider: boolean,
-  event: HookEvent,
-  budget?: BoundaryHookBudget,
-): Promise<{ text: string; warning?: PluginWarning }> {
+): Promise<string> {
   await startParsers();
   const { checkBoundaryWrites, formatWriteBoundaryFindings } = await import("../economy/boundaries.ts");
-  if (!hasCustomProvider) {
-    return { text: formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache)) };
-  }
-  const label = customBoundariesLabel(root);
-  const timeoutMs = boundedPluginTimeoutMs(budget?.deadlineAt, budget?.perCapMs);
-  const result = runPluginCallSync(
-    label,
-    () => formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache)),
-    { timeoutMs, rethrow: isParsersNotStarted },
-  );
-  if (!result.ok) {
-    return {
-      text: "",
-      warning: {
-        key: `boundaries:${result.plugin}:${event}:${result.timedOut === true ? "timeout" : "error"}`,
-        message: `Boundaries plugin "${result.plugin}" failed: ${result.reason}`,
-      },
-    };
-  }
-  return { text: result.value };
+  return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
 }
 
 /** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree, and nudges unread high-fan-in hubs once per session. */
@@ -120,7 +105,6 @@ export async function boundaryBeforeWrite(
   const targetNames = raw.length > 0 ? raw.map((r) => r.name) : writtenTargetPaths(input, host);
   if (targetNames.length === 0) return { text: "", commit: () => {} };
   const hasCustomProvider = hasCustomBoundariesPlugin(root);
-  const pluginWarnings: PluginWarning[] = [];
   const label = hasCustomProvider ? customBoundariesLabel(root) : "";
   try {
     const { hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
@@ -192,41 +176,56 @@ export async function boundaryBeforeWrite(
         }
       }
     }
-    let hub = { text: "", commit: () => {} };
-    if (session !== undefined) {
-      const readSet = new Set(filesRead(root, session));
-      if (hasCustomProvider) {
-        const timeoutMs = boundedPluginTimeoutMs(budget?.deadlineAt, budget?.perCapMs);
-        const hubRes = runPluginCallSync(
-          label,
-          () => hubContextForSession(root, session, projectTargets, readSet, cache, breakingExportFiles),
-          { timeoutMs, rethrow: isParsersNotStarted },
-        );
-        if (hubRes.ok) {
-          hub = hubRes.value;
-        } else {
-          pluginWarnings.push({
-            key: `boundaries:${hubRes.plugin}:PreToolUse:${hubRes.timedOut === true ? "timeout" : "error"}`,
-            message: `Boundaries plugin "${hubRes.plugin}" failed: ${hubRes.reason}`,
-          });
-        }
-      } else {
-        hub = hubContextForSession(root, session, projectTargets, readSet, cache, breakingExportFiles);
+
+    if (hasCustomProvider) {
+      const readFiles = session === undefined ? [] : [...filesRead(root, session)];
+      // Warm cached checks are bounded to 3 s; cold-cache fallback scans get the cold-scan budget (15 s) so large repos finish cleanly while infinite loops are still terminated.
+      const innerCap = innerWorkerCap(budget?.perCapMs);
+      const timeoutMs =
+        cache !== undefined
+          ? boundedPluginTimeoutMs(budget?.deadlineAt, innerCap)
+          : boundedColdBoundaryTimeoutMs(budget?.deadlineAt, innerCap);
+      const res = await callPluginWorker<{ boundaryText: string; hubText: string; hubCommitId?: string }>({
+        root,
+        scope: BOUNDARIES_WORKER_SCOPE,
+        pluginName: label,
+        timeoutMs,
+        signal: budget?.signal,
+        payload: {
+          op: "boundariesBeforeWrite",
+          root,
+          plugins: activeWorkerPlugins(root),
+          session,
+          projectTargets,
+          readFiles,
+          breakingExportFiles: [...breakingExportFiles],
+          codeWrites,
+          cache,
+        },
+      });
+      if (!res.ok) {
+        const warned = dedupePluginWarnings(root, "PreToolUse", session, [
+          {
+            key: `boundaries:${res.plugin}:PreToolUse:${res.timedOut === true ? "timeout" : "error"}`,
+            message: `Boundaries plugin "${res.plugin}" failed: ${res.reason}`,
+          },
+        ]);
+        return { text: warned.text, commit: warned.commit };
       }
+      const text = [res.value.boundaryText, res.value.hubText].filter((s) => s !== "").join("\n");
+      const commit = (): void => {
+        runWorkerCommitSync(root, BOUNDARIES_WORKER_SCOPE, res.value.hubCommitId);
+      };
+      return { text, commit };
     }
-    let boundaryText = "";
-    if (needsBoundaryCheck) {
-      const checked = await checkBoundariesWithParsers(root, codeWrites, cache, hasCustomProvider, "PreToolUse", budget);
-      boundaryText = checked.text;
-      if (checked.warning !== undefined) pluginWarnings.push(checked.warning);
-    }
-    const warned = dedupePluginWarnings(root, "PreToolUse", session, pluginWarnings);
-    const text = [boundaryText, hub.text, warned.text].filter((s) => s !== "").join("\n");
-    const commit = (): void => {
-      hub.commit();
-      warned.commit();
-    };
-    return { text, commit };
+
+    const hub =
+      session === undefined
+        ? { text: "", commit: () => {} }
+        : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
+    const boundaryText = needsBoundaryCheck ? await checkBuiltInBoundariesWithParsers(root, codeWrites, cache) : "";
+    const text = [boundaryText, hub.text].filter((s) => s !== "").join("\n");
+    return { text, commit: hub.commit };
   } catch (error) {
     if (isParsersNotStarted(error)) throw error;
     if (hasCustomProvider) {
@@ -285,13 +284,39 @@ export async function boundaryAfterWriteWithCommit(
       )
     ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
     if (writes.length === 0) return { text: "", commit: () => {} };
-    const checked = await checkBoundariesWithParsers(root, writes, cache, hasCustomProvider, "PostToolUse", budget);
-    if (checked.warning !== undefined) {
-      const warned = dedupePluginWarnings(root, "PostToolUse", session, [checked.warning]);
-      const text = [checked.text, warned.text].filter((s) => s !== "").join("\n");
-      return { text, commit: warned.commit };
+
+    if (hasCustomProvider) {
+      const innerCap = innerWorkerCap(budget?.perCapMs);
+      const timeoutMs =
+        cache !== undefined
+          ? boundedPluginTimeoutMs(budget?.deadlineAt, innerCap)
+          : boundedColdBoundaryTimeoutMs(budget?.deadlineAt, innerCap);
+      const res = await callPluginWorker<{ text: string }>({
+        root,
+        scope: BOUNDARIES_WORKER_SCOPE,
+        pluginName: label,
+        timeoutMs,
+        signal: budget?.signal,
+        payload: {
+          op: "boundariesAfterWrite",
+          root,
+          plugins: activeWorkerPlugins(root),
+          writes,
+          cache,
+        },
+      });
+      if (!res.ok) {
+        const warning: PluginWarning = {
+          key: `boundaries:${res.plugin}:PostToolUse:${res.timedOut === true ? "timeout" : "error"}`,
+          message: `Boundaries plugin "${res.plugin}" failed: ${res.reason}`,
+        };
+        const warned = dedupePluginWarnings(root, "PostToolUse", session, [warning]);
+        return { text: warned.text, commit: warned.commit };
+      }
+      return { text: res.value.text, commit: () => {} };
     }
-    return { text: checked.text, commit: () => {} };
+
+    return { text: await checkBuiltInBoundariesWithParsers(root, writes, cache), commit: () => {} };
   } catch (error) {
     if (isParsersNotStarted(error)) throw error;
     if (hasCustomProvider) {
@@ -318,6 +343,7 @@ export async function boundaryStopText(
   changed: readonly string[],
   walls: readonly Unable[],
   model?: SpecModel,
+  budget?: BoundaryHookBudget,
 ): Promise<{ text: string; owed: number }> {
   if (model !== undefined && model.components.length < 2) return { text: "", owed: 0 };
   if (changed.length === 0) {
@@ -342,7 +368,37 @@ export async function boundaryStopText(
         effectiveModel = undefined;
       }
     }
-    const report = analyzeBoundaries(root, { model: effectiveModel, writeCache: true });
+    let report: BoundaryReport;
+    if (hasCustomBoundariesPlugin(root)) {
+      const label = customBoundariesLabel(root);
+      const remaining = budget?.deadlineAt === undefined ? undefined : budget.deadlineAt - Date.now();
+      const innerCap = innerWorkerCap(budget?.perCapMs);
+      const timeoutMs =
+        innerCap !== undefined
+          ? remaining === undefined
+            ? innerCap
+            : Math.min(remaining, innerCap)
+          : remaining ?? 45_000;
+      const res = await callPluginWorker<BoundaryReport>({
+        root,
+        scope: BOUNDARIES_WORKER_SCOPE,
+        pluginName: label,
+        timeoutMs,
+        signal: budget?.signal,
+        payload: {
+          op: "boundariesAnalyze",
+          root,
+          plugins: activeWorkerPlugins(root),
+          writeCache: true,
+        },
+      });
+      if (!res.ok) {
+        return { text: `  [error] Boundaries plugin "${res.plugin}" failed: ${res.reason}`, owed: 1 };
+      }
+      report = res.value;
+    } else {
+      report = analyzeBoundaries(root, { model: effectiveModel, writeCache: true });
+    }
     if (report.components.length < 2) return { text: "", owed: 0 };
     const changedSet = new Set(changed);
     const changedSpecs = changed.filter((f) => f.endsWith(".spec.md"));
@@ -463,8 +519,10 @@ export async function boundaryBlock(root: string, model?: SpecModel): Promise<st
 
 /**
  * Seed the boundary hook cache once when absent so turn-1 PreToolUse has
- * boundary steering. Returns an advisory failure line when a configured custom
- * boundaries plugin throws or exceeds its timeout budget during seeding.
+ * boundary steering. Custom boundaries providers run inside the preemptible
+ * worker with the cold-scan budget (15 s default, capped by the hook deadline)
+ * so large repositories finish without false alarms while infinite loops are
+ * terminated cleanly and reported visibly.
  */
 export async function seedBoundaryCache(root: string, model?: SpecModel, budget?: BoundaryHookBudget): Promise<string> {
   let held = model;
@@ -485,10 +543,18 @@ export async function seedBoundaryCache(root: string, model?: SpecModel, budget?
       return "";
     }
     const label = customBoundariesLabel(root);
-    const timeoutMs = boundedPluginTimeoutMs(budget?.deadlineAt, budget?.perCapMs);
-    const seeded = runPluginCallSync(label, () => refreshBoundaryCache(root, held), {
+    const timeoutMs = boundedColdBoundaryTimeoutMs(budget?.deadlineAt, innerWorkerCap(budget?.perCapMs));
+    const seeded = await callPluginWorker<boolean>({
+      root,
+      scope: BOUNDARIES_WORKER_SCOPE,
+      pluginName: label,
       timeoutMs,
-      rethrow: isParsersNotStarted,
+      signal: budget?.signal,
+      payload: {
+        op: "boundariesSeedCache",
+        root,
+        plugins: activeWorkerPlugins(root),
+      },
     });
     if (!seeded.ok) return `Boundaries plugin "${seeded.plugin}" failed: ${seeded.reason}`;
     return "";

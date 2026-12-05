@@ -23,7 +23,7 @@ import { analyzeBoundaries, computeBoundaryDelta, type BoundaryFinding, type Bou
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
 import { ciDeltaContributorPlugins } from "../plugins/languages.ts";
-import { invokePlugin } from "../plugins/invoke.ts";
+import { activeWorkerPlugins, callPluginWorker } from "./plugin-runner.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
@@ -585,19 +585,21 @@ export async function readCoherenceDelta(
     const deltaPlugins = ciDeltaContributorPlugins(root);
     if (deltaPlugins.length > 0) {
       const pluginLines: string[] = [];
+      const allPlugins = activeWorkerPlugins(root);
       for (const plugin of deltaPlugins) {
-        const result = await invokePlugin(
-          plugin,
-          async (mod) => {
-            if (typeof mod.ciDelta !== "function") throw new Error("module exports no ciDelta function");
-            const lines = await mod.ciDelta({ root, base: baseResolved, changedFiles: changed, projectName });
-            if (!Array.isArray(lines) || !lines.every((l) => typeof l === "string")) {
-              throw new Error("ciDelta() must return string[]");
-            }
-            return lines;
+        const result = await callPluginWorker<string[]>({
+          root,
+          scope: `ciDelta:${plugin.name}`,
+          pluginName: plugin.name,
+          timeoutMs: CI_DELTA_PLUGIN_TIMEOUT_MS,
+          payload: {
+            op: "runCiDelta",
+            root,
+            plugins: allPlugins,
+            plugin,
+            context: { root, base: baseResolved, changedFiles: changed, projectName },
           },
-          { timeoutMs: CI_DELTA_PLUGIN_TIMEOUT_MS },
-        );
+        });
         if (!result.ok) {
           pluginLines.push(`Plugin ${code(result.plugin)} ciDelta failed: ${cell(result.reason)}`);
           continue;
