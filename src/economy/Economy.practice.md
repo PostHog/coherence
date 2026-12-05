@@ -1,5 +1,5 @@
 - scan and project project files: Any delta scan or edit-time projection reuses the canonical project exclusion predicate and delegates language syntax to language plugins.
-  when: edit src/economy/**/*.ts adding extractImports | edit src/readings/mirrors/**/*.ts adding extractImports | edit src/lifecycle/**/*.ts adding apply_patch
+  when: edit src/economy/**/*.ts adding extractImports | edit src/readings/mirrors/**/*.ts adding extractImports | edit src/core/**/*.ts adding apply_patch
   step: filter every scanned or overridden path through the canonical exclusion predicate and source-file check rather than matching extensions by hand
     leaves: test proving ignored and test paths are excluded from both base and delta scans
   step: project the full post-edit file text when evaluating whole-file predicates on tool inputs, and bail cleanly when a partial snippet cannot be projected
