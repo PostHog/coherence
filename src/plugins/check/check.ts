@@ -56,6 +56,8 @@ import { declarationsOf, importsOf, isSourceFile } from "../../adapters/source.t
 import { DEFAULT_TEST_FOLDERS } from "../../records/index.ts";
 import { performRun } from "../../enforcement/run.ts";
 import { detectedEntrances, readComponentInterfaces } from "../../structure/index.ts";
+import { HOOK_EVENTS, isHookEvent } from "../../core/pure.ts";
+import { invokePlugin } from "../invoke.ts";
 import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "../languages.ts";
 import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "../plugin.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "../registry.ts";
@@ -658,7 +660,7 @@ async function mirrorsDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
   ];
 }
 
-/** A Boundaries provider/extender plugin held to a minimal scratch multi-component repo: exports `boundaries`, avoids heavy static parsers, and returns valid reports/checks. */
+/** A Boundaries provider/extender plugin held to a populated git scratch repo: exports `boundaries`, avoids heavy static parsers, produces valid answers across all BoundariesProvider methods, and leaves core's hook cache intact. */
 async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
   return [
     await guarded("boundaries", async (): Promise<Duty> => {
@@ -668,18 +670,27 @@ async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
       }
       const mod = await moduleOf(plugin);
       if (typeof mod.boundaries !== "function") return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no boundaries factory` };
-      const { defaultBoundariesProvider } = await import("../../economy/boundaries.ts");
+      const { execFileSync } = await import("node:child_process");
+      const { analyzeBoundaries, defaultBoundariesProvider, loadBoundaryCache } = await import("../../economy/boundaries.ts");
       const { startParsers } = await import("../syntax-trees.ts");
       await startParsers();
       const scratch = realpathSync(mkdtempSync(join(tmpdir(), "coherence-plugin-boundaries-")));
       try {
-        const lang = bundledPlugins().find((p) => p.manifest.provides?.language !== undefined)?.manifest.provides?.language;
+        const langPlugin = bundledPlugins().find((p) => p.manifest.provides?.language !== undefined);
+        const lang = langPlugin?.manifest.provides?.language;
         if (lang === undefined) return { name: "boundaries", verdict: "fail", reason: "no bundled language plugin available to check boundaries" };
+        const ext = langPlugin?.manifest.serverExtensions?.[0] ?? langPlugin?.manifest.extensions?.[0] ?? ".txt";
         mkdirSync(join(scratch, "src", "a"), { recursive: true });
         mkdirSync(join(scratch, "src", "b"), { recursive: true });
         writeFileSync(join(scratch, "coherence.config.json"), JSON.stringify({ language: lang }));
         writeFileSync(join(scratch, "src", "a", "A.spec.md"), "# A\n\nA.\n\n## invariants\n");
+        writeFileSync(join(scratch, "src", "a", `a${ext}`), "export const A = 1;\n");
         writeFileSync(join(scratch, "src", "b", "B.spec.md"), "# B\n\nB.\n\n## invariants\n");
+        writeFileSync(join(scratch, "src", "b", `b${ext}`), `import { A } from "../a/a${ext}";\nexport const B = A;\n`);
+        execFileSync("git", ["init", "-q", "-b", "main"], { cwd: scratch });
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "add", "-A"], { cwd: scratch });
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: scratch });
+
         const provider = mod.boundaries({ root: scratch, base: defaultBoundariesProvider });
         if (provider === null || typeof provider !== "object" || typeof provider.analyze !== "function") {
           return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s boundaries() did not return a { analyze, ... } provider` };
@@ -688,11 +699,33 @@ async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
         if (!Array.isArray(report?.components) || !Array.isArray(report?.findings)) {
           return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s analyze() did not return a valid BoundaryReport` };
         }
-        if (typeof provider.checkHubContext === "function") {
-          const nudges = provider.checkHubContext({ root: scratch, files: ["src/a/a.ts"], readFiles: new Set(), cache: undefined });
-          if (!Array.isArray(nudges)) return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s checkHubContext() did not return a HubContextNudge[]` };
+        const checkedMethods: string[] = ["analyze"];
+        if (typeof provider.checkWrites === "function") {
+          const findings = provider.checkWrites(scratch, [{ file: `src/b/b${ext}`, text: `import { A } from "../a/a${ext}";\nexport const B = A;\n` }], undefined);
+          if (!Array.isArray(findings)) return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s checkWrites() did not return a BoundaryFinding[]` };
+          checkedMethods.push("checkWrites");
         }
-        return { name: "boundaries", verdict: "pass", reason: `analyze() returned a valid report (${report.components.length} components, ${report.findings.length} findings)` };
+        if (typeof provider.checkHubContext === "function") {
+          const nudges = provider.checkHubContext({ root: scratch, files: [`src/a/a${ext}`], readFiles: new Set(), cache: undefined });
+          if (!Array.isArray(nudges)) return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s checkHubContext() did not return a HubContextNudge[]` };
+          checkedMethods.push("checkHubContext");
+        }
+        if (typeof provider.computeDelta === "function") {
+          const delta = provider.computeDelta(scratch, "HEAD", [`src/b/b${ext}`], { headReport: report, raw: true });
+          if (delta !== undefined && (typeof delta.base !== "string" || typeof delta.findings?.after !== "number" || typeof delta.cycles?.after !== "number")) {
+            return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s computeDelta() returned an invalid BoundaryDelta` };
+          }
+          checkedMethods.push("computeDelta");
+        }
+        // Verify core owns and populates the hook cache when this plugin runs through analyzeBoundaries().
+        registerProjectPlugins(scratch, isDefault(plugin) ? [] : [plugin]);
+        forProject(scratch, () => {
+          analyzeBoundaries(scratch);
+        });
+        if (loadBoundaryCache(scratch) === undefined) {
+          return { name: "boundaries", verdict: "fail", reason: `analyzeBoundaries() with plugin ${plugin.name} left no hook cache` };
+        }
+        return { name: "boundaries", verdict: "pass", reason: `exercised ${checkedMethods.join(", ")} (${report.components.length} components, ${report.findings.length} findings) with core cache intact` };
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }
@@ -700,7 +733,7 @@ async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
   ];
 }
 
-/** A hook-contributor plugin held to hook-fast static imports and valid HookContributor entries. */
+/** A hook-contributor plugin held to hook-fast static imports, bounded execution, and valid HookEvent subscriptions. */
 async function hooksDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
   return [
     await guarded("hooks", async (): Promise<Duty> => {
@@ -708,15 +741,22 @@ async function hooksDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
         const heavy = heavyStaticImportsOf(resolve(plugin.dir, plugin.manifest.module), { forbidMirrorsCore: false });
         if (heavy.length > 0) return { name: "hooks", verdict: "fail", reason: `hooks plugin violates hook-fast rule: ${heavy.join("; ")}` };
       }
-      const mod = await moduleOf(plugin);
-      if (typeof mod.hooks !== "function") return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no hooks factory` };
-      const supplied = mod.hooks({ root: process.cwd(), defaults: [] });
+      const res = await invokePlugin(plugin, (mod) => {
+        if (typeof mod.hooks !== "function") throw new Error(`plugin ${plugin.name}'s module exports no hooks factory`);
+        return mod.hooks({ root: process.cwd(), defaults: [] });
+      });
+      if (!res.ok) return { name: "hooks", verdict: "fail", reason: res.reason };
+      const supplied = res.value;
       if (!Array.isArray(supplied) || supplied.length === 0) {
         return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s hooks() must return a non-empty array of HookContributors` };
       }
       for (const c of supplied) {
-        if (typeof c?.id !== "string" || c.id === "" || !Array.isArray(c.events) || typeof c.run !== "function") {
-          return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s hooks() returned an invalid contributor (requires id, events, run)` };
+        if (typeof c?.id !== "string" || c.id === "" || !Array.isArray(c.events) || c.events.length === 0 || typeof c.run !== "function") {
+          return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s hooks() returned an invalid contributor (requires non-empty id, non-empty events, run)` };
+        }
+        const unknownEvents = (c.events as readonly unknown[]).filter((e) => typeof e !== "string" || !isHookEvent(e));
+        if (unknownEvents.length > 0) {
+          return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s contributor "${c.id}" subscribes to unknown hook event(s): ${unknownEvents.join(", ")} (expected one of: ${HOOK_EVENTS.join(", ")})` };
         }
       }
       return { name: "hooks", verdict: "pass", reason: `registered ${supplied.length} hook contributor(s): ${supplied.map((c) => c.id).join(", ")}` };
@@ -724,13 +764,16 @@ async function hooksDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
   ];
 }
 
-/** A CI delta contributor plugin held to exporting a callable `ciDelta` returning string lines. */
+/** A CI delta contributor plugin held to bounded execution and returning string lines. */
 async function ciDeltaDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
   return [
     await guarded("ciDelta", async (): Promise<Duty> => {
-      const mod = await moduleOf(plugin);
-      if (typeof mod.ciDelta !== "function") return { name: "ciDelta", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no ciDelta function` };
-      const lines = await mod.ciDelta({ root: process.cwd(), base: "HEAD", changedFiles: [], projectName: "." });
+      const res = await invokePlugin(plugin, async (mod) => {
+        if (typeof mod.ciDelta !== "function") throw new Error(`plugin ${plugin.name}'s module exports no ciDelta function`);
+        return await mod.ciDelta({ root: process.cwd(), base: "HEAD", changedFiles: [], projectName: "." });
+      });
+      if (!res.ok) return { name: "ciDelta", verdict: "fail", reason: res.reason };
+      const lines = res.value;
       if (!Array.isArray(lines) || !lines.every((l) => typeof l === "string")) {
         return { name: "ciDelta", verdict: "fail", reason: `plugin ${plugin.name}'s ciDelta() must return string[]` };
       }

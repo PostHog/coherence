@@ -202,15 +202,20 @@ export function readManifest(name: string, dir: string, where: string): { manife
   const api = raw["pluginApi"];
   if (typeof api !== "number" || !Number.isInteger(api) || api < OLDEST_PLUGIN_API || api > PLUGIN_API) problems.push(`${where}: plugin ${name} was written for pluginApi ${JSON.stringify(api)}; this Coherence runs pluginApi ${PLUGIN_API} and reads plugins written for ${OLDEST_PLUGIN_API} to ${PLUGIN_API}`);
   const provides = raw["provides"];
-  if (
-    provides !== undefined &&
-    (!isRecord(provides) ||
+  if (provides !== undefined) {
+    const allowedProvides = new Set(["language", "declaredLanguages", "mirrors", "boundaries"]);
+    const badShape =
+      !isRecord(provides) ||
+      Object.keys(provides).some((k) => !allowedProvides.has(k)) ||
       (provides["language"] !== undefined && (typeof provides["language"] !== "string" || provides["language"] === "")) ||
       (provides["declaredLanguages"] !== undefined && provides["declaredLanguages"] !== true) ||
       (provides["mirrors"] !== undefined && provides["mirrors"] !== true) ||
-      (provides["boundaries"] !== undefined && provides["boundaries"] !== true))
-  ) {
-    problems.push(`${where}: plugin ${name}'s provides is { "language": "<name>" }, { "mirrors": true }, or { "boundaries": true }`);
+      (provides["boundaries"] !== undefined && provides["boundaries"] !== true);
+    if (badShape) {
+      problems.push(`${where}: plugin ${name}'s provides is { "language": "<name>" }, { "mirrors": true }, or { "boundaries": true }`);
+    } else if (Object.keys(provides).length > 1) {
+      problems.push(`${where}: plugin ${name}'s provides declares multiple roles (${Object.keys(provides).join(", ")}); keep one role per plugin (use contributes for additive hooks/ciDelta)`);
+    }
   }
   const contributes = raw["contributes"];
   if (

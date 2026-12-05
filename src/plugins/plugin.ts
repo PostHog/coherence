@@ -322,6 +322,11 @@ export const ADAPTER_METHODS = ["ready", "resolve", "references", "visibility", 
 type AdapterMethodMissing = Exclude<keyof LanguageAdapter, "language" | "ladder" | "engine" | (typeof ADAPTER_METHODS)[number]>;
 export const ADAPTER_METHODS_COMPLETE: [AdapterMethodMissing] extends [never] ? true : AdapterMethodMissing = true;
 
+/** Every method of a BoundariesProvider, held to the BoundariesProvider type so plugin check stays complete when a new method is added. */
+export const BOUNDARIES_PROVIDER_METHODS = ["analyze", "checkWrites", "checkHubContext", "computeDelta"] as const satisfies readonly (keyof BoundariesProvider)[];
+type BoundariesMethodMissing = Exclude<keyof BoundariesProvider, (typeof BOUNDARIES_PROVIDER_METHODS)[number]>;
+export const BOUNDARIES_PROVIDER_METHODS_COMPLETE: [BoundariesMethodMissing] extends [never] ? true : BoundariesMethodMissing = true;
+
 /**
  * The slots a plugin once filled with a hand-written reader of its
  * language's text, which the core now derives from the language's parser

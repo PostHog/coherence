@@ -87,11 +87,12 @@ import { hookLatencyOrientText, hookLatencyStopText, latencyBudget, overBudgetLi
 import { saidIn, toolOf } from "../records/index.ts";
 import { keepSaid } from "../records/write.ts";
 import { carryBlock, decisionsNear, keepPlaced } from "./carry-over.ts";
-import { hookContributorPlugins, languageOfFile, syntaxOf } from "../plugins/languages.ts";
+import { hasCustomBoundariesPlugin, hookContributorPlugins, languageOfFile, syntaxOf } from "../plugins/languages.ts";
+import { invokePlugin } from "../plugins/invoke.ts";
 import { parserNotice, staleParsesNotice, startParsers } from "../plugins/syntax-trees.ts";
 import { enforcedLanguageOf, readEnforcementConfig } from "../records/index.ts";
 import { viaForm } from "../plugins/verify.ts";
-import { moduleOf, readPlugins } from "../plugins/registry.ts";
+import { readPlugins } from "../plugins/registry.ts";
 import { changesSince, PLUGIN_API } from "../plugins/plugin.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
 import { readConfigFile } from "../adapters/project-config.ts";
@@ -612,7 +613,8 @@ export async function boundaryBeforeWrite(
   try {
     const { checkBoundaryWrites, formatWriteBoundaryFindings, hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
     const cache = loadBoundaryCache(root);
-    if (cache === undefined || cache.components.length < 2) return { text: "", commit: () => {} };
+    const hasCustomProvider = hasCustomBoundariesPlugin(root);
+    if (!hasCustomProvider && (cache === undefined || cache.components.length < 2)) return { text: "", commit: () => {} };
     const projectTargets = [...new Set(
       targetNames.flatMap((name) => {
         const absolute = resolve(host, name);
@@ -633,9 +635,16 @@ export async function boundaryBeforeWrite(
       return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
     });
     const existingByFile = new Map(writes.flatMap((w) => (w.existing === undefined ? [] : [[w.file, w.existing] as const])));
-    const needsBoundaryParse = writes.length > 0 && writes.some((w) => languageOfFile(w.file, cache.languages) !== undefined);
+    const cacheLanguages = cache?.languages;
+    const needsBoundaryCheck =
+      writes.length > 0 &&
+      (hasCustomProvider || (cacheLanguages !== undefined && writes.some((w) => languageOfFile(w.file, cacheLanguages) !== undefined)));
+    const needsBoundaryParse =
+      writes.length > 0 &&
+      cacheLanguages !== undefined &&
+      writes.some((w) => languageOfFile(w.file, cacheLanguages) !== undefined);
     const cleanFacadeTargets =
-      session === undefined || cache.hubs === undefined
+      session === undefined || cache?.hubs === undefined
         ? []
         : projectTargets.filter((file) => {
             const hub = cache.hubs![file];
@@ -647,7 +656,7 @@ export async function boundaryBeforeWrite(
       parsersReady = true;
     }
     const breakingExportFiles = new Set<string>();
-    if (parsersReady && cleanFacadeTargets.length > 0) {
+    if (parsersReady && cache !== undefined && cleanFacadeTargets.length > 0) {
       const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
       for (const spec of writtenEditSpecs(input)) {
         const absolute = resolve(host, spec.name);
@@ -682,7 +691,7 @@ export async function boundaryBeforeWrite(
         ? { text: "", commit: () => {} }
         : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
     let boundaryText = "";
-    if (needsBoundaryParse) {
+    if (needsBoundaryCheck) {
       const findings = checkBoundaryWrites(root, writes, cache);
       boundaryText = formatWriteBoundaryFindings(findings);
     }
@@ -704,11 +713,12 @@ export async function boundaryAfterWrite(root: string, written: readonly string[
       return "";
     }
     const cache = loadBoundaryCache(root);
-    if (cache === undefined || cache.components.length < 2) return "";
+    const hasCustomProvider = hasCustomBoundariesPlugin(root);
+    if (!hasCustomProvider && (cache === undefined || cache.components.length < 2)) return "";
     // Filter to recognized code files before running git show HEAD:<file> or starting parsers.
-    const codeWritten = written.filter((file) => languageOfFile(file, cache.languages) !== undefined);
+    const codeWritten = cache !== undefined ? written.filter((file) => languageOfFile(file, cache.languages) !== undefined) : [...written];
     if (codeWritten.length === 0) return "";
-    const skipHead = cache.baseline.length === 0;
+    const skipHead = cache === undefined || cache.baseline.length === 0;
     const writes = (
       await Promise.all(
         codeWritten.map(async (file) => {
@@ -731,7 +741,7 @@ export async function boundaryAfterWrite(root: string, written: readonly string[
       )
     ).filter((w): w is { file: string; text: string; existing?: string } => w !== undefined);
     if (writes.length === 0) return "";
-    await startParsers();
+    if (cache !== undefined) await startParsers();
     return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
   } catch (error) {
     if (isParsersNotStarted(error)) throw error;
@@ -2809,7 +2819,9 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     // A tool names a relative path from where the host runs: the folder holding its settings, which is the root unless the project is nested below it.
     const host = installed ?? given;
     const voice = readHookVoice(root, event);
-    const activeContributors = await resolveActiveContributors(root, options.contributors);
+    const deadlineMs = options.deadlineMs ?? DEFAULT_HOOK_DEADLINE_MS;
+    const deadlineAt = deadlineMs > 0 ? began + deadlineMs : undefined;
+    const activeContributors = await resolveActiveContributors(root, event, options.contributors, deadlineAt, options.contributorTimeoutMs);
     return runContributors(activeContributors, root, host, voice);
   }
   });
@@ -2817,12 +2829,23 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
 
 /**
  * Resolve the active HookContributor list for `root`: when `explicit` is given,
- * run it as-is; otherwise register project plugins and fold in any configured
- * `contributes: { hooks: true }` plugin contributors (matching `id` replaces in
- * place; new `id` appends in config order). Zero module loads when no plugin
- * contributes hooks.
+ * run it as-is; otherwise register project plugins and append any configured
+ * `contributes: { hooks: true }` plugin contributors.
+ *
+ * Strictly additive and namespaced (`plugin:<pluginName>:<id>`): a hook plugin
+ * can NEVER replace, remove, or shadow a built-in contributor (enforcing or
+ * otherwise). Plugin module loads and factory calls run inside the same hook
+ * deadline via `invokePlugin`, and any timeout, invalid contributor, unknown
+ * event, or thrown error is surfaced visibly as an advisory message rather than
+ * swallowed silently.
  */
-async function resolveActiveContributors(root: string, explicit?: readonly HookContributor[]): Promise<readonly HookContributor[]> {
+async function resolveActiveContributors(
+  root: string,
+  event: HookEvent,
+  explicit?: readonly HookContributor[],
+  deadlineAt?: number,
+  perCapMs?: number,
+): Promise<readonly HookContributor[]> {
   if (explicit !== undefined) return explicit;
   try {
     readEnforcementConfig(root);
@@ -2831,22 +2854,60 @@ async function resolveActiveContributors(root: string, explicit?: readonly HookC
   }
   const plugins = hookContributorPlugins(root);
   if (plugins.length === 0) return DEFAULT_CONTRIBUTORS;
+  const builtInIds = new Set(DEFAULT_CONTRIBUTORS.map((c) => c.id));
   const merged: HookContributor[] = [...DEFAULT_CONTRIBUTORS];
+  const failureNotes: string[] = [];
   for (const plugin of plugins) {
-    try {
-      const mod = await moduleOf(plugin);
-      if (typeof mod.hooks !== "function") continue;
-      const supplied = mod.hooks({ root, defaults: merged as unknown as readonly import("../core/pure.ts").PluginHookContributor[] });
-      if (!Array.isArray(supplied)) continue;
-      for (const item of supplied) {
-        const contrib = item as unknown as HookContributor;
-        const idx = merged.findIndex((c) => c.id === contrib.id);
-        if (idx >= 0) merged[idx] = contrib;
-        else merged.push(contrib);
-      }
-    } catch {
-      // Failing plugin hook registration never breaks built-in hooks.
+    const remaining = deadlineAt === undefined ? undefined : deadlineAt - Date.now();
+    const timeoutMs =
+      remaining !== undefined && perCapMs !== undefined && perCapMs > 0
+        ? Math.min(remaining, perCapMs)
+        : remaining !== undefined
+          ? remaining
+          : perCapMs !== undefined && perCapMs > 0
+            ? perCapMs
+            : DEFAULT_HOOK_DEADLINE_MS;
+    const result = await invokePlugin(
+      plugin,
+      (mod) => {
+        if (typeof mod.hooks !== "function") throw new Error(`module exports no hooks factory`);
+        const supplied = mod.hooks({ root, defaults: DEFAULT_CONTRIBUTORS as unknown as readonly import("../core/pure.ts").PluginHookContributor[] });
+        if (!Array.isArray(supplied)) throw new Error(`hooks() must return an array of HookContributors`);
+        return supplied;
+      },
+      { timeoutMs },
+    );
+    if (!result.ok) {
+      failureNotes.push(`Hook plugin "${result.plugin}" failed: ${result.reason}`);
+      continue;
     }
+    for (const item of result.value) {
+      if (item === null || typeof item !== "object" || typeof item.id !== "string" || item.id === "" || !Array.isArray(item.events) || typeof item.run !== "function") {
+        failureNotes.push(`Hook plugin "${plugin.name}" returned an invalid contributor (requires non-empty id, events, run)`);
+        continue;
+      }
+      if (builtInIds.has(item.id)) {
+        failureNotes.push(`Hook plugin "${plugin.name}" tried to claim built-in contributor id "${item.id}" — contributes.hooks is strictly additive and cannot replace built-in contributors`);
+        continue;
+      }
+      const badEvents = (item.events as readonly unknown[]).filter((e) => typeof e !== "string" || !isHookEvent(e));
+      if (badEvents.length > 0) {
+        failureNotes.push(`Hook plugin "${plugin.name}" contributor "${item.id}" names unknown hook event(s): ${badEvents.join(", ")}`);
+        continue;
+      }
+      const contrib: HookContributor = {
+        ...(item as unknown as HookContributor),
+        id: `plugin:${plugin.name}:${item.id}`,
+      };
+      merged.push(contrib);
+    }
+  }
+  if (failureNotes.length > 0) {
+    merged.push({
+      id: "plugin-hook-failures",
+      events: [event],
+      run: () => ({ advisory: failureNotes.join("\n") }),
+    });
   }
   return merged;
 }

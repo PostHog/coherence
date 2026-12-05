@@ -23,7 +23,7 @@ import { analyzeBoundaries, computeBoundaryDelta, type BoundaryFinding, type Bou
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
 import { ciDeltaContributorPlugins } from "../plugins/languages.ts";
-import { moduleOf } from "../plugins/registry.ts";
+import { invokePlugin } from "../plugins/invoke.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
@@ -513,6 +513,9 @@ async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read:
   }
 }
 
+/** Per-plugin deadline for `contributes.ciDelta` callbacks so a hanging plugin never stalls CI reports. */
+export const CI_DELTA_PLUGIN_TIMEOUT_MS = 10_000;
+
 /** Maximum tracked files in a project before `ci report` skips full-tree base/head restatement scans to stay fast on large monorepos. */
 const DELTA_MIRRORS_MAX_FILES = 2000;
 
@@ -583,24 +586,33 @@ export async function readCoherenceDelta(
     if (deltaPlugins.length > 0) {
       const pluginLines: string[] = [];
       for (const plugin of deltaPlugins) {
-        try {
-          const mod = await moduleOf(plugin);
-          if (typeof mod.ciDelta !== "function") continue;
-          const lines = await mod.ciDelta({ root, base: baseResolved, changedFiles: changed, projectName });
-          if (Array.isArray(lines)) {
-            for (const l of lines) if (typeof l === "string" && l.trim() !== "") pluginLines.push(l);
-          }
-        } catch {
-          // Advisory only: a failing plugin ciDelta never blocks CI reports.
+        const result = await invokePlugin(
+          plugin,
+          async (mod) => {
+            if (typeof mod.ciDelta !== "function") throw new Error("module exports no ciDelta function");
+            const lines = await mod.ciDelta({ root, base: baseResolved, changedFiles: changed, projectName });
+            if (!Array.isArray(lines) || !lines.every((l) => typeof l === "string")) {
+              throw new Error("ciDelta() must return string[]");
+            }
+            return lines;
+          },
+          { timeoutMs: CI_DELTA_PLUGIN_TIMEOUT_MS },
+        );
+        if (!result.ok) {
+          pluginLines.push(`Plugin ${code(result.plugin)} ciDelta failed: ${cell(result.reason)}`);
+          continue;
         }
+        for (const l of result.value) if (l.trim() !== "") pluginLines.push(l);
       }
       if (pluginLines.length > 0) {
         delta.pluginLines = pluginLines;
         hasAny = true;
       }
     }
-  } catch {
-    // Advisory only.
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    delta.pluginLines = [...(delta.pluginLines ?? []), `Plugin ciDelta setup failed: ${cell(reason)}`];
+    hasAny = true;
   }
 
   return hasAny ? delta : undefined;

@@ -19,7 +19,7 @@
  * language, so a reading pays only for the syntax it scans by.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -168,6 +168,9 @@ const hookContributorsByRoot = new Map<string, readonly LoadedPlugin[]>();
 /** Project plugins contributing advisory CI delta lines (`contributes: { ciDelta: true }`), by project root, in config order. */
 const ciDeltaContributorsByRoot = new Map<string, readonly LoadedPlugin[]>();
 
+/** Monotonic registration epoch per root, bumped when the active plugin set or module stamp changes so memoized provider chains invalidate automatically. */
+const registrationEpochByRoot = new Map<string, { epoch: number; signature: string }>();
+
 /** The plugins that add a language for the project a question is asked for. */
 function addedNow(): readonly LoadedPlugin[] {
   const root = rootNow();
@@ -213,12 +216,10 @@ export function registerProjectPlugins(root: string, plugins: readonly LoadedPlu
     if (language !== undefined && LANGUAGES.includes(language)) {
       if (plugin.source !== "bundled") swaps.set(language, plugin);
     } else if (language !== undefined) added.push(plugin);
-    else if (plugin.manifest.provides?.mirrors === true) {
-      if (plugin.source !== "bundled") mirrorsSwap = plugin;
-    } else if (plugin.manifest.extends === "mirrors") mirrorsExtenders.push(plugin);
-    else if (plugin.manifest.provides?.boundaries === true) {
-      if (plugin.source !== "bundled") boundariesSwap = plugin;
-    } else if (plugin.manifest.extends === "boundaries") boundariesExtenders.push(plugin);
+    if (plugin.manifest.provides?.mirrors === true && plugin.source !== "bundled") mirrorsSwap = plugin;
+    if (plugin.manifest.provides?.boundaries === true && plugin.source !== "bundled") boundariesSwap = plugin;
+    if (plugin.manifest.extends === "mirrors") mirrorsExtenders.push(plugin);
+    else if (plugin.manifest.extends === "boundaries") boundariesExtenders.push(plugin);
     // The registry has already refused one that extends a language/engine neither the core nor a plugin here provides.
     else if (plugin.manifest.extends !== undefined) extenders.push(plugin);
 
@@ -234,6 +235,25 @@ export function registerProjectPlugins(root: string, plugins: readonly LoadedPlu
   boundariesExtendersByRoot.set(key, boundariesExtenders);
   hookContributorsByRoot.set(key, hookContributors);
   ciDeltaContributorsByRoot.set(key, ciDeltaContributors);
+  const sig = plugins
+    .map((p) => {
+      const mod = p.manifest.module === undefined ? "" : resolve(p.dir, p.manifest.module);
+      let mtime = "";
+      if (mod !== "") {
+        try {
+          const s = statSync(mod);
+          mtime = `${s.mtimeMs}:${s.size}`;
+        } catch {
+          mtime = "missing";
+        }
+      }
+      return `${p.name}@${p.dir}:${p.source}:${mtime}`;
+    })
+    .join("\0");
+  const prevEpoch = registrationEpochByRoot.get(key);
+  if (prevEpoch === undefined || prevEpoch.signature !== sig) {
+    registrationEpochByRoot.set(key, { epoch: (prevEpoch?.epoch ?? 0) + 1, signature: sig });
+  }
   lastRoot = key;
   setLanguageData(languageDataTable());
 }
@@ -341,6 +361,12 @@ export function hookContributorPlugins(root?: string): readonly LoadedPlugin[] {
 export function ciDeltaContributorPlugins(root?: string): readonly LoadedPlugin[] {
   const key = root === undefined ? rootNow() : resolve(root);
   return (key === undefined ? undefined : ciDeltaContributorsByRoot.get(key)) ?? [];
+}
+
+/** Registration epoch for `root`, incremented whenever `registerProjectPlugins(root, ...)` changes the active plugin set or a plugin module's mtime. */
+export function pluginRegistrationEpoch(root?: string): number {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return key === undefined ? 0 : (registrationEpochByRoot.get(key)?.epoch ?? 0);
 }
 
 /** Every language currently registered for the active project (bundled + project-added). */

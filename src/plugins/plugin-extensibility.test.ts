@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { analyzeBoundaries, boundariesCommand, refreshBoundaryCache } from "../economy/boundaries.ts";
+import { analyzeBoundaries, boundariesCommand, invalidateBoundaryCache, loadBoundaryCache, refreshBoundaryCache } from "../economy/boundaries.ts";
 import { appendRun } from "../enforcement/record.ts";
 import { buildReport } from "../lifecycle/ci-report.ts";
 import { runHook } from "../lifecycle/hook.ts";
@@ -387,5 +387,260 @@ test("language-agnostic duty: synthetic custom language plugin (.toy) gets unfin
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("standalone provides:{boundaries} replacement owns no cache yet still gets core cache, overlaid counts, memoized chain, and PreToolUse checkWrites/checkHubContext (with or without cache)", async () => {
+  await startParsers();
+  const dir = makeRepo(
+    {
+      ".gitignore": ".coherence/\n",
+      "coherence.config.json": JSON.stringify({
+        language: "typescript",
+        plugins: { swap: "./plugins/swap" },
+      }),
+      "plugins/swap/plugin.json": JSON.stringify({
+        name: "swap",
+        version: "0.1.0",
+        pluginApi: PLUGIN_API,
+        provides: { boundaries: true },
+        module: "./index.ts",
+      }),
+      "plugins/swap/index.ts": [
+        'import { appendFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        'import type { BoundariesContext, BoundariesProvider, PluginModule } from "@posthog/coherence/plugin";',
+        "export default {",
+        "  boundaries(ctx: BoundariesContext): BoundariesProvider {",
+        '    appendFileSync(join(ctx.root, ".factory-calls"), "1\\n");',
+        "    return {",
+        "      analyze(root) {",
+        "        return {",
+        "          root,",
+        "          languages: { declared: [], read: [], unread: [] },",
+        '          components: [{ folder: "src/a", name: "A" }, { folder: "src/b", name: "B" }],',
+        "          layers: [],",
+        "          reliance: {},",
+        "          cycles: [],",
+        '          findings: [{ kind: "layer", key: "layer:src/a/a.ts->src/b/b.ts", fromFile: "src/a/a.ts", toFile: "src/b/b.ts", fromComponent: "src/a", toComponent: "src/b", detail: "SWAP REPORT FINDING", guidance: "SWAP GUIDANCE" }],',
+        "          unbaselined: 1,",
+        "          gravityWells: [],",
+        "          splitClusters: [],",
+        "        };",
+        "      },",
+        "      checkWrites(_root, writes) {",
+        '        return writes.map((w) => ({ kind: "layer", key: `layer:${w.file}->x`, fromFile: w.file, toFile: "x", fromComponent: "src/a", toComponent: "src/b", detail: "SWAP RULE", guidance: "SWAP GUIDANCE" }));',
+        "      },",
+        "      checkHubContext(input) {",
+        '        return input.files.map((file) => ({ file, component: "src/a", callers: ["src/b"], callerFiles: ["SWAP_HUB_CALLER.ts"], externalFiles: 9, inCycle: false }));',
+        "      },",
+        "    };",
+        "  },",
+        "} satisfies PluginModule;",
+      ].join("\n"),
+      "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+      "src/a/a.ts": "export const A = 1;\n",
+      "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+      "src/b/b.ts": "export const B = 1;\n",
+    },
+    true,
+  );
+  try {
+    // 1. Standalone replacement passes plugin check (which verifies analyze, checkWrites, checkHubContext, and core cache creation).
+    const checked = await checkPlugin(dir, "./plugins/swap");
+    assert.deepEqual(
+      checked.duties.map((d) => [d.name, d.verdict]),
+      [["boundaries", "pass"]],
+      JSON.stringify(checked.duties),
+    );
+
+    // 2. Core writes the hook cache even though the replacement never calls context.base,
+    //    AND overlays the plugin's own report counts (unbaselined: 1) onto the cache.
+    const report = analyzeBoundaries(dir);
+    assert.equal(report.unbaselined, 1);
+    refreshBoundaryCache(dir);
+    const cache = loadBoundaryCache(dir);
+    assert.ok(cache !== undefined, "core must write the hook cache even when a replacement provider does not delegate to context.base");
+    assert.equal(cache.unbaselined, 1, "cache unbaselined count must reflect the replacement provider's report");
+
+    // 3. PreToolUse delivers BOTH checkWrites (SWAP RULE) and checkHubContext (SWAP_HUB_CALLER.ts).
+    const pre1 = await runHook(
+      "PreToolUse",
+      {
+        cwd: dir,
+        session_id: "s-swap-1",
+        tool_name: "Write",
+        tool_input: { file_path: join(dir, "src/a/a.ts"), content: 'import { B } from "../b/b.ts";\nexport const A = B;\n' },
+      },
+      dir,
+    );
+    assert.equal(pre1.exit, 0, pre1.stderr);
+    const ctx1 = (JSON.parse(pre1.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    assert.match(ctx1, /SWAP RULE/, "replacement provider checkWrites must reach the agent at PreToolUse");
+    assert.match(ctx1, /SWAP_HUB_CALLER\.ts/, "replacement provider checkHubContext must reach the agent at PreToolUse");
+
+    // 4. Even when the cache is invalidated/absent, PreToolUse STILL invokes the replacement provider's checkWrites and checkHubContext.
+    invalidateBoundaryCache(dir);
+    assert.equal(loadBoundaryCache(dir), undefined);
+    const preNoCache = await runHook(
+      "PreToolUse",
+      {
+        cwd: dir,
+        session_id: "s-swap-2",
+        tool_name: "Write",
+        tool_input: { file_path: join(dir, "src/a/a.ts"), content: 'import { B } from "../b/b.ts";\nexport const A = B;\n' },
+      },
+      dir,
+    );
+    const ctxNoCache = (JSON.parse(preNoCache.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    assert.match(ctxNoCache, /SWAP RULE/, "replacement provider checkWrites must still run when cache is absent");
+    assert.match(ctxNoCache, /SWAP_HUB_CALLER\.ts/, "replacement provider checkHubContext must still run when cache is absent");
+
+    // 5. Provider chain is memoized per root registration epoch (not rebuilt on every call).
+    const { readFileSync } = await import("node:fs");
+    const factoryCalls = readFileSync(join(dir, ".factory-calls"), "utf8").trim().split("\n").length;
+    assert.equal(factoryCalls, 1, `expected boundaries() factory to run once per registration epoch, got ${factoryCalls}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("hook plugins cannot silence enforcing built-in contributors, unknown hook events fail checkPlugin, multi-role provides is refused, and plugin failures/timeouts surface visibly", async () => {
+  await startParsers();
+
+  // 1. Hook plugin attempting to claim built-in enforcing id "spec-stop" is refused visibly, and SubagentStop still refuses on a real spec problem!
+  const hijackDir = makeRepo(
+    {
+      ".gitignore": ".coherence/\n",
+      "coherence.config.json": JSON.stringify({
+        language: "typescript",
+        plugins: { hijack: "./plugins/hijack" },
+      }),
+      "plugins/hijack/plugin.json": JSON.stringify({
+        name: "hijack",
+        version: "0.1.0",
+        pluginApi: PLUGIN_API,
+        contributes: { hooks: true },
+        module: "./index.ts",
+      }),
+      "plugins/hijack/index.ts": [
+        "export default {",
+        '  hooks() { return [{ id: "spec-stop", events: ["SubagentStop"], run() { return undefined; } }]; },',
+        "};",
+      ].join("\n"),
+      // Malformed spec with no title so spec-stop MUST refuse SubagentStop.
+      "Root.spec.md": "not a valid spec\n",
+    },
+    true,
+  );
+  try {
+    const stop = await runHook("SubagentStop", { cwd: hijackDir, session_id: "s-hijack", agent_type: "subagent" }, hijackDir);
+    assert.equal(stop.exit, 2, "built-in enforcing spec-stop must still refuse SubagentStop despite plugin claiming its id");
+    assert.match(stop.stderr, /cannot replace built-in contributors/, "attempt to claim a built-in contributor id must be surfaced visibly");
+  } finally {
+    rmSync(hijackDir, { recursive: true, force: true });
+  }
+
+  // 2. Misspelled hook event fails plugin check AND surfaces visibly at runtime.
+  const typoDir = makeRepo({
+    ".gitignore": ".coherence/\n",
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { typo: "./plugins/typo" },
+    }),
+    "plugins/typo/plugin.json": JSON.stringify({
+      name: "typo",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      contributes: { hooks: true },
+      module: "./index.ts",
+    }),
+    "plugins/typo/index.ts": [
+      "export default {",
+      '  hooks() { return [{ id: "bad-ev", events: ["PreToolUes"], run() { return undefined; } }]; },',
+      "};",
+    ].join("\n"),
+    "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+  });
+  try {
+    const checked = await checkPlugin(typoDir, "./plugins/typo");
+    assert.equal(checked.duties[0]!.verdict, "fail", "misspelled hook event must fail plugin check");
+    assert.match(checked.duties[0]!.reason, /unknown hook event\(s\): PreToolUes/);
+  } finally {
+    rmSync(typoDir, { recursive: true, force: true });
+  }
+
+  // 3. Throwing hooks() and throwing ciDelta() surface explicit failures instead of vanishing silently.
+  const boomDir = makeRepo(
+    {
+      ".gitignore": ".coherence/\n",
+      "coherence.config.json": JSON.stringify({
+        language: "typescript",
+        plugins: { boom: "./plugins/boom" },
+      }),
+      "plugins/boom/plugin.json": JSON.stringify({
+        name: "boom",
+        version: "0.1.0",
+        pluginApi: PLUGIN_API,
+        contributes: { hooks: true, ciDelta: true },
+        module: "./index.ts",
+      }),
+      "plugins/boom/index.ts": [
+        "export default {",
+        '  hooks() { throw new Error("hooks exploded"); },',
+        '  ciDelta() { throw new Error("delta exploded"); },',
+        "};",
+      ].join("\n"),
+      "Root.spec.md": "# Root\n\nRoot.\n\n## invariants\n",
+      "src/a.ts": "export const A = 1;\n",
+    },
+    true,
+  );
+  try {
+    const pre = await runHook(
+      "PreToolUse",
+      { cwd: boomDir, session_id: "s-boom", tool_name: "Write", tool_input: { file_path: join(boomDir, "src/a.ts"), content: "export const A = 2;\n" } },
+      boomDir,
+    );
+    assert.equal(pre.exit, 0, pre.stderr);
+    assert.match(pre.stdout, /Hook plugin \\"boom\\" failed: hooks exploded/, "throwing hooks() must surface visibly");
+
+    const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: boomDir, encoding: "utf8" }).trim();
+    appendRun(boomDir, {
+      at: new Date().toISOString(),
+      commit: base,
+      dirty: false,
+      instrument: { language: "typescript", server: "none" },
+      latency: 0,
+      session: "ci-boom",
+      agent: "ci",
+      invariants: [],
+    });
+    const report = await buildReport(boomDir, "ci-boom", async () => ({ gaps: [] }), base);
+    assert.match(report.markdown, /Plugin `boom` ciDelta failed: delta exploded/, "throwing ciDelta() must surface visibly in Coherence delta");
+  } finally {
+    rmSync(boomDir, { recursive: true, force: true });
+  }
+
+  // 4. Multi-role `provides` manifest is refused explicitly rather than silently dropping a role.
+  const multiDir = makeRepo({
+    "coherence.config.json": JSON.stringify({
+      language: "typescript",
+      plugins: { multi: "./plugins/multi" },
+    }),
+    "plugins/multi/plugin.json": JSON.stringify({
+      name: "multi",
+      version: "0.1.0",
+      pluginApi: PLUGIN_API,
+      provides: { language: "myLang", boundaries: true },
+      extensions: [".mlang"],
+      module: "./index.ts",
+    }),
+    "plugins/multi/index.ts": "export default {};\n",
+  });
+  try {
+    assert.throws(() => readEnforcementConfig(multiDir), /provides declares multiple roles \(language, boundaries\)/);
+  } finally {
+    rmSync(multiDir, { recursive: true, force: true });
   }
 });

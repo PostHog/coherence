@@ -46,7 +46,7 @@ import type {
 } from "../core/pure.ts";
 import { loadJournal } from "../journal/store.ts";
 import { decide } from "../journal/verbs.ts";
-import { boundariesExtenderPlugins, boundariesSwapPlugin, languageDataTable } from "../plugins/languages.ts";
+import { boundariesExtenderPlugins, boundariesSwapPlugin, languageDataTable, pluginRegistrationEpoch } from "../plugins/languages.ts";
 import { moduleSyncOf } from "../plugins/registry.ts";
 import type { LayerDeclaration } from "../spec/grammar.ts";
 import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
@@ -482,11 +482,8 @@ function boundaryLanguagesRead(config: { languages: readonly string[]; declared?
   return { declared, read, unread };
 }
 
-/**
- * Core tree analysis of component boundaries, cycles, layer direction, exposed
- * surfaces, gravity wells, and split clusters (what `defaultBoundariesProvider` wraps).
- */
-export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+/** Core tree analysis producing both the pure BoundaryReport and the hook cache snapshot (never writes disk). */
+function computeCoreAnalysis(rootGiven: string, options: AnalyzeBoundariesOptions = {}): { report: BoundaryReport; cache: BoundaryCache } {
   const root = resolve(rootGiven);
   const config = readEnforcementConfig(root);
   const languages = boundaryLanguagesRead(config);
@@ -752,25 +749,22 @@ export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundar
     ...(c.exposes === undefined ? {} : { exposes: c.exposes }),
   }));
 
-  if (!options.raw && options.writeCache !== false) {
-    const cache: BoundaryCache = {
-      version: CACHE_VERSION,
-      stamp: cacheStamp(root, model, baseline?.id),
-      languages: [...languages.read],
-      testFolders: [...config.testFolders],
-      layers: Object.fromEntries(layers.map((l) => [l.name, [...l.allows]])),
-      components,
-      componentImports: reliance,
-      baseline: baseline === undefined ? [] : [...baseline.keys].sort(),
-      cycles: cycles.length,
-      unbaselined,
-      gravityWells: gravityWells.length,
-      ...(Object.keys(hubs).length === 0 ? {} : { hubs }),
-    };
-    writeBoundaryCache(root, cache);
-  }
+  const cache: BoundaryCache = {
+    version: CACHE_VERSION,
+    stamp: cacheStamp(root, model, baseline?.id),
+    languages: [...languages.read],
+    testFolders: [...config.testFolders],
+    layers: Object.fromEntries(layers.map((l) => [l.name, [...l.allows]])),
+    components,
+    componentImports: reliance,
+    baseline: baseline === undefined ? [] : [...baseline.keys].sort(),
+    cycles: cycles.length,
+    unbaselined,
+    gravityWells: gravityWells.length,
+    ...(Object.keys(hubs).length === 0 ? {} : { hubs }),
+  };
 
-  return {
+  const report: BoundaryReport = {
     root,
     languages,
     components,
@@ -784,19 +778,68 @@ export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundar
     splitClusters,
     ...(Object.keys(fileFanOut).length === 0 ? {} : { fileFanOut }),
   };
+  return { report, cache };
+}
+
+/** Captures the core cache built during a nested `defaultBoundariesProvider.analyze` call so wrapping plugins avoid scanning the tree twice. */
+let activeCoreCacheSink: { root: string; cache?: BoundaryCache } | undefined;
+
+/**
+ * Pure core tree analysis of component boundaries (what `defaultBoundariesProvider` wraps).
+ * Never writes the hook cache on its own — core's outer `analyzeBoundaries` always owns caching.
+ */
+export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+  const root = resolve(rootGiven);
+  const { report, cache } = computeCoreAnalysis(root, options);
+  if (activeCoreCacheSink !== undefined && activeCoreCacheSink.root === root) activeCoreCacheSink.cache = cache;
+  return report;
+}
+
+/** Overlay a provider's BoundaryReport counts/surfaces onto the core-built hook cache so cache and orient reflect the provider's report. */
+function overlayReportOnCache(coreCache: BoundaryCache, report: BoundaryReport): BoundaryCache {
+  return {
+    ...coreCache,
+    ...(report.languages.read.length > 0 ? { languages: [...report.languages.read] } : {}),
+    ...(report.components.length > 0 ? { components: report.components } : {}),
+    ...(Object.keys(report.reliance).length > 0 ? { componentImports: report.reliance } : {}),
+    cycles: report.cycles.length,
+    unbaselined: report.unbaselined,
+    gravityWells: report.gravityWells.length,
+  };
 }
 
 /**
  * Full tree analysis of component boundaries, dispatching through any configured
  * Boundaries plugin (`provides: { boundaries: true }` or `extends: "boundaries"`),
- * else `analyzeBoundariesCore` directly with zero extra overhead.
+ * else running core directly. Core always owns writing `.coherence/cache/boundaries.json`
+ * with the active provider's report counts overlaid, so neither a replacement nor a
+ * wrapper can leave the hook cache absent or out of sync.
  */
 export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
   const root = resolve(rootGiven);
   // Ensure project plugins are registered from coherence.config.json before checking for a custom provider.
   readEnforcementConfig(root);
   const provider = customBoundariesProvider(root);
-  return provider === undefined ? analyzeBoundariesCore(root, options) : provider.analyze(root, options);
+  const shouldWriteCache = !options.raw && options.writeCache !== false;
+  if (provider === undefined) {
+    const { report, cache } = computeCoreAnalysis(root, options);
+    if (shouldWriteCache) writeBoundaryCache(root, cache);
+    return report;
+  }
+  const sink: { root: string; cache?: BoundaryCache } = { root };
+  const prevSink = activeCoreCacheSink;
+  activeCoreCacheSink = sink;
+  let report: BoundaryReport;
+  try {
+    report = provider.analyze(root, { ...options, writeCache: false });
+  } finally {
+    activeCoreCacheSink = prevSink;
+  }
+  if (shouldWriteCache) {
+    const baseCache = sink.cache ?? computeCoreAnalysis(root, { ...options, writeCache: false }).cache;
+    writeBoundaryCache(root, overlayReportOnCache(baseCache, report));
+  }
+  return report;
 }
 
 /* ------------------------------------------- Hook-fast cache & write check */
@@ -1187,9 +1230,9 @@ export function hubContextForSession(
   if (session === undefined || files.length === 0) return { text: "", commit: () => {} };
   const root = resolve(rootGiven);
   const cache = cacheGiven ?? loadBoundaryCache(root);
-  if (cache?.hubs === undefined) return { text: "", commit: () => {} };
-  const prior = loadHubNudged(root, session);
   const provider = customBoundariesProvider(root);
+  if (provider?.checkHubContext === undefined && cache?.hubs === undefined) return { text: "", commit: () => {} };
+  const prior = loadHubNudged(root, session);
   const nudges =
     provider?.checkHubContext === undefined
       ? checkHubContextBeforeWrite(files, readFiles, cache, prior, breakingExportFiles)
@@ -1226,11 +1269,21 @@ export const defaultBoundariesProvider: BoundariesProvider = {
     computeBoundaryDeltaCore(root, base, changedFiles, options as BoundaryDeltaOptions | undefined),
 };
 
-/** Resolve the active custom BoundariesProvider chain for `root`, or undefined when none is configured. */
-function customBoundariesProvider(root: string): BoundariesProvider | undefined {
+/** Memoized BoundariesProvider chains per root, invalidated automatically when `pluginRegistrationEpoch(root)` advances. */
+const CACHED_PROVIDERS = new Map<string, { epoch: number; provider: BoundariesProvider | undefined }>();
+
+/** Resolve the active custom BoundariesProvider chain for `root` (memoized per registration epoch), or undefined when none is configured. */
+function customBoundariesProvider(rootGiven: string): BoundariesProvider | undefined {
+  const root = resolve(rootGiven);
+  const epoch = pluginRegistrationEpoch(root);
+  const cached = CACHED_PROVIDERS.get(root);
+  if (cached !== undefined && cached.epoch === epoch) return cached.provider;
   const swap = boundariesSwapPlugin(root);
   const extenders = boundariesExtenderPlugins(root);
-  if (swap === undefined && extenders.length === 0) return undefined;
+  if (swap === undefined && extenders.length === 0) {
+    CACHED_PROVIDERS.set(root, { epoch, provider: undefined });
+    return undefined;
+  }
   let provider: BoundariesProvider = defaultBoundariesProvider;
   if (swap !== undefined) {
     const mod = moduleSyncOf(swap);
@@ -1242,6 +1295,7 @@ function customBoundariesProvider(root: string): BoundariesProvider | undefined 
     if (typeof mod.boundaries !== "function") throw new Error(`plugin ${ext.name} extends boundaries but its module exports no boundaries factory`);
     provider = mod.boundaries({ root, base: provider });
   }
+  CACHED_PROVIDERS.set(root, { epoch, provider });
   return provider;
 }
 
@@ -1376,11 +1430,7 @@ export function computeBoundaryDelta(
   options: BoundaryDeltaOptions = {},
 ): BoundaryDelta | undefined {
   const root = resolve(rootGiven);
-  try {
-    readEnforcementConfig(root);
-  } catch {
-    // Config missing or unreadable; proceed with core/registered providers.
-  }
+  readEnforcementConfig(root);
   const provider = customBoundariesProvider(root);
   return provider?.computeDelta === undefined
     ? computeBoundaryDeltaCore(root, base, changedFiles, options)

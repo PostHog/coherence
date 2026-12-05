@@ -10,6 +10,8 @@
  * upward into `engines` or `composers`.
  */
 
+import type { HookEvent } from "./hook-events.ts";
+
 /** What languages a boundary reading scanned and which declared languages it skipped. */
 export interface BoundaryLanguagesRead {
   declared: string[];
@@ -206,8 +208,8 @@ export interface BoundariesContext {
   base?: BoundariesProvider;
 }
 
-/** Hook event name a plugin hook contributor subscribes to (see `HOOK_EVENTS` / `HookEvent` on `@posthog/coherence/plugin`). */
-export type PluginHookEvent = string;
+/** Hook event name a plugin hook contributor subscribes to (exact `HookEvent` union from `HOOK_EVENTS`). */
+export type PluginHookEvent = HookEvent;
 
 export interface PluginHookWrite {
   file: string;
