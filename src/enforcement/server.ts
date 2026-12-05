@@ -57,8 +57,8 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { Definition, Ladder, LanguageAdapter, Occasion, Refutation, ReferenceSite, ResolveHint, Resolved, Visibility } from "../adapters/adapter.ts";
 import { instrumentFor } from "../adapters/index.ts";
-import { readEnforcementConfig } from "../records/index.ts";
-import { codeFingerprint } from "../records/index.ts";
+import { declaredProvider, providerOf } from "../plugins/languages.ts";
+import { closureFingerprint, readEnforcementConfig } from "../records/index.ts";
 import { CLI_BESIDE, cliArgs } from "../core/index.ts";
 
 export const RUN_DIR = join(".coherence", "run");
@@ -91,19 +91,30 @@ const CLI = CLI_BESIDE;
 
 /**
  * The fingerprint a project's warm server answers with and a client asks
- * for: Coherence's code and the folder of every plugin the project runs
- * (none when the config names none or refuses them), so an edited plugin
- * replaces the server as an edited Coherence does, and the engine choice a
- * client makes with COHERENCE_TSGO, which a running server would not see.
+ * for: the warm server's own transitive import closure (`enforcement/server.ts`),
+ * `package.json`, the active bundled language plugin(s), every plugin folder
+ * the project config names, and `COHERENCE_TSGO`. Editing unrelated Coherence
+ * modules outside the server closure (hooks, boundaries, mirrors, CI, specs)
+ * keeps the warm language server alive instead of restarting it on every edit.
  */
 export function serverFingerprint(root: string): string {
-  let dirs: string[] = [];
+  const dirs: string[] = [];
   try {
-    dirs = readEnforcementConfig(root).plugins.map((p) => p.dir);
+    const config = readEnforcementConfig(root);
+    for (const p of config.plugins) dirs.push(p.dir);
+    for (const lang of config.enforced) {
+      const provider = providerOf(lang);
+      if (provider !== undefined) dirs.push(provider.dir);
+    }
+    if (config.languages !== undefined && Object.keys(config.languages).length > 0) {
+      const declared = declaredProvider();
+      if (declared !== undefined) dirs.push(declared.dir);
+    }
   } catch {
-    // A config the server refuses starts no server; the fingerprint is Coherence's alone.
+    // A config the server refuses starts no server; the fingerprint is the server closure alone.
   }
-  return process.env["COHERENCE_TSGO"] === "0" ? `${codeFingerprint(dirs)}+COHERENCE_TSGO=0` : codeFingerprint(dirs);
+  const fp = closureFingerprint(["enforcement/server.ts"], dirs);
+  return process.env["COHERENCE_TSGO"] === "0" ? `${fp}+COHERENCE_TSGO=0` : fp;
 }
 
 // The fingerprint lives beside the parses keyed by it; the server reports it and replaces a server running other code.
@@ -1005,6 +1016,18 @@ export async function connectAdapter(rootGiven: string, options: ConnectOptions 
         if (status.fingerprint === want) return { adapter: new RemoteAdapter(client, status.language, status.ladder), server: spawns > 0 || !status.warm ? "cold" : "warm", ...(status.failed ? { failed: status.failed } : {}) };
         if (options.spawn === false) {
           client.end();
+          if (options.onAbsent !== undefined) {
+            if (!absent) {
+              absent = true;
+              if (options.onAbsent() === false) {
+                throw new Error(`the warm server for ${root} (pid ${status.pid}) runs other code than the Coherence asking, and no replacement could be started`);
+              }
+            }
+            if (Date.now() < warmDeadline) {
+              await sleep(100);
+              continue;
+            }
+          }
           throw new Error(`the warm server for ${root} (pid ${status.pid}) runs other code than the Coherence asking; connect with spawning on to replace it`);
         }
         // Stale code: ask the server to go, and make sure it has before starting its replacement.

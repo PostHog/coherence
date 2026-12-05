@@ -144,6 +144,12 @@ export type WorkerOpPayload =
         postEditText?: string | null;
       }[];
       recheck: boolean;
+    }
+  | {
+      op: "mirrorsDelta";
+      root: string;
+      plugins: readonly LoadedPlugin[];
+      base: string;
     };
 
 export type WorkerRequest = { type: "req"; id: number; payload: WorkerOpPayload };
@@ -404,6 +410,23 @@ async function handleOp(reqId: number, payload: WorkerOpPayload): Promise<unknow
         );
         const commitId = res.text === "" ? undefined : storeCommit(res.commit);
         return { text: res.text, ...(commitId === undefined ? {} : { commitId }) };
+      });
+    }
+
+    case "mirrorsDelta": {
+      ensurePluginsRegistered(payload.root, payload.plugins);
+      await startParsers();
+      const { readMirrors } = await import("../readings/mirrors/mirrors.ts");
+      return await forProject(payload.root, async () => {
+        const [headMirrors, baseMirrors] = await Promise.all([
+          readMirrors(payload.root, { history: false, migrations: false }),
+          readMirrors(payload.root, { rev: payload.base, history: false, migrations: false }),
+        ]);
+        return {
+          baseCommit: baseMirrors.commit,
+          before: baseMirrors.restatements.length,
+          after: headMirrors.restatements.length,
+        };
       });
     }
   }
