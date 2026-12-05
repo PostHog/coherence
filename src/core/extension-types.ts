@@ -162,6 +162,21 @@ export interface MetricDelta {
   after: number;
 }
 
+/** Production file that grew substantially past the file-bloat ceiling. */
+export interface FileBloatDelta {
+  file: string;
+  beforeLines: number;
+  afterLines: number;
+}
+
+/** Production file that added multiple mutable module-level state bindings. */
+export interface ModuleStateDelta {
+  file: string;
+  beforeStores: number;
+  afterStores: number;
+  addedNames: string[];
+}
+
 /** Direction-of-travel delta for component boundaries between `base` and the current tree. */
 export interface BoundaryDelta {
   base: string;
@@ -170,6 +185,10 @@ export interface BoundaryDelta {
   gravityWells: MetricDelta;
   /** Largest cross-component fan-out increase among non-composer changed files (present when fan-out increased to >= GRAVITY_WELL_FAN_IN). */
   maxFanOutIncrease?: { file: string; before: number; after: number };
+  /** Production files that grew substantially past the single-file bloat ceiling (advisory). */
+  fileBloat?: FileBloatDelta[];
+  /** Production files that added multiple new mutable module-level state stores (advisory). */
+  moduleStateGrowth?: ModuleStateDelta[];
 }
 
 /** Input passed to a BoundariesProvider's pre-edit hub context check. */

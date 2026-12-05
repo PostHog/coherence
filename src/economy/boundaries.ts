@@ -24,6 +24,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { gitEnvironment, registryOf } from "../adapters/project-config.ts";
 import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
+import { computeFileHealthDelta } from "./file-health.ts";
 import { execFileSync, JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
 import type {
   AnalyzeBoundariesOptions as PureAnalyzeBoundariesOptions,
@@ -38,10 +39,12 @@ import type {
   BoundaryReport,
   CachedHub,
   ComponentCycle,
+  FileBloatDelta,
   GravityWell,
   HubContextInput,
   HubContextNudge,
   MetricDelta,
+  ModuleStateDelta,
   SplitCluster,
   WriteInput,
 } from "../core/pure.ts";
@@ -65,10 +68,12 @@ export type {
   BoundaryReport,
   CachedHub,
   ComponentCycle,
+  FileBloatDelta,
   GravityWell,
   HubContextInput,
   HubContextNudge,
   MetricDelta,
+  ModuleStateDelta,
   SplitCluster,
   WriteInput,
 };
@@ -1400,6 +1405,36 @@ function changedSinceRev(root: string, rev: string): string[] | undefined {
   }
 }
 
+/** Map renamed/moved new relative paths -> previous relative paths at `rev` via `git diff --name-status -M -z`. */
+function renamesSinceRev(root: string, rev: string): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const raw = execFileSync("git", ["diff", "--name-status", "-M", "-z", "--relative", rev], {
+      cwd: root,
+      encoding: "utf8",
+      env: gitEnvironment(),
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const tokens = raw.split("\0");
+    let i = 0;
+    while (i < tokens.length) {
+      const status = tokens[i++];
+      if (!status) continue;
+      if (status.startsWith("R") || status.startsWith("C")) {
+        const oldPath = tokens[i++];
+        const newPath = tokens[i++];
+        if (status.startsWith("R") && oldPath && newPath) out.set(newPath, oldPath);
+      } else {
+        i++;
+      }
+    }
+  } catch {
+    // Best-effort rename tracking; falls back to direct path comparison.
+  }
+  return out;
+}
+
 /**
  * Core component boundary delta between `base` and the current working tree
  * by reading only `changedFiles` at `base` via `git show <base>:./<file>` and
@@ -1420,13 +1455,30 @@ export function computeBoundaryDeltaCore(
     writeCache: false,
   };
   const headReport = options.headReport ?? analyzeBoundaries(root, baseOpts);
-  if (headReport.components.length < 2) return undefined;
+  const renames = renamesSinceRev(root, resolvedBase);
 
   const overrides = new Map<string, string | null>();
   for (const file of changedFiles) {
     if (file.startsWith(".coherence/") || file.endsWith(".spec.md")) continue;
     overrides.set(file, readFileAtRev(root, resolvedBase, file));
   }
+  const health = computeFileHealthDelta(root, changedFiles, overrides, {
+    renames,
+    readBaseFile: (oldPath) => readFileAtRev(root, resolvedBase, oldPath),
+  });
+
+  if (headReport.components.length < 2) {
+    if (health.fileBloat.length === 0 && health.moduleStateGrowth.length === 0) return undefined;
+    return {
+      base: resolvedBase,
+      findings: { before: 0, after: 0 },
+      cycles: { before: 0, after: 0 },
+      gravityWells: { before: 0, after: 0 },
+      ...(health.fileBloat.length === 0 ? {} : { fileBloat: health.fileBloat }),
+      ...(health.moduleStateGrowth.length === 0 ? {} : { moduleStateGrowth: health.moduleStateGrowth }),
+    };
+  }
+
   const baseReport =
     overrides.size === 0
       ? headReport
@@ -1468,6 +1520,8 @@ export function computeBoundaryDeltaCore(
     cycles: { before: baseReport.cycles.length, after: headReport.cycles.length },
     gravityWells: { before: baseReport.gravityWells.length, after: headReport.gravityWells.length },
     ...(maxFanOutIncrease === undefined ? {} : { maxFanOutIncrease }),
+    ...(health.fileBloat.length === 0 ? {} : { fileBloat: health.fileBloat }),
+    ...(health.moduleStateGrowth.length === 0 ? {} : { moduleStateGrowth: health.moduleStateGrowth }),
   };
 }
 
@@ -1485,9 +1539,32 @@ export function computeBoundaryDelta(
   const root = resolve(rootGiven);
   readEnforcementConfig(root);
   const provider = customBoundariesProvider(root);
-  return provider?.computeDelta === undefined
-    ? computeBoundaryDeltaCore(root, base, changedFiles, options)
-    : provider.computeDelta(root, base, changedFiles, options);
+  if (provider?.computeDelta === undefined) {
+    return computeBoundaryDeltaCore(root, base, changedFiles, options);
+  }
+  const custom = provider.computeDelta(root, base, changedFiles, options);
+  if (custom === undefined) return undefined;
+  if (custom.fileBloat !== undefined && custom.moduleStateGrowth !== undefined) return custom;
+  const resolvedBase = resolveCommit(root, base);
+  if (resolvedBase === undefined) return custom;
+  const overrides = new Map<string, string | null>();
+  for (const file of changedFiles) {
+    if (file.startsWith(".coherence/") || file.endsWith(".spec.md")) continue;
+    overrides.set(file, readFileAtRev(root, resolvedBase, file));
+  }
+  const health = computeFileHealthDelta(root, changedFiles, overrides, {
+    renames: renamesSinceRev(root, resolvedBase),
+    readBaseFile: (oldPath) => readFileAtRev(root, resolvedBase, oldPath),
+  });
+  return {
+    ...custom,
+    ...(custom.fileBloat !== undefined ? {} : health.fileBloat.length === 0 ? {} : { fileBloat: health.fileBloat }),
+    ...(custom.moduleStateGrowth !== undefined
+      ? {}
+      : health.moduleStateGrowth.length === 0
+        ? {}
+        : { moduleStateGrowth: health.moduleStateGrowth }),
+  };
 }
 
 function signedDelta(d: MetricDelta): string {
@@ -1505,6 +1582,16 @@ export function formatBoundaryDelta(delta: BoundaryDelta): string {
   if (delta.maxFanOutIncrease !== undefined) {
     const f = delta.maxFanOutIncrease;
     parts.push(`fan-out increase: ${f.file} (${f.before} -> ${f.after} components, +${f.after - f.before})`);
+  }
+  if (delta.fileBloat !== undefined && delta.fileBloat.length > 0) {
+    const b = delta.fileBloat[0]!;
+    const more = delta.fileBloat.length > 1 ? ` (+${delta.fileBloat.length - 1} more)` : "";
+    parts.push(`file bloat: ${b.file} (${b.beforeLines} -> ${b.afterLines} lines, +${b.afterLines - b.beforeLines})${more}`);
+  }
+  if (delta.moduleStateGrowth !== undefined && delta.moduleStateGrowth.length > 0) {
+    const s = delta.moduleStateGrowth[0]!;
+    const more = delta.moduleStateGrowth.length > 1 ? ` (+${delta.moduleStateGrowth.length - 1} more)` : "";
+    parts.push(`module state: ${s.file} (${s.beforeStores} -> ${s.afterStores} mutable stores: ${s.addedNames.slice(0, 3).join(", ")})${more}`);
   }
   return `delta vs ${delta.base.slice(0, 7)}: ${parts.join(" | ")}`;
 }
