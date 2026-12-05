@@ -297,8 +297,3 @@ export function renderJournalResults(state: ShellState): Markup {
   </section>
   ${renderWork(state, links)}`;
 }
-
-/** The one line that stands for a record, for the masthead's count of what awaits a human. */
-export function escalationSubjects(state: ShellState): string[] {
-  return openEscalations(state.journal.records).map(subjectOf);
-}

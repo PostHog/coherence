@@ -45,10 +45,6 @@ import type { CoverageUnread, LexiconCoverage, RunRecord, ShellState, SpecCompon
 export const QUESTIONS = ["invariants", "relies-on", "spine", "structure", "status", "component", "order", "economy", "lexicon", "observed"] as const;
 export type Question = (typeof QUESTIONS)[number];
 
-export function isQuestion(value: string): value is Question {
-  return (QUESTIONS as readonly string[]).includes(value);
-}
-
 export const QUERY_USAGE = [
   "  query lexicon <term>         full live definition, all contexts and uses behind Scope's evidence summary",
   "  query invariants <path...>     which invariants touch these files, by component and by reference site",

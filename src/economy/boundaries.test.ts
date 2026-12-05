@@ -836,4 +836,97 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("tsconfig.json extends chains inherit paths aliases for boundary checks and invalidate on base edits", () => {
+    const dir = makeTree({
+      "coherence.config.json": JSON.stringify({ language: "typescript" }),
+      "configs/tsconfig.base.json": JSON.stringify({
+        compilerOptions: {
+          paths: {
+            "@core/*": ["../src/core/*"],
+            "@app/*": ["${configDir}/src/app/*"],
+          },
+        },
+      }),
+      "tsconfig.json": JSON.stringify({ extends: ["./configs/tsconfig.base.json"] }),
+      "Root.spec.md": "# Root\n\nRoot.\n\n## layers\n- core: bottom\n- app -> core: top\n\n## invariants\n",
+      "src/core/Core.spec.md": "# Core\n\nCore.\nlayer: core\nexposes: api.ts\n\n## invariants\n",
+      "src/core/api.ts": 'import { APP } from "@app/main.ts";\nexport const API = APP;\n',
+      "src/core/secret.ts": "export const SECRET = 42;\n",
+      "src/app/App.spec.md": "# App\n\nApp.\nlayer: app\n\n## invariants\n",
+      "src/app/main.ts": 'import { SECRET } from "@core/secret.ts";\nexport const APP = SECRET;\n',
+    });
+    try {
+      const report = analyzeBoundaries(dir, { raw: true });
+      const kinds = new Set(report.findings.map((f) => f.kind));
+      assert.ok(kinds.has("layer"), `expected layer finding via inherited @app/* alias, got: ${JSON.stringify(report.findings)}`);
+      assert.ok(kinds.has("surface"), `expected surface finding via inherited @core/* alias, got: ${JSON.stringify(report.findings)}`);
+      assert.ok(kinds.has("cycle"), `expected cycle finding via inherited aliases, got: ${JSON.stringify(report.findings)}`);
+
+      // Removing the alias in the base config invalidates the cached alias table.
+      writeFileSync(join(dir, "configs/tsconfig.base.json"), JSON.stringify({ compilerOptions: { paths: {} } }));
+      const after = analyzeBoundaries(dir, { raw: true });
+      assert.equal(after.findings.length, 0, "base tsconfig edit must invalidate cached path aliases");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("SubagentStop refuses when a spec-only edit (tightening exposes:) makes an existing import illegal, without refusing prose-only edits over pre-existing cycles", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "Root.spec.md": "# Root\n\nRoot.\n\n## layers\n- core: bottom\n- app -> core: top\n\n## invariants\n",
+        "src/core/Core.spec.md": "# Core\n\nCore.\nlayer: core\nexposes: api.ts, helper.ts\n\n## invariants\n",
+        "src/core/api.ts": "export const API = 1;\n",
+        "src/core/helper.ts": "export const HELPER = 2;\n",
+        "src/app/App.spec.md": "# App\n\nApp.\nlayer: app\n\n## invariants\n",
+        "src/app/consumer.ts": 'import { HELPER } from "../core/helper.ts";\nexport const C = HELPER;\n',
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const A = B;\n',
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
+      },
+      true,
+    );
+    try {
+      // Editing prose only in a component with pre-existing legacy cycles (no baseline) must NOT refuse.
+      writeFileSync(join(dir, "src/a/A.spec.md"), "# A\n\nA prose edit.\n\n## invariants\n");
+      const proseStop = await runHook("SubagentStop", { cwd: dir, session_id: "s-prose-only", agent_type: "subagent" }, dir);
+      assert.equal(proseStop.exit, 0, `prose-only spec edit must not refuse over pre-existing cycles: ${proseStop.stderr}`);
+
+      // Tighten exposes: in Core.spec.md without touching consumer.ts -> must refuse with the surface violation.
+      writeFileSync(join(dir, "src/core/Core.spec.md"), "# Core\n\nCore.\nlayer: core\nexposes: api.ts\n\n## invariants\n");
+      const stop = await runHook("SubagentStop", { cwd: dir, session_id: "s-spec-only", agent_type: "subagent" }, dir);
+      assert.equal(stop.exit, 2, `spec-only exposes: regression must refuse SubagentStop: ${stop.stderr}`);
+      assert.match(stop.stderr, /\[surface\] src\/app\/consumer\.ts -> src\/core\/helper\.ts/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("SessionStart orient delivers boundary adoption guidance on multi-component projects without ## layers or exposes:", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const A = B;\n',
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
+      },
+      true,
+    );
+    try {
+      const start = await runHook("SessionStart", { cwd: dir, session_id: "s-adopt-orient" }, dir);
+      assert.equal(start.exit, 0, start.stderr);
+      const ctx = (JSON.parse(start.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+      assert.match(ctx, /Boundaries: 2 components, 1 component cycle \(2 unbaselined findings\); no ## layers or exposes: declared yet\./);
+      assert.match(ctx, /`boundaries`/);
+      assert.match(ctx, /`boundaries baseline`/);
+      assert.match(ctx, /`## layers`/);
+      assert.match(ctx, /`exposes:`/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

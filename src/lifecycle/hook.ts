@@ -70,6 +70,7 @@
  * index of watched files from the spec model they already read.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -436,14 +437,16 @@ const OPEN_REQUIREMENT_LINES = 12;
 /**
  * The spec model each part of one event reads, loaded once per event: a
  * stop's spec text, its gap check, its refresh check and its practice lines
- * all read the same tree, which nothing changes while the event runs. Kept
- * only for the length of one runHook call, so a caller outside an event (a
- * test, a reading) always loads afresh.
+ * all read the same tree, which nothing changes while the event runs. Scoped
+ * per `runHook` invocation via AsyncLocalStorage so overlapping calls never
+ * share or overwrite each other's snapshot, and callers outside an event
+ * always load afresh.
  */
-let eventModels: Map<string, SpecModel | { error: string }> | undefined;
+const eventModelsStore = new AsyncLocalStorage<Map<string, SpecModel | { error: string }>>();
 
 function specModelOrNull(root: string): SpecModel | { error: string } {
-  const held = eventModels?.get(root);
+  const store = eventModelsStore.getStore();
+  const held = store?.get(root);
   if (held !== undefined) return held;
   let model: SpecModel | { error: string };
   try {
@@ -451,7 +454,7 @@ function specModelOrNull(root: string): SpecModel | { error: string } {
   } catch (e) {
     model = { error: e instanceof Error ? e.message : String(e) };
   }
-  eventModels?.set(root, model);
+  store?.set(root, model);
   return model;
 }
 
@@ -688,14 +691,65 @@ export async function boundaryStopText(root: string, changed: readonly string[],
     const { analyzeBoundaries } = await import("../economy/boundaries.ts");
     const { importsOf } = await import("../economy/source.ts");
     const { languageOfFile } = await import("../records/index.ts");
-    const report = analyzeBoundaries(root, { model, writeCache: true });
+    const effectiveModel = model ?? loadedSpecModel(root);
+    const report = analyzeBoundaries(root, { model: effectiveModel, writeCache: true });
     if (report.components.length < 2) return { text: "", owed: 0 };
     const changedSet = new Set(changed);
-    const active = report.findings.filter((f) => !f.baselined && changedSet.has(f.fromFile));
+    const changedSpecs = changed.filter((f) => f.endsWith(".spec.md"));
+    const newSpecComponents = new Set<string>();
+    const exposesChangedComponents = new Set<string>();
+    const layerChangedComponents = new Set<string>();
+    let layersTableChanged = false;
+    if (changedSpecs.length > 0 && effectiveModel !== undefined) {
+      const { parseSpec } = await import("../spec/grammar.ts");
+      const bySpec = new Map(effectiveModel.components.map((c) => [c.specPath, c]));
+      for (const specFile of changedSpecs) {
+        const comp = bySpec.get(specFile);
+        if (comp === undefined) continue;
+        let headText: string | undefined;
+        try {
+          const res = await run("git", ["show", `HEAD:./${specFile}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
+          headText = res.stdout;
+        } catch {
+          headText = undefined;
+        }
+        if (headText === undefined) {
+          // Brand-new component spec (not at HEAD): can introduce new cycles, layer, or surface rules.
+          newSpecComponents.add(comp.folder);
+          if (effectiveModel.entry !== undefined && comp.folder === effectiveModel.entry && (effectiveModel.layers?.length ?? 0) > 0) {
+            layersTableChanged = true;
+          }
+          continue;
+        }
+        const nowParsed = parseSpec(readProjectText(join(root, specFile), "spec"), specFile);
+        const headParsed = parseSpec(headText, specFile);
+        if (JSON.stringify(nowParsed.exposes ?? null) !== JSON.stringify(headParsed.exposes ?? null)) {
+          exposesChangedComponents.add(comp.folder);
+        }
+        if (nowParsed.layer !== headParsed.layer) {
+          layerChangedComponents.add(comp.folder);
+        }
+        if (
+          effectiveModel.entry !== undefined &&
+          comp.folder === effectiveModel.entry &&
+          JSON.stringify(nowParsed.layers ?? null) !== JSON.stringify(headParsed.layers ?? null)
+        ) {
+          layersTableChanged = true;
+        }
+      }
+    }
+    const specTriggers = (f: { kind: string; fromComponent: string; toComponent: string }): boolean => {
+      if (newSpecComponents.has(f.fromComponent) || newSpecComponents.has(f.toComponent)) return true;
+      if (f.kind === "surface") return exposesChangedComponents.has(f.toComponent);
+      if (f.kind === "layer") return layersTableChanged || layerChangedComponents.has(f.fromComponent) || layerChangedComponents.has(f.toComponent);
+      return false;
+    };
+    const active = report.findings.filter((f) => !f.baselined && (changedSet.has(f.fromFile) || specTriggers(f)));
     if (active.length === 0) return { text: "", owed: 0 };
 
     // When a project has no recorded boundary baseline yet, pre-existing imports already committed at HEAD stay advisory
-    // so upgrading never refuses an unrelated edit in a legacy file; newly added violating imports still refuse.
+    // so upgrading never refuses an unrelated edit in a legacy file; newly added violating imports (or imports made
+    // illegal by a spec edit to exposes:/layer:/## layers) still refuse.
     const headImportsByFile = new Map<string, Set<string> | undefined>();
     const importedAtHead = async (file: string): Promise<Set<string> | undefined> => {
       if (headImportsByFile.has(file)) return headImportsByFile.get(file);
@@ -705,7 +759,7 @@ export async function boundaryStopText(root: string, changed: readonly string[],
         return undefined;
       }
       try {
-        const res = await run("git", ["show", `HEAD:${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
+        const res = await run("git", ["show", `HEAD:./${file}`], { cwd: root, maxBuffer: GIT_LISTING_LIMIT });
         const targets = new Set(importsOf(root, file, res.stdout, lang).map((i) => i.module));
         headImportsByFile.set(file, targets);
         return targets;
@@ -719,7 +773,7 @@ export async function boundaryStopText(root: string, changed: readonly string[],
     let owed = 0;
     for (const f of active) {
       const wall = excusedBy(walls, [f.fromFile, f.toFile, f.key]);
-      const preExisting = report.baseline === undefined && (await importedAtHead(f.fromFile))?.has(f.toFile) === true;
+      const preExisting = !specTriggers(f) && report.baseline === undefined && (await importedAtHead(f.fromFile))?.has(f.toFile) === true;
       lines.push(`  [${f.kind}] ${f.fromFile} -> ${f.toFile}: ${f.detail}`);
       lines.push(`    ${f.guidance}`);
       if (wall !== undefined) {
@@ -738,14 +792,13 @@ export async function boundaryStopText(root: string, changed: readonly string[],
   }
 }
 
-/** Compact orient line describing declared layers and exposed surfaces when present (reads already-loaded model only). */
+/** Compact orient line describing declared layers/surfaces, or adoption guidance for multi-component repos without them (reads cached summary only). */
 export async function boundaryBlock(root: string): Promise<string> {
   const held = specModelOrNull(root);
-  if ("error" in held) return "";
-  if ((held.layers?.length ?? 0) === 0 && !held.components.some((c) => (c.exposes?.length ?? 0) > 0)) return "";
+  if ("error" in held || held.components.length < 2) return "";
   try {
-    const { boundaryOrientText } = await import("../economy/boundaries.ts");
-    return boundaryOrientText(held);
+    const { boundaryOrientText, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    return boundaryOrientText(held, loadBoundaryCache(root));
   } catch {
     return "";
   }
@@ -859,11 +912,6 @@ function keepProjectFilesOf(root: string, files: readonly string[]): string[] {
   if (files.length === 0) return [];
   const own = keepProjectFiles(root, files);
   return files.filter((f) => own.has(f));
-}
-
-/** Compatibility for a caller asking about one ordinary edit; patch-aware callers use every path. */
-export function writtenFile(root: string, input: HookInput): string | undefined {
-  return writtenFiles(root,input)[0];
 }
 
 /**
@@ -1773,7 +1821,7 @@ export const boundariesContributor: HookContributor = {
   id: "boundaries",
   events: ["SessionStart", ...TOOL_EVENT_LIST, ...STOP_EVENT_LIST],
   enforces: true,
-  priority: { PostToolUse: -1 },
+  priority: { SessionStart: -1, PostToolUse: -1 },
   async run(ctx) {
     if (ctx.event === "SessionStart") {
       await startParsers();
@@ -2328,9 +2376,9 @@ async function keepMirrorsFromModel(root: string): Promise<void> {
 
 /** Run one event. `input` is the parsed stdin the host sent; `root` defaults to its cwd. */
 export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: string, options: HookOptions = {}): Promise<HookResult> {
-  // One spec model per event, shared by every part of its answer; the body stays inside runHook, the chokepoint for its exit codes.
-  const outer = eventModels;
-  eventModels = new Map();
+  // One isolated spec-model cache per event via AsyncLocalStorage so overlapping calls never clobber each other;
+  // the body stays inside runHook, the chokepoint for its exit codes.
+  return eventModelsStore.run(new Map(), async () => {
   // The work this call does is counted in its own scope (work-meter.ts), which a test reads once the call returns.
   const work = openWork();
   const began = options.startedAt ?? Date.now();
@@ -2349,7 +2397,6 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     }
     return timed(await answer());
   } finally {
-    eventModels = outer;
     closeWork(work);
   }
 
@@ -2486,7 +2533,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
       cli: () => (cachedCli ??= cliName(root)),
       model: () => specModelOrNull(root),
       invalidateModel: () => {
-        eventModels?.delete(root);
+        eventModelsStore.getStore()?.delete(root);
       },
       hasContributor: (id: string) => contributorIds.has(id),
       reportChangedFailure: (failure: string, note: string) => {
@@ -2527,6 +2574,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
               ? perCapMs
               : undefined;
 
+      const contribStart = Date.now();
       let res;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -2535,20 +2583,31 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
           controller.abort(err);
           throw err;
         }
-        const task = Promise.resolve(contributor.run(ctx));
-        res =
-          effectiveTimeoutMs !== undefined
-            ? await Promise.race([
-                task,
-                new Promise<never>((_, reject) => {
-                  timer = setTimeout(() => {
-                    const err = new Error(`timed out after ${effectiveTimeoutMs}ms`);
-                    controller.abort(err);
-                    reject(err);
-                  }, effectiveTimeoutMs);
-                }),
-              ])
-            : await task;
+        if (effectiveTimeoutMs !== undefined) {
+          const timeoutRace = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              const err = new Error(`timed out after ${effectiveTimeoutMs}ms`);
+              controller.abort(err);
+              reject(err);
+            }, effectiveTimeoutMs);
+          });
+          const task = Promise.resolve().then(() => contributor.run(ctx));
+          res = await Promise.race([task, timeoutRace]);
+        } else {
+          res = await contributor.run(ctx);
+        }
+        // Catch synchronous (or tight-loop) contributors that overrun the deadline before the event loop can fire setTimeout.
+        const now = Date.now();
+        if (deadlineAt !== undefined && now > deadlineAt) {
+          const err = new Error(`hook deadline exceeded (${deadlineMs}ms)`);
+          controller.abort(err);
+          throw err;
+        }
+        if (perCapMs !== undefined && perCapMs > 0 && now - contribStart > perCapMs) {
+          const err = new Error(`timed out after ${perCapMs}ms`);
+          controller.abort(err);
+          throw err;
+        }
       } catch (error) {
         if (isParsersNotStarted(error)) throw error;
         // Isolate a failing or timing-out contributor so other contributors still run.
@@ -2659,6 +2718,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     const voice = readHookVoice(root, event);
     return runContributors(options.contributors ?? DEFAULT_CONTRIBUTORS, root, host, voice);
   }
+  });
 }
 
 /** Read and parse the event JSON the host writes to stdin; an empty or malformed stdin is an empty event. */

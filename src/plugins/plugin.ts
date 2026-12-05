@@ -359,8 +359,3 @@ export interface PluginTag {
 export function tagOf(plugin: LoadedPlugin): PluginTag {
   return { name: plugin.name, version: plugin.version };
 }
-
-/** The reason a reading gives for a language a plugin provides without the slot it scans by. */
-export function slotNotRead(language: string, plugin: string, slot: SyntaxSlot): string {
-  return `not read for ${language}: plugin ${plugin} supplies no ${slot} table`;
-}

@@ -318,7 +318,7 @@ export function workflowText(plan: CiPlan): string {
       ? "# Mode comment: findings never fail the job; one comment on the pull request carries the report and is updated on every push. The job fails only when Coherence itself did not finish."
       : "# Mode fail: the check fails on a spec problem (spec --check) or a structural defect (the chokepoint run).",
   );
-  if (plan.projects !== undefined) add(`# The registry at the repository top lists ${plan.projects.length === 1 ? "one project" : `${plan.projects.length} projects`}: both commands run at the top and cover each one.`);
+  if (plan.projects !== undefined) add(`# The registry at the repository top lists ${plan.projects.length === 1 ? "one project" : `${plan.projects.length} projects`}: each command runs at the top and covers each one.`);
   add(
     "name: Coherence",
     "",
@@ -372,11 +372,17 @@ export function workflowText(plan: CiPlan): string {
       ...where,
       `        run: ${cli} spec --check`,
       "",
-      "      # Every chokepoint graded in process; a bypass, a missing chokepoint or an instrument that never answered fails the run.",
+      "      # Component cycles, declared layers, and exposed surfaces; any unbaselined finding fails the run.",
+      "      - name: Boundaries",
+      "        if: ${{ !cancelled() }}",
+      ...where,
+      `        run: ${cli} boundaries --check`,
+      "",
+      "      # Every chokepoint graded in process; a bypass, a missing chokepoint, an unchecked chokepoint or an instrument that never answered fails the run.",
       "      - name: Chokepoints",
       "        if: ${{ !cancelled() }}",
       ...where,
-      `        run: ${cli} run --form chokepoint --no-server --session "ci-\${{ github.run_id }}" --agent ci`,
+      `        run: ${cli} run --form chokepoint --no-server --fail-on-not-run --session "ci-\${{ github.run_id }}" --agent ci`,
     );
     return lines.join("\n") + "\n";
   }
@@ -385,6 +391,10 @@ export function workflowText(plan: CiPlan): string {
     "      - name: Spec check",
     ...where,
     `        run: ${cli} spec --check || [ $? -eq 1 ]`,
+    "",
+    "      - name: Boundaries",
+    ...where,
+    `        run: ${cli} boundaries --check || [ $? -eq 1 ]`,
     "",
     "      - name: Chokepoints",
     ...where,

@@ -92,7 +92,13 @@ test("ci install writes the fail mode for npm: spec --check and the chokepoint r
   assert.match(text, /- uses: actions\/setup-node@[0-9a-f]{40} # v\d/);
   for (const line of text.split("\n").filter((l) => /^\s*- uses: /.test(l))) assert.match(line, /@[0-9a-f]{40} # v\d/, `every action pinned by commit: ${line}`);
   assert.doesNotMatch(text, /pnpm/);
-  assert.deepEqual(runs(text), ["npm ci", "npx --no -- coherence spec --check", 'npx --no -- coherence run --form chokepoint --no-server --session "ci-${{ github.run_id }}" --agent ci']);
+  assert.deepEqual(runs(text), [
+    "npm ci",
+    "npx --no -- coherence spec --check",
+    "npx --no -- coherence boundaries --check",
+    'npx --no -- coherence run --form chokepoint --no-server --fail-on-not-run --session "ci-${{ github.run_id }}" --agent ci',
+  ]);
+  assert.match(text, /- name: Boundaries\n {8}if: \$\{\{ !cancelled\(\) \}\}\n/, "boundaries are checked even when the spec check failed");
   assert.match(text, /- name: Chokepoints\n {8}if: \$\{\{ !cancelled\(\) \}\}\n/, "the chokepoints are checked even when the spec check failed");
   assert.doesNotMatch(text, /working-directory/, "a project at the top runs there");
 });
@@ -114,13 +120,14 @@ test("ci install writes the comment mode for pnpm: findings never fail the job, 
   const steps = runs(text);
   assert.equal(steps[0], "pnpm install --frozen-lockfile");
   assert.equal(steps[1], "pnpm exec coherence spec --check || [ $? -eq 1 ]", "a spec problem is a finding; any other exit breaks the job");
-  assert.equal(steps[2], 'pnpm exec coherence run --form chokepoint --no-server --session "ci-${{ github.run_id }}" --agent ci || [ $? -eq 1 ]');
-  assert.match(steps[3]!, /pnpm exec coherence ci report --session "ci-\$\{\{ github.run_id \}\}" > "\$RUNNER_TEMP\/coherence-report.md" \|\| status=\$\?/);
-  assert.match(steps[3]!, />> "\$GITHUB_STEP_SUMMARY"\nexit "\$status"$/, "the report reaches the job summary, then its exit stands");
-  assert.ok(steps[4]!.includes(`startswith("${REPORT_MARKER}")`), "the comment is found by the report's marker");
-  assert.match(steps[4]!, /gh api --method PATCH "repos\/\$REPO\/issues\/comments\/\$id" -F body=@"\$body"/, "an existing comment is updated in place");
-  assert.match(steps[4]!, /gh api --method POST "repos\/\$REPO\/issues\/\$PR\/comments" -F body=@"\$body"/);
-  assert.match(steps[4]!, /::warning::.*fork/, "a read-only token is said, never silent");
+  assert.equal(steps[2], "pnpm exec coherence boundaries --check || [ $? -eq 1 ]", "a boundary finding is carried by the report");
+  assert.equal(steps[3], 'pnpm exec coherence run --form chokepoint --no-server --session "ci-${{ github.run_id }}" --agent ci || [ $? -eq 1 ]');
+  assert.match(steps[4]!, /pnpm exec coherence ci report --session "ci-\$\{\{ github.run_id \}\}" > "\$RUNNER_TEMP\/coherence-report.md" \|\| status=\$\?/);
+  assert.match(steps[4]!, />> "\$GITHUB_STEP_SUMMARY"\nexit "\$status"$/, "the report reaches the job summary, then its exit stands");
+  assert.ok(steps[5]!.includes(`startswith("${REPORT_MARKER}")`), "the comment is found by the report's marker");
+  assert.match(steps[5]!, /gh api --method PATCH "repos\/\$REPO\/issues\/comments\/\$id" -F body=@"\$body"/, "an existing comment is updated in place");
+  assert.match(steps[5]!, /gh api --method POST "repos\/\$REPO\/issues\/\$PR\/comments" -F body=@"\$body"/);
+  assert.match(steps[5]!, /::warning::.*fork/, "a read-only token is said, never silent");
   assert.match(text, /GH_TOKEN: \$\{\{ github\.token \}\}/);
 
   const declared = repository({ "package.json": JSON.stringify({ name: "x", packageManager: "pnpm@10.18.0", devDependencies: { "@posthog/coherence": "^1.6.0" } }), "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" });
@@ -151,7 +158,16 @@ test("ci install sets up Bun for a bun lockfile: Bun beside the Node.js the CLI 
   assertWellFormed(text);
   assert.match(text, /- uses: oven-sh\/setup-bun@[0-9a-f]{40} # v\d.*\n {8}with:\n {10}bun-version: latest\n/, "no packageManager: the newest Bun, which reads every lockfile an older one wrote");
   assert.match(text, /- uses: actions\/setup-node@[0-9a-f]{40} # v\d.*\n {8}with:\n {10}node-version: "22"\n/, "the CLI runs on Node.js, which Bun does not bring");
-  assert.deepEqual(runs(text), ["bun install --frozen-lockfile", "npx --no -- coherence spec --check", 'npx --no -- coherence run --form chokepoint --no-server --session "ci-${{ github.run_id }}" --agent ci'], "the installed Coherence through Node.js, never one fetched, whatever the Bun");
+  assert.deepEqual(
+    runs(text),
+    [
+      "bun install --frozen-lockfile",
+      "npx --no -- coherence spec --check",
+      "npx --no -- coherence boundaries --check",
+      'npx --no -- coherence run --form chokepoint --no-server --fail-on-not-run --session "ci-${{ github.run_id }}" --agent ci',
+    ],
+    "the installed Coherence through Node.js, never one fetched, whatever the Bun",
+  );
   assert.doesNotMatch(text, /npm ci|pnpm|bunx/);
 
   for (const declares of [{ packageManager: "bun@1.4.2" }, { engines: { bun: "1.1.45" } }]) {
@@ -193,14 +209,14 @@ test("ci install runs a registry's check at the repository top, covering every l
   assert.deepEqual(fromLeaf.projects, ["products/a", "products/b"]);
   const text = workflowText(fromLeaf);
   assert.doesNotMatch(text, /working-directory/);
-  assert.match(text, /# The registry at the repository top lists 2 projects: both commands run at the top and cover each one\./);
+  assert.match(text, /# The registry at the repository top lists 2 projects: each command runs at the top and covers each one\./);
 
   const nested = repository({ "package.json": ADOPTER_PACKAGE, "package-lock.json": "{}\n", ".nvmrc": "22\n", "apps/web/coherence.config.json": "{}\n" });
   const plan = planWorkflow(join(nested, "apps/web"), "github", "fail");
   assert.equal(plan.workdir, "apps/web");
   assert.equal(plan.installDir, ".");
   const nestedText = workflowText(plan);
-  assert.equal(nestedText.match(/working-directory: apps\/web/g)?.length, 2, "both checks run in the project's folder");
+  assert.equal(nestedText.match(/working-directory: apps\/web/g)?.length, 3, "spec, boundaries, and chokepoints run in the project's folder");
   assert.match(nestedText, /node-version-file: \.nvmrc/, "the project's own Node.js version file is used");
 
   const topless = repository({ "package.json": ADOPTER_PACKAGE, "products/a/package-lock.json": "{}\n", "coherence.config.json": JSON.stringify({ projects: ["products/a"] }) });
@@ -629,4 +645,35 @@ test("ci report counts the undeclared entrances beneath the findings as the norm
   } finally {
     remove();
   }
+});
+
+test("ci report surfaces component boundary findings and boundaries --check covers registry projects", async () => {
+  const top = repository({
+    "coherence.config.json": JSON.stringify({ projects: ["products/a", "products/b"], language: "typescript" }),
+    "products/a/A.spec.md": "# a\n\nRoot.\n\n## layers\n- core: bottom\n- app -> core: top\n\n## invariants\n",
+    "products/a/src/core/Core.spec.md": "# Core\n\nCore.\nlayer: core\nexposes: api.ts\n\n## invariants\n",
+    "products/a/src/core/api.ts": "export const API = 1;\n",
+    "products/a/src/core/internal.ts": "export const SECRET = 2;\n",
+    "products/a/src/app/App.spec.md": "# App\n\nApp.\nlayer: app\n\n## invariants\n",
+    "products/a/src/app/main.ts": 'import { SECRET } from "../core/internal.ts";\nexport const M = SECRET;\n',
+    "products/b/B.spec.md": "# b\n\nClean.\n\n## invariants\n",
+    "products/b/src/ok.ts": "export const OK = 1;\n",
+  });
+  const a = join(top, "products/a");
+  const b = join(top, "products/b");
+  appendRun(a, record("ci-b", []));
+  appendRun(b, record("ci-b", []));
+
+  const report = await buildReport(top, "ci-b", async () => ({ gaps: [] }));
+  assert.deepEqual(report.unfinished, []);
+  assert.match(report.markdown, /🧱 1 boundary finding/);
+  assert.match(report.markdown, /\*\*🧱 Component boundary findings \(1\)\*\*/);
+  assert.match(report.markdown, /\[surface\] `src\/app\/main\.ts -> src\/core\/internal\.ts`/);
+
+  const { boundariesCommand } = await import("../economy/boundaries.ts");
+  const cap = capture(top);
+  const code = boundariesCommand(["--check"], cap.io);
+  assert.equal(code, 1, "boundaries --check at registry top exits 1 when a listed project has boundary findings");
+  assert.match(cap.out.join("\n"), /project products\/a:/);
+  assert.match(cap.out.join("\n"), /src\/core\/internal\.ts/);
 });

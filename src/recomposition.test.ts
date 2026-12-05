@@ -738,3 +738,85 @@ test("standalone --json CLI verbs return structured JSON and mirrors advice neve
     assert.match(data.error ?? "", /restatements\.advice\.off/);
   }
 });
+
+test("composable hook runner isolates spec snapshots across overlapping calls and enforces deadlines on synchronous contributors", async () => {
+  const root = scratch("hook-isolation-deadline");
+  write(root, "coherence.config.json", JSON.stringify({ language: "typescript" }));
+  write(root, "Root.spec.md", "# Alpha\n\nFirst snapshot.\n\n## invariants\n");
+
+  // 1. Overlapping concurrent calls must keep isolated AsyncLocalStorage spec caches.
+  let releaseFirst!: () => void;
+  const firstEntered = new Promise<void>((r) => {
+    releaseFirst = r;
+  });
+  let letFirstContinue!: () => void;
+  const firstHold = new Promise<void>((r) => {
+    letFirstContinue = r;
+  });
+
+  const seenFirst: string[] = [];
+  const seenSecond: string[] = [];
+
+  const runnerA = createHookRunner([
+    {
+      id: "reader-a",
+      events: ["PreToolUse"],
+      async run(ctx) {
+        const before = ctx.model();
+        assert.ok(!("error" in before));
+        seenFirst.push(before.components[0]!.name);
+        releaseFirst();
+        await firstHold;
+        const after = ctx.model();
+        assert.ok(!("error" in after));
+        seenFirst.push(after.components[0]!.name);
+        return { context: "a-ok" };
+      },
+    },
+  ]);
+
+  const runnerB = createHookRunner([
+    {
+      id: "reader-b",
+      events: ["PreToolUse"],
+      run(ctx) {
+        const m = ctx.model();
+        assert.ok(!("error" in m));
+        seenSecond.push(m.components[0]!.name);
+        return { context: "b-ok" };
+      },
+    },
+  ]);
+
+  const callA = runnerA("PreToolUse", { cwd: root, session_id: "s-a" }, root);
+  await firstEntered;
+  // Mutate the spec on disk and run call B concurrently while call A is suspended.
+  write(root, "Root.spec.md", "# Beta\n\nSecond snapshot.\n\n## invariants\n");
+  const resB = await runnerB("PreToolUse", { cwd: root, session_id: "s-b" }, root);
+  letFirstContinue();
+  const resA = await callA;
+
+  assert.equal(resA.exit, 0);
+  assert.equal(resB.exit, 0);
+  assert.deepEqual(seenFirst, ["Alpha", "Alpha"], "call A must keep its own spec snapshot across an overlapping call");
+  assert.deepEqual(seenSecond, ["Beta"], "call B must load its own fresh spec snapshot");
+
+  // 2. Synchronous enforcing contributor that overruns deadlineMs fails closed at SubagentStop (exit 2).
+  const syncOverrun = createHookRunner([
+    {
+      id: "sync-enforcer",
+      events: ["SubagentStop"],
+      enforces: true,
+      run() {
+        const until = Date.now() + 25;
+        while (Date.now() < until) {
+          // Busy-wait synchronously past the 10ms deadline.
+        }
+        return {};
+      },
+    },
+  ]);
+  const overrun = await syncOverrun("SubagentStop", { cwd: root, session_id: "s-sync", agent_type: "subagent" }, root, { deadlineMs: 10 });
+  assert.equal(overrun.exit, 2, `synchronous enforcing overrun must fail closed: ${overrun.stderr}`);
+  assert.match(overrun.stderr, /hook deadline exceeded \(10ms\)/);
+});

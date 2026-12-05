@@ -183,10 +183,6 @@ export function ownerOf(value: string, packages?: ReadonlySet<string>, platform?
   return undefined;
 }
 
-export function ownedOutside(value: string, packages?: ReadonlySet<string>, platform?: ReadonlySet<string>): boolean {
-  return ownerOf(value, packages, platform) !== undefined;
-}
-
 /** Prose: five or more words, four or more spaces between them; counted in one pass, as a pattern with nested repeats backtracks over a long value without spaces. */
 const PROSE = { test: (value: string): boolean => (value.match(/\S+/g)?.length ?? 0) >= 5 };
 /** Strings another party defines: URLs and schemes, MIME types, the language server protocol's methods, git commands, markup. */
@@ -194,11 +190,6 @@ const VOCABULARY = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|node|data|file|mailto):
 /** A member that names a file extension: a language's fact. */
 const EXTENSION = /^\.[a-z0-9]{1,6}$/;
 const IDENTIFIER = /^[A-Za-z_$][\w$]*/;
-
-/** Whether a value is left out before any site is weighed: the compiler holds it (a member of a string-literal type), or another party defines it. */
-export function excludedValue(value: string, typed: ReadonlySet<string>, packages?: ReadonlySet<string>, platform?: ReadonlySet<string>): boolean {
-  return typed.has(value) || ownedOutside(value, packages, platform);
-}
 
 /** Utility types whose object is keyed by its members (`Record<Kind, …>`), never a record of fields. */
 const KEYED = new Set(["Record", "Partial", "Required", "Readonly", "Pick", "Omit"]);

@@ -75,11 +75,6 @@ export function languagesRead(languages: readonly Language[], unread: ReadonlyMa
   };
 }
 
-/** Every declared language read. */
-export function allLanguagesRead(config: DeclaredLanguages): LanguagesRead {
-  return languagesRead(config.languages, new Map(), unscannedOf(config));
-}
-
 /**
  * Why a reading that scans a language's text (declarations, imports, entrance
  * rules) does not read the language, or undefined when it reads it: a

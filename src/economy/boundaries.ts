@@ -18,8 +18,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { registryOf } from "../adapters/project-config.ts";
 import { configIgnore } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
@@ -139,6 +140,9 @@ export interface BoundaryCache {
   components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
   componentImports: Record<string, string[]>;
   baseline: string[];
+  cycles?: number;
+  unbaselined?: number;
+  gravityWells?: number;
 }
 
 export function findingKey(kind: BoundaryFindingKind, fromFile: string, toFile: string): string {
@@ -740,6 +744,9 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
       components,
       componentImports: reliance,
       baseline: baseline === undefined ? [] : [...baseline.keys].sort(),
+      cycles: cycles.length,
+      unbaselined,
+      gravityWells: gravityWells.length,
     };
     writeBoundaryCache(root, cache);
   }
@@ -837,11 +844,27 @@ export function ensureBoundaryCache(rootGiven: string): BoundaryCache | undefine
   return refreshBoundaryCache(root);
 }
 
-/** Compact orient line naming declared layers / exposed surfaces so sessions steer cleanly from turn 1. */
-export function boundaryOrientText(model: SpecModel): string {
+/** Compact orient line naming declared layers/surfaces, or adoption guidance when a multi-component project declares none yet. */
+export function boundaryOrientText(model: SpecModel, cache?: BoundaryCache): string {
+  if (model.components.length < 2) return "";
   const layers = model.layers ?? [];
   const exposed = model.components.filter((c) => c.exposes !== undefined && c.exposes.length > 0);
-  if (layers.length === 0 && exposed.length === 0) return "";
+  if (layers.length === 0 && exposed.length === 0) {
+    const summary: string[] = [`${model.components.length} components`];
+    if (cache?.cycles !== undefined) {
+      if (cache.cycles > 0) {
+        const count = cache.unbaselined !== undefined && cache.unbaselined > 0 ? ` (${cache.unbaselined} unbaselined finding${cache.unbaselined === 1 ? "" : "s"})` : "";
+        summary.push(`${cache.cycles} component cycle${cache.cycles === 1 ? "" : "s"}${count}`);
+      } else {
+        summary.push("acyclic");
+      }
+    }
+    if (cache?.gravityWells !== undefined && cache.gravityWells > 0) {
+      summary.push(`${cache.gravityWells} gravity well${cache.gravityWells === 1 ? "" : "s"}`);
+    }
+    const baselineHint = cache?.unbaselined !== undefined && cache.unbaselined > 0 ? " (`boundaries baseline` freezes legacy coupling)" : "";
+    return `Boundaries: ${summary.join(", ")}; no ## layers or exposes: declared yet. Run \`boundaries\` to inspect cycles, gravity wells, and split clusters${baselineHint}; declare \`## layers\` in the entry spec, \`layer:\` on components, and \`exposes:\` to enforce architecture.\n`;
+  }
   const parts: string[] = [];
   if (layers.length > 0) {
     const order = layers.map((l) => (l.allows.length === 0 ? l.name : `${l.name}->${l.allows.join(",")}`)).join("; ");
@@ -850,6 +873,9 @@ export function boundaryOrientText(model: SpecModel): string {
   if (exposed.length > 0) {
     const sample = exposed.slice(0, 6).map((c) => `${c.folder} (${c.exposes!.join(", ")})`).join("; ");
     parts.push(`exposed surfaces: ${sample}${exposed.length > 6 ? `, +${exposed.length - 6}` : ""}`);
+  }
+  if (cache?.unbaselined !== undefined && cache.unbaselined > 0) {
+    parts.push(`${cache.unbaselined} unbaselined finding${cache.unbaselined === 1 ? "" : "s"} (run \`boundaries\`)`);
   }
   return `Boundaries: ${parts.join(" | ")}. Component cycles and upward/internal imports are refused at subagent stop.\n`;
 }
@@ -1098,6 +1124,30 @@ export function boundariesCommand(argv: string[], io: Io): number {
   if (json && check) {
     io.err("boundaries: --json or --check, not both");
     return 64;
+  }
+  const realRoot = (() => {
+    try {
+      return realpathSync(io.cwd);
+    } catch {
+      return resolve(io.cwd);
+    }
+  })();
+  const registry = registryOf(io.cwd);
+  if (registry !== undefined && registry.top === realRoot && !registry.leaves.includes(registry.top)) {
+    const reports: { project: string; report: BoundaryReport }[] = [];
+    let exit = 0;
+    for (const leaf of registry.leaves) {
+      const name = relative(registry.top, leaf).split(sep).join("/") || ".";
+      const report = analyzeBoundaries(leaf, { raw });
+      if (report.unbaselined > 0) exit = 1;
+      reports.push({ project: name, report });
+      if (!json) {
+        io.out(`project ${name}:`);
+        io.out(formatBoundaries(report).replace(/^/gm, "  "));
+      }
+    }
+    if (json) io.out(JSON.stringify(reports, null, 2));
+    return exit;
   }
   const report = analyzeBoundaries(io.cwd, { raw });
   if (json) io.out(JSON.stringify(report, null, 2));
