@@ -1,18 +1,22 @@
 /**
  * Structural monotonicity and plugin-worker chokepoint tests for `src/lifecycle/`:
- * 1. Every custom plugin execution in `src/lifecycle/` routes through `plugin-worker.ts`
- *    (no direct, aliased, namespace, or dynamic import/call of plugin loaders or
- *    plugin-dispatching mirrors/invoke functions outside the worker).
+ * 1. Every custom plugin execution in `src/lifecycle/` routes through `plugin-worker.ts`:
+ *    no lifecycle module outside `plugin-worker.ts` may import, re-export, or call
+ *    any plugin-loading or plugin-dispatching function (`moduleOf`, `moduleSyncOf`,
+ *    `invokePlugin`, `invokePluginSync`, `readMirrors`, `adviceFor`,
+ *    `adviceForProvider`, `sessionAdvice`, `analyzeBoundaries`,
+ *    `computeBoundaryDelta`, `checkBoundaryWrites`, `hubContextForSession`,
+ *    `refreshBoundaryCache`, `ensureBoundaryCache`) via static, aliased, namespace,
+ *    re-export, dynamic `import()`, or `import().then(...)` forms. Built-in fallbacks
+ *    must call the `*Core` variants that never invoke project plugins.
  * 2. Tool-hook timeout benching (`isPluginBenched`) never suppresses `Stop` or `SubagentStop`,
- *    enforced via pure AST guard analysis (no regexes), and no `try/catch` around
- *    `callPluginWorker` silently swallows plugin failures.
- * 3. Self-tests prove the AST checkers catch aliased imports, namespace imports,
- *    dynamic imports, inverted guards (`!TOOL_HOOKS.has(...)`), and bare `catch {}`.
- * 4. Cold-process custom-plugin parity: running `PostToolUse` (both unbenched with no cache,
- *    and genuinely benched via `recordPluginTimeout`) and `SubagentStop` (with the same
- *    pre-benched session) in fresh processes without eager parser startup produces zero
- *    `COHERENCE_PARSERS_NOT_STARTED` misses, skips benched tool hooks, and still refuses
- *    at `SubagentStop`.
+ *    enforced via pure AST guard analysis (supporting both positive guards and
+ *    preceding early-return guards), and no `try/catch` around `callPluginWorker`
+ *    silently swallows failures (including `catch (e) { void e; }`).
+ * 3. `mirrorsDelta` worker tests prove custom `provides: { mirrors: true }` plugins
+ *    execute inside the worker and synchronous infinite loops are preempted.
+ * 4. Cold-process custom-plugin parity proves benched `PostToolUse` skips tool hooks
+ *    while `SubagentStop` still enforces and refuses without eager `startParsers()`.
  */
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
@@ -23,14 +27,16 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import ts from "typescript";
+import { readEnforcementConfig } from "../records/index.ts";
 import { isPluginBenched, PLUGIN_TIMEOUT_BENCH_THRESHOLD, recordPluginTimeout } from "./plugin-hooks.ts";
+import { activeWorkerPlugins, callPluginWorker } from "./plugin-runner.ts";
 
 const execFileAsync = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
 const LIFECYCLE_DIR = HERE;
 
-/** Real exported plugin-executing loaders/dispatchers forbidden in `src/lifecycle/` outside `plugin-worker.ts`. */
+/** Every plugin-loading or plugin-dispatching function forbidden in `src/lifecycle/` outside `plugin-worker.ts`. */
 const FORBIDDEN_LOADERS = new Set([
   "moduleOf",
   "moduleSyncOf",
@@ -39,6 +45,13 @@ const FORBIDDEN_LOADERS = new Set([
   "readMirrors",
   "adviceFor",
   "adviceForProvider",
+  "sessionAdvice",
+  "analyzeBoundaries",
+  "computeBoundaryDelta",
+  "checkBoundaryWrites",
+  "hubContextForSession",
+  "refreshBoundaryCache",
+  "ensureBoundaryCache",
 ]);
 
 const ALLOWED_TOOL_BENCH_FNS = new Set([
@@ -103,13 +116,21 @@ function containsCallTo(node: ts.Node, calleeName: string): boolean {
   return found;
 }
 
-function referencesIdentifier(node: ts.Node, name: string): boolean {
-  let found = false;
-  walkAst(node, (n) => {
-    if (found) return;
-    if (ts.isIdentifier(n) && n.text === name) found = true;
+/** True iff `name` is meaningfully used inside `block` (not just `void e;` or bare `e;`). */
+function meaningfullyUsesError(block: ts.Block, name: string): boolean {
+  let used = false;
+  const isNoOpUse = (id: ts.Identifier): boolean => {
+    let cur: ts.Node = id;
+    while (cur.parent !== undefined && (ts.isParenthesizedExpression(cur.parent) || ts.isVoidExpression(cur.parent))) {
+      cur = cur.parent;
+    }
+    return cur.parent !== undefined && ts.isExpressionStatement(cur.parent);
+  };
+  walkAst(block, (n) => {
+    if (used) return;
+    if (ts.isIdentifier(n) && n.text === name && !isNoOpUse(n)) used = true;
   });
-  return found;
+  return used;
 }
 
 /** True iff `expr` is a positive (non-negated) `isToolEvent` or `TOOL_HOOKS.has(...)` check, or a conjunction containing one. */
@@ -131,12 +152,28 @@ function isPositiveToolEventCondition(expr: ts.Expression): boolean {
   return false;
 }
 
-/** Pure AST check: `callNode` must execute only when a positive `isToolEvent` or `TOOL_HOOKS.has(...)` guard holds. */
+/** True iff `expr` is `!isToolEvent` or `!TOOL_HOOKS.has(...)` (for early-return guards). */
+function isNegatedToolEventCondition(expr: ts.Expression): boolean {
+  const inner = unwrapParens(expr);
+  if (ts.isPrefixUnaryExpression(inner) && inner.operator === ts.SyntaxKind.ExclamationToken) {
+    return isPositiveToolEventCondition(inner.operand);
+  }
+  return false;
+}
+
+function statementAlwaysExits(stmt: ts.Statement): boolean {
+  if (ts.isReturnStatement(stmt) || ts.isContinueStatement(stmt) || ts.isBreakStatement(stmt) || ts.isThrowStatement(stmt)) return true;
+  if (ts.isBlock(stmt) && stmt.statements.length > 0) {
+    return stmt.statements.some((s) => statementAlwaysExits(s));
+  }
+  return false;
+}
+
+/** Pure AST check: `callNode` executes only under a positive `isToolEvent`/`TOOL_HOOKS.has(...)` guard or after an early-return `if (!TOOL_HOOKS.has(...)) return/continue;`. */
 function isGuardedByPositiveToolEvent(callNode: ts.CallExpression): boolean {
   let child: ts.Node = callNode;
   let cur: ts.Node | undefined = callNode.parent;
   while (cur !== undefined) {
-    // Negating or inverting the call expression itself breaks any positive conjunction guard inside it.
     if (ts.isBinaryExpression(cur)) {
       if (cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && cur.right === child) {
         if (isPositiveToolEventCondition(cur.left)) return true;
@@ -145,6 +182,14 @@ function isGuardedByPositiveToolEvent(callNode: ts.CallExpression): boolean {
       if (isPositiveToolEventCondition(cur.expression)) return true;
     } else if (ts.isConditionalExpression(cur) && cur.whenTrue === child) {
       if (isPositiveToolEventCondition(cur.condition)) return true;
+    } else if (ts.isBlock(cur)) {
+      const idx = cur.statements.indexOf(child as ts.Statement);
+      for (let i = 0; i < idx; i++) {
+        const prev = cur.statements[i]!;
+        if (ts.isIfStatement(prev) && prev.elseStatement === undefined && isNegatedToolEventCondition(prev.expression) && statementAlwaysExits(prev.thenStatement)) {
+          return true;
+        }
+      }
     }
     child = cur;
     cur = cur.parent;
@@ -156,7 +201,7 @@ function isDynamicImportCall(node: ts.Node): node is ts.CallExpression {
   return ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
 }
 
-/** Check a single parsed source file for forbidden direct/aliased/namespace/dynamic plugin-loader usage. */
+/** Check a single parsed source file for forbidden direct/aliased/namespace/re-export/dynamic/`import().then` plugin-loader usage. */
 function findPluginChokepointViolations(sf: ts.SourceFile, rel: string): string[] {
   const violations: string[] = [];
   const namespaceBindings = new Set<string>();
@@ -180,7 +225,19 @@ function findPluginChokepointViolations(sf: ts.SourceFile, rel: string): string[
       }
     }
 
-    // 2. Dynamic `import(...)` destructuring or namespace variable binding.
+    // 2. Re-exports (`export { moduleOf } from ...`).
+    if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.exportClause !== undefined && ts.isNamedExports(node.exportClause)) {
+      for (const el of node.exportClause.elements) {
+        if (el.isTypeOnly) continue;
+        const orig = el.propertyName?.text ?? el.name.text;
+        if (FORBIDDEN_LOADERS.has(orig)) {
+          const { line } = sf.getLineAndCharacterOfPosition(el.getStart(sf));
+          violations.push(`${rel}:${line + 1} re-exports plugin loader ${orig} outside plugin-worker.ts`);
+        }
+      }
+    }
+
+    // 3. Dynamic `import(...)` destructuring or namespace variable binding.
     if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
       let init: ts.Expression = unwrapParens(node.initializer);
       if (ts.isAwaitExpression(init)) init = unwrapParens(init.expression);
@@ -199,7 +256,32 @@ function findPluginChokepointViolations(sf: ts.SourceFile, rel: string): string[
       }
     }
 
-    // 3. Direct call `loader(...)`, namespace/dynamic property access `ns.loader`, or `(await import(...)).loader`.
+    // 4. `import(...).then((m) => ...)` or `import(...).then(({ moduleOf }) => ...)`.
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "then" &&
+      isDynamicImportCall(unwrapParens(node.expression.expression)) &&
+      node.arguments.length > 0
+    ) {
+      const cb = unwrapParens(node.arguments[0]!);
+      if ((ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) && cb.parameters.length > 0) {
+        const param = cb.parameters[0]!;
+        if (ts.isObjectBindingPattern(param.name)) {
+          for (const el of param.name.elements) {
+            const prop = el.propertyName !== undefined && ts.isIdentifier(el.propertyName) ? el.propertyName.text : ts.isIdentifier(el.name) ? el.name.text : undefined;
+            if (prop !== undefined && FORBIDDEN_LOADERS.has(prop)) {
+              const { line } = sf.getLineAndCharacterOfPosition(el.getStart(sf));
+              violations.push(`${rel}:${line + 1} dynamically imports plugin loader ${prop} via import().then() outside plugin-worker.ts`);
+            }
+          }
+        } else if (ts.isIdentifier(param.name)) {
+          dynamicImportBindings.add(param.name.text);
+        }
+      }
+    }
+
+    // 5. Direct call `loader(...)`, namespace/dynamic property access `ns.loader`, or `(await import(...)).loader`.
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && FORBIDDEN_LOADERS.has(node.expression.text)) {
       const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
       violations.push(`${rel}:${line + 1} calls ${node.expression.text}() directly outside plugin-worker.ts`);
@@ -241,20 +323,32 @@ function findMonotonicityViolations(sf: ts.SourceFile, rel: string): string[] {
       const varDecl = node.catchClause.variableDeclaration;
       if (varDecl === undefined || !ts.isIdentifier(varDecl.name)) {
         violations.push(`${rel}:${line + 1} catches around callPluginWorker() without binding the error (bare catch swallows plugin failures)`);
-      } else if (!referencesIdentifier(node.catchClause.block, varDecl.name.text)) {
-        violations.push(`${rel}:${line + 1} catches ${varDecl.name.text} around callPluginWorker() without referencing or surfacing it`);
+      } else if (!meaningfullyUsesError(node.catchClause.block, varDecl.name.text)) {
+        violations.push(`${rel}:${line + 1} catches ${varDecl.name.text} around callPluginWorker() without surfacing or propagating it`);
       }
     }
   });
   return violations;
 }
 
-test("AST checker self-test: catches aliased, namespace, and dynamic plugin imports, inverted bench guards, and bare catch blocks", () => {
+test("AST checker self-test: catches aliased, namespace, re-export, dynamic, and import().then() bypasses, analyzeBoundaries on main thread, inverted guards, and void-e swallows", () => {
   const aliased = findPluginChokepointViolations(
     parseSource("synthetic.ts", 'import { moduleOf as loadMod } from "../plugins/registry.ts";\nvoid loadMod;\n'),
     "src/lifecycle/synthetic.ts",
   );
   assert.ok(aliased.length > 0, "must catch aliased import of moduleOf");
+
+  const mainThreadBoundaries = findPluginChokepointViolations(
+    parseSource("ci-report.ts", 'import { analyzeBoundaries } from "../economy/boundaries.ts";\nexport const r = (root: string) => analyzeBoundaries(root);\n'),
+    "src/lifecycle/ci-report.ts",
+  );
+  assert.ok(mainThreadBoundaries.length > 0, "must catch main-thread analyzeBoundaries() in ci-report.ts");
+
+  const reExport = findPluginChokepointViolations(
+    parseSource("synthetic.ts", 'export { moduleOf } from "../plugins/registry.ts";\n'),
+    "src/lifecycle/synthetic.ts",
+  );
+  assert.ok(reExport.length > 0, "must catch re-export of moduleOf");
 
   const namespaced = findPluginChokepointViolations(
     parseSource("synthetic.ts", 'import * as reg from "../plugins/registry.ts";\nexport const run = (p: any) => reg.moduleOf(p);\n'),
@@ -268,11 +362,17 @@ test("AST checker self-test: catches aliased, namespace, and dynamic plugin impo
   );
   assert.ok(dynDestructured.length > 0, "must catch destructured dynamic import of invokePlugin");
 
-  const dynMember = findPluginChokepointViolations(
-    parseSource("synthetic.ts", 'export async function f(r: string) { const m = await import("../readings/mirrors/mirrors.ts"); return m.readMirrors(r); }\n'),
+  const dynThenMember = findPluginChokepointViolations(
+    parseSource("synthetic.ts", 'export const f = (r: string) => import("../readings/mirrors/mirrors.ts").then((m) => m.readMirrors(r));\n'),
     "src/lifecycle/synthetic.ts",
   );
-  assert.ok(dynMember.length > 0, "must catch dynamic namespace member access m.readMirrors");
+  assert.ok(dynThenMember.length > 0, "must catch import().then((m) => m.readMirrors)");
+
+  const dynThenDestructured = findPluginChokepointViolations(
+    parseSource("synthetic.ts", 'export const f = (r: string) => import("../economy/boundaries.ts").then(({ analyzeBoundaries }) => analyzeBoundaries(r));\n'),
+    "src/lifecycle/synthetic.ts",
+  );
+  assert.ok(dynThenDestructured.length > 0, "must catch import().then(({ analyzeBoundaries }) => ...)");
 
   const invertedGuard = findMonotonicityViolations(
     parseSource("plugin-hooks.ts", 'export function f(event: string) { if (!TOOL_HOOKS.has(event) && isPluginBenched("r", "s", "k")) return; }\n'),
@@ -280,11 +380,11 @@ test("AST checker self-test: catches aliased, namespace, and dynamic plugin impo
   );
   assert.ok(invertedGuard.length > 0, "must reject inverted !TOOL_HOOKS.has(...) guard");
 
-  const invertedBool = findMonotonicityViolations(
-    parseSource("plugin-hooks.ts", 'export function f(isToolEvent: boolean) { if (!isToolEvent && isPluginBenched("r", "s", "k")) return; }\n'),
+  const earlyReturnGuard = findMonotonicityViolations(
+    parseSource("plugin-hooks.ts", 'export function f(event: string) { if (!TOOL_HOOKS.has(event)) return; if (isPluginBenched("r", "s", "k")) return; }\n'),
     "src/lifecycle/plugin-hooks.ts",
   );
-  assert.ok(invertedBool.length > 0, "must reject negated !isToolEvent guard");
+  assert.deepEqual(earlyReturnGuard, [], "early-return `if (!TOOL_HOOKS.has(event)) return;` guard before isPluginBenched is valid");
 
   const positiveGuard = findMonotonicityViolations(
     parseSource("plugin-hooks.ts", 'export function f(event: string) { if (TOOL_HOOKS.has(event) && isPluginBenched("r", "s", "k")) return; }\n'),
@@ -297,9 +397,15 @@ test("AST checker self-test: catches aliased, namespace, and dynamic plugin impo
     "src/lifecycle/synthetic.ts",
   );
   assert.ok(bareCatch.length > 0, "must catch bare catch {} around callPluginWorker");
+
+  const voidSwallow = findMonotonicityViolations(
+    parseSource("synthetic.ts", 'export async function f() { try { await callPluginWorker({}); } catch (e) { void e; } }\n'),
+    "src/lifecycle/synthetic.ts",
+  );
+  assert.ok(voidSwallow.length > 0, "must catch `catch (e) { void e; }` no-op swallow around callPluginWorker");
 });
 
-test("plugin worker chokepoint: no lifecycle module outside plugin-worker.ts loads or invokes plugin modules directly", () => {
+test("plugin worker chokepoint: no lifecycle module outside plugin-worker.ts loads or invokes plugin-dispatching code directly", () => {
   const violations: string[] = [];
   for (const file of lifecycleSources()) {
     const rel = relative(REPO_ROOT, file);
@@ -316,6 +422,90 @@ test("enforcement-surface monotonicity: timeout benching never suppresses Stop/S
     violations.push(...findMonotonicityViolations(parseSource(file), rel));
   }
   assert.deepEqual(violations, [], violations.join("\n"));
+});
+
+test("mirrorsDelta worker step executes custom mirrors plugins inside the worker and preempts synchronous infinite loops", async () => {
+  const project = mkdtempSync(join(tmpdir(), "coherence-mirrors-delta-worker-"));
+  try {
+    mkdirSync(join(project, "src"), { recursive: true });
+    mkdirSync(join(project, "plugins", "custom-mirrors"), { recursive: true });
+    writeFileSync(
+      join(project, "coherence.config.json"),
+      JSON.stringify({ name: "mirrors-delta-fixture", language: "typescript", plugins: { "custom-mirrors": "./plugins/custom-mirrors" } }, null, 2),
+    );
+    writeFileSync(join(project, "src", "a.ts"), "export const A = 1;\n");
+    writeFileSync(
+      join(project, "plugins", "custom-mirrors", "plugin.json"),
+      JSON.stringify({ name: "custom-mirrors", version: "0.1.0", pluginApi: 6, module: "./index.ts", provides: { mirrors: true } }, null, 2),
+    );
+    writeFileSync(
+      join(project, "plugins", "custom-mirrors", "index.ts"),
+      [
+        "export default {",
+        "  mirrors() {",
+        "    return {",
+        "      async read(_root, opts) {",
+        "        const count = opts?.rev ? 1 : 3;",
+        "        return { commit: 'deadbeef', sets: count, groups: [], restatements: Array.from({ length: count }, (_, i) => ({ id: i })) };",
+        "      },",
+        "    };",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "commit.gpgsign=false", ...args], {
+        cwd: project,
+        encoding: "utf8",
+      });
+    assert.equal(git("init", "-q", "-b", "main").status, 0);
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-q", "-m", "seed").status, 0);
+
+    readEnforcementConfig(project);
+    const okRes = await callPluginWorker<{ baseCommit: string; before: number; after: number }>({
+      root: project,
+      scope: "mirrors",
+      pluginName: "custom-mirrors",
+      timeoutMs: 10_000,
+      payload: { op: "mirrorsDelta", root: project, plugins: activeWorkerPlugins(project), base: "HEAD" },
+    });
+    assert.equal(okRes.ok, true, okRes.ok ? "" : okRes.reason);
+    assert.deepEqual(okRes.value, { baseCommit: "deadbeef", before: 1, after: 3 });
+
+    // Now swap in a synchronously infinite-looping mirrors plugin and confirm the worker preempts it.
+    const loopProj = mkdtempSync(join(tmpdir(), "coherence-mirrors-delta-loop-"));
+    try {
+      mkdirSync(join(loopProj, "plugins", "loop-mirrors"), { recursive: true });
+      writeFileSync(
+        join(loopProj, "coherence.config.json"),
+        JSON.stringify({ name: "mirrors-loop", language: "typescript", plugins: { "loop-mirrors": "./plugins/loop-mirrors" } }, null, 2),
+      );
+      writeFileSync(
+        join(loopProj, "plugins", "loop-mirrors", "plugin.json"),
+        JSON.stringify({ name: "loop-mirrors", version: "0.1.0", pluginApi: 6, module: "./index.ts", provides: { mirrors: true } }, null, 2),
+      );
+      writeFileSync(
+        join(loopProj, "plugins", "loop-mirrors", "index.ts"),
+        "export default { mirrors() { return { read() { while (true) {} } }; } };\n",
+      );
+      readEnforcementConfig(loopProj);
+      const loopRes = await callPluginWorker<{ baseCommit: string; before: number; after: number }>({
+        root: loopProj,
+        scope: "mirrors",
+        pluginName: "loop-mirrors",
+        timeoutMs: 400,
+        payload: { op: "mirrorsDelta", root: loopProj, plugins: activeWorkerPlugins(loopProj), base: "HEAD" },
+      });
+      assert.equal(loopRes.ok, false, "infinite loop in mirrorsDelta must be preempted");
+      assert.match(loopRes.reason, /timed out/);
+    } finally {
+      rmSync(loopProj, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
 });
 
 test("cold-process custom-plugin parity: PostToolUse skips genuinely benched tool hooks while SubagentStop still enforces and refuses without eager startParsers", async () => {
@@ -394,8 +584,6 @@ test("cold-process custom-plugin parity: PostToolUse skips genuinely benched too
     assert.equal(git("add", "-A").status, 0);
     assert.equal(git("commit", "-q", "-m", "seed").status, 0);
 
-    // Bench the plugin's real health keys through recordPluginTimeout (writes .coherence/cache/plugin-warned/<stem>.json)
-    // and assert isPluginBenched() is genuinely true before spawning hooks.
     const benchedSession = "cold-monotone-benched";
     for (let i = 0; i < PLUGIN_TIMEOUT_BENCH_THRESHOLD; i++) {
       recordPluginTimeout(project, benchedSession, "hooks:custom-monotone");
@@ -451,7 +639,6 @@ test("cold-process custom-plugin parity: PostToolUse skips genuinely benched too
       }
     };
 
-    // 1. Fresh unbenched session: cold PostToolUse (no cache) runs custom boundaries + hooks plugin cleanly.
     await runCase({
       label: "cold PostToolUse unbenched (no pre-seeded cache)",
       args: ["hook", "PostToolUse"],
@@ -469,7 +656,6 @@ test("cold-process custom-plugin parity: PostToolUse skips genuinely benched too
       expectCombined: "\\[custom-monotone\\][\\s\\S]*Custom post-tool check ran",
     });
 
-    // 2. Benched session on PostToolUse: proves benching actually skips the benched hooks plugin on tool hooks!
     await runCase({
       label: "cold PostToolUse with benched session skips benched hooks plugin",
       args: ["hook", "PostToolUse"],
@@ -487,7 +673,6 @@ test("cold-process custom-plugin parity: PostToolUse skips genuinely benched too
       rejectCombined: "Custom post-tool check ran",
     });
 
-    // 3. Same benched session on SubagentStop: MUST still run and refuse (benching never suppresses enforcing stops).
     await runCase({
       label: "cold SubagentStop enforces custom contributor even when tool hooks are genuinely benched",
       args: ["hook", "SubagentStop"],

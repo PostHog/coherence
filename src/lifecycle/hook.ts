@@ -620,7 +620,7 @@ export async function adviceBeforeWrite(
   budget?: { deadlineAt?: number | undefined; perCapMs?: number | undefined; signal?: AbortSignal | undefined },
 ): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
-  const { loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
+  const { loadAdvice, sessionAdviceCore } = await import("../readings/mirrors/advice.ts");
   if (session === undefined || loadAdvice(root) === undefined) return none;
   const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
   for (const spec of writtenEditSpecs(input)) {
@@ -688,7 +688,7 @@ export async function adviceBeforeWrite(
     recordPluginSuccess(root, session, benchKey);
     return { text: res.value.text, commit: () => runWorkerCommitSync(root, "mirrors", res.value.commitId) };
   }
-  return sessionAdvice(root, session, writes);
+  return sessionAdviceCore(root, session, writes);
 }
 
 /** Fold the homes these written files define into the session's advice overlay; a no-op when no index is kept. */
@@ -712,7 +712,7 @@ export async function adviceAfterShell(
   budget?: { deadlineAt?: number | undefined; perCapMs?: number | undefined; signal?: AbortSignal | undefined },
 ): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
-  const { changedSince, foldWrites, loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
+  const { changedSince, foldWrites, loadAdvice, sessionAdviceCore } = await import("../readings/mirrors/advice.ts");
   const loaded = loadAdvice(root);
   if (session === undefined || loaded === undefined) return none;
   const changed = await changedFiles(root);
@@ -777,7 +777,7 @@ export async function adviceAfterShell(
       }
     }
   } else {
-    said = sessionAdvice(root, session, writes, undefined, { recheck: true });
+    said = sessionAdviceCore(root, session, writes, undefined, { recheck: true });
   }
   foldWrites(root, session, files);
   return said;

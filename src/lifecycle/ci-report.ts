@@ -19,7 +19,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { gitEnvironment, registryOf, registryProblems } from "../adapters/project-config.ts";
-import { analyzeBoundaries, computeBoundaryDelta, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
+import { analyzeBoundariesCore, computeBoundaryDeltaCore, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
 import { ciDeltaContributorPlugins, customEnginePluginNames, hasCustomBoundariesPlugin, hasCustomMirrorsPlugin } from "../plugins/languages.ts";
@@ -501,8 +501,10 @@ export async function buildReport(given: string, session: string, readGapsOf: Ga
   return renderReport(projects, session, atTop ? { problems: registryProblems(registry.top), changed: base === undefined ? undefined : changedRead(changedSince(root, base)) } : undefined);
 }
 
-/** Per-plugin deadline for custom boundaries plugins inside `ci report` (generous for large monorepos while still terminating infinite loops). */
-export const CI_BOUNDARIES_PLUGIN_TIMEOUT_MS = 120_000;
+/** Per-plugin deadline for custom engine plugins (`boundaries`, `mirrors`) inside `ci report` (generous for large monorepos while still terminating infinite loops). */
+export const CI_ENGINE_PLUGIN_TIMEOUT_MS = 120_000;
+/** @deprecated Use `CI_ENGINE_PLUGIN_TIMEOUT_MS`. */
+export const CI_BOUNDARIES_PLUGIN_TIMEOUT_MS = CI_ENGINE_PLUGIN_TIMEOUT_MS;
 
 /** Unbaselined component boundary findings (and the full report for delta reuse) for one project; undefined for a single-component project. */
 async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read: BoundariesRead; report?: BoundaryReport } | undefined> {
@@ -519,7 +521,7 @@ async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read:
         root,
         scope: "boundaries",
         pluginName: label,
-        timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+        timeoutMs: CI_ENGINE_PLUGIN_TIMEOUT_MS,
         payload: {
           op: "boundariesAnalyze",
           root,
@@ -531,7 +533,7 @@ async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read:
       return { read: { findings: res.value.findings.filter((f) => !f.baselined) }, report: res.value };
     }
     await startParsers();
-    const report = analyzeBoundaries(root, { model, writeCache: false });
+    const report = analyzeBoundariesCore(root, { model, writeCache: false });
     return { read: { findings: report.findings.filter((f) => !f.baselined) }, report };
   } catch (error) {
     return { read: { unread: error instanceof Error ? error.message : String(error) } };
@@ -587,7 +589,7 @@ export async function readCoherenceDelta(
           root,
           scope: "boundaries",
           pluginName: label,
-          timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+          timeoutMs: CI_ENGINE_PLUGIN_TIMEOUT_MS,
           payload: {
             op: "boundariesComputeDelta",
             root,
@@ -605,7 +607,7 @@ export async function readCoherenceDelta(
         }
       } else {
         await startParsers();
-        bDelta = computeBoundaryDelta(root, base, changed, { model, ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }) });
+        bDelta = computeBoundaryDeltaCore(root, base, changed, { model, ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }) });
       }
       if (bDelta !== undefined) {
         baseResolved = bDelta.base;
@@ -634,7 +636,7 @@ export async function readCoherenceDelta(
           root,
           scope: "mirrors",
           pluginName: label,
-          timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+          timeoutMs: CI_ENGINE_PLUGIN_TIMEOUT_MS,
           payload: {
             op: "mirrorsDelta",
             root,
