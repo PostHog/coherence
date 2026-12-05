@@ -16,6 +16,7 @@ import { join } from "node:path";
 import type * as TS from "typescript";
 import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import type { FileBloatDelta, ModuleStateDelta } from "../core/pure.ts";
+import { defaultLanguage, languageOfFile } from "../plugins/languages.ts";
 import { typescriptCompiler } from "../plugins/specifiers.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { isSourceFile, isTest } from "./source.ts";
@@ -32,7 +33,11 @@ export const FILE_BLOAT_CROSSING_MIN_GROWTH = 50;
 /** Minimum newly added mutable module-level bindings in one production file to flag state growth. */
 export const MODULE_STATE_MIN_ADDED = 2;
 
-const TS_JS_EXT = /\.(?:[cm]?[tj]sx?)$/;
+function isDefaultLanguageFile(file: string): boolean {
+  const lang = defaultLanguage();
+  return languageOfFile(file, [lang]) === lang;
+}
+
 const MUTABLE_COLLECTION_CTORS = new Set(["Map", "Set", "WeakMap", "WeakSet"]);
 const MUTATING_METHODS = new Set([
   "set",
@@ -207,7 +212,7 @@ export function moduleLevelMutableStores(
   tsOverride?: typeof TS | null,
 ): Set<string> {
   const stores = new Set<string>();
-  if (!TS_JS_EXT.test(file) || text.trim() === "") return stores;
+  if (!isDefaultLanguageFile(file) || text.trim() === "") return stores;
   const ts = tsOverride === undefined ? tryTypescript() : tsOverride ?? undefined;
   if (ts === undefined) return stores;
   const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;

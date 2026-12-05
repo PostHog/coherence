@@ -793,7 +793,8 @@ const coreCacheScope = new AsyncLocalStorage<{ root: string; cache?: BoundaryCac
 
 /**
  * Pure core tree analysis of component boundaries (what `defaultBoundariesProvider` wraps).
- * Never writes the hook cache on its own — core's outer `analyzeBoundaries` always owns caching.
+ * Writes `.coherence/cache/boundaries.json` when explicitly asked (`writeCache: true`,
+ * non-raw, no `fileOverrides`) outside an enclosing `analyzeBoundaries` plugin scope.
  */
 export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
   const root = resolve(rootGiven);
@@ -808,6 +809,8 @@ export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundar
     options.raw !== true
   ) {
     sink.cache = cache;
+  } else if (sink === undefined && options.writeCache === true && options.raw !== true && options.fileOverrides === undefined) {
+    writeBoundaryCache(root, cache);
   }
   return report;
 }
@@ -899,6 +902,23 @@ export function loadBoundaryCache(rootGiven: string): BoundaryCache | undefined 
   return cache;
 }
 
+/** Core-only variant of `refreshBoundaryCache` that never dispatches to a custom Boundaries plugin (safe on the main hook thread). */
+export function refreshBoundaryCacheCore(rootGiven: string, modelGiven?: SpecModel): BoundaryCache | undefined {
+  const root = resolve(rootGiven);
+  const model = modelGiven ?? loadSpecModel(root);
+  const baseline = readBoundaryBaseline(root);
+  const stamp = cacheStamp(root, model, baseline?.id);
+  const existing = loadBoundaryCache(root);
+  if (existing !== undefined && existing.stamp === stamp) return existing;
+  if (model.components.length < 2) {
+    const empty: BoundaryCache = { version: CACHE_VERSION, stamp, languages: [], testFolders: [], layers: {}, components: [], componentImports: {}, baseline: [] };
+    writeBoundaryCache(root, empty);
+    return empty;
+  }
+  analyzeBoundariesCore(root, { model, writeCache: true });
+  return loadBoundaryCache(root);
+}
+
 /**
  * Refresh the on-disk boundary cache when absent or when specs, config, or the
  * journal baseline changed. Intended for SessionStart, spec edits, and Stop.
@@ -982,7 +1002,7 @@ function owningComponent(components: readonly { folder: string; name: string; la
  */
 export function checkBoundaryWritesCore(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
   const root = resolve(rootGiven);
-  const cache = cacheGiven ?? ensureBoundaryCache(root);
+  const cache = cacheGiven ?? loadBoundaryCache(root) ?? refreshBoundaryCacheCore(root);
   if (cache === undefined || cache.components.length < 2) return [];
 
   const baselineSet = new Set(cache.baseline);
@@ -1224,23 +1244,19 @@ function loadHubNudged(root: string, session: string): Set<string> {
   }
 }
 
-/**
- * Evaluate pre-edit hub context nudges for a session, deduplicated once per
- * `(session, file)`. The returned `commit()` persists the nudged files only
- * after the hook delivers the context.
- */
-export function hubContextForSession(
+function runHubContextForSession(
   rootGiven: string,
   session: string | undefined,
   files: readonly string[],
   readFiles: ReadonlySet<string>,
-  cacheGiven?: BoundaryCache,
-  breakingExportFiles?: ReadonlySet<string>,
+  cacheGiven: BoundaryCache | undefined,
+  breakingExportFiles: ReadonlySet<string> | undefined,
+  allowCustomProvider: boolean,
 ): { text: string; commit: () => void } {
   if (session === undefined || files.length === 0) return { text: "", commit: () => {} };
   const root = resolve(rootGiven);
   const cache = cacheGiven ?? loadBoundaryCache(root);
-  const provider = customBoundariesProvider(root);
+  const provider = allowCustomProvider ? customBoundariesProvider(root) : undefined;
   if (provider?.checkHubContext === undefined && cache?.hubs === undefined) return { text: "", commit: () => {} };
   const prior = loadHubNudged(root, session);
   const nudges =
@@ -1267,6 +1283,34 @@ export function hubContextForSession(
     }
   };
   return { text, commit };
+}
+
+/** Core-only variant of `hubContextForSession` that never dispatches to a custom Boundaries plugin (safe on the main hook thread). */
+export function hubContextForSessionCore(
+  rootGiven: string,
+  session: string | undefined,
+  files: readonly string[],
+  readFiles: ReadonlySet<string>,
+  cacheGiven?: BoundaryCache,
+  breakingExportFiles?: ReadonlySet<string>,
+): { text: string; commit: () => void } {
+  return runHubContextForSession(rootGiven, session, files, readFiles, cacheGiven, breakingExportFiles, false);
+}
+
+/**
+ * Evaluate pre-edit hub context nudges for a session, deduplicated once per
+ * `(session, file)`. The returned `commit()` persists the nudged files only
+ * after the hook delivers the context.
+ */
+export function hubContextForSession(
+  rootGiven: string,
+  session: string | undefined,
+  files: readonly string[],
+  readFiles: ReadonlySet<string>,
+  cacheGiven?: BoundaryCache,
+  breakingExportFiles?: ReadonlySet<string>,
+): { text: string; commit: () => void } {
+  return runHubContextForSession(rootGiven, session, files, readFiles, cacheGiven, breakingExportFiles, true);
 }
 
 /** The bundled default BoundariesProvider: what `plugins/boundaries/` delegates to and `extends: "boundaries"` wraps. */

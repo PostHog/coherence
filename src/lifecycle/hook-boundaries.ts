@@ -89,15 +89,15 @@ function boundaryLanguagesFor(root: string, cache: BoundaryCache | undefined): r
   }
 }
 
-/** Single built-in hook-time chokepoint for write-time boundary checks: ensures tree-sitter parsers are started before calling `checkBoundaryWrites`. */
+/** Single built-in hook-time chokepoint for write-time boundary checks: ensures tree-sitter parsers are started before calling `checkBoundaryWritesCore`. */
 async function checkBuiltInBoundariesWithParsers(
   root: string,
   writes: readonly { file: string; text: string; existing?: string }[],
   cache: BoundaryCache | undefined,
 ): Promise<string> {
   await startParsers();
-  const { checkBoundaryWrites, formatWriteBoundaryFindings } = await import("../economy/boundaries.ts");
-  return formatWriteBoundaryFindings(checkBoundaryWrites(root, writes, cache));
+  const { checkBoundaryWritesCore, formatWriteBoundaryFindings } = await import("../economy/boundaries.ts");
+  return formatWriteBoundaryFindings(checkBoundaryWritesCore(root, writes, cache));
 }
 
 /** Write-time boundary steering before a write lands: checks incoming imports against the cached snapshot without scanning the tree, and nudges unread high-fan-in hubs once per session. */
@@ -114,7 +114,7 @@ export async function boundaryBeforeWrite(
   const hasCustomProvider = hasCustomBoundariesPlugin(root);
   const label = hasCustomProvider ? customBoundariesLabel(root) : "";
   try {
-    const { hasBreakingExportEdit, hubContextForSession, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
+    const { hasBreakingExportEdit, hubContextForSessionCore, isCleanFacadeHub, loadBoundaryCache } = await import("../economy/boundaries.ts");
     const cache = loadBoundaryCache(root);
     if (!hasCustomProvider && (cache === undefined || cache.components.length < 2)) return { text: "", commit: () => {} };
     const projectTargets = [
@@ -242,7 +242,7 @@ export async function boundaryBeforeWrite(
     const hub =
       session === undefined
         ? { text: "", commit: () => {} }
-        : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
+        : hubContextForSessionCore(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
     const boundaryText = needsBoundaryCheck ? await checkBuiltInBoundariesWithParsers(root, codeWrites, cache) : "";
     const text = [boundaryText, hub.text].filter((s) => s !== "").join("\n");
     return { text, commit: hub.commit };
@@ -391,7 +391,7 @@ export async function boundaryStopText(
     }
   }
   try {
-    const { analyzeBoundaries } = await import("../economy/boundaries.ts");
+    const { analyzeBoundariesCore } = await import("../economy/boundaries.ts");
     const { importsOf } = await import("../economy/source.ts");
     const { languageOfFile: langOf } = await import("../records/index.ts");
     let effectiveModel = model;
@@ -433,7 +433,7 @@ export async function boundaryStopText(
       }
       report = res.value;
     } else {
-      report = analyzeBoundaries(root, { model: effectiveModel, writeCache: true });
+      report = analyzeBoundariesCore(root, { model: effectiveModel, writeCache: true });
     }
     if (report.components.length < 2) return { text: "", owed: 0 };
     const changedSet = new Set(changed);
@@ -572,10 +572,10 @@ export async function seedBoundaryCache(root: string, model?: SpecModel, budget?
   if (held.components.length < 2) return "";
   const hasCustomProvider = hasCustomBoundariesPlugin(root);
   try {
-    const { loadBoundaryCache, refreshBoundaryCache } = await import("../economy/boundaries.ts");
+    const { loadBoundaryCache, refreshBoundaryCacheCore } = await import("../economy/boundaries.ts");
     if (loadBoundaryCache(root) !== undefined) return "";
     if (!hasCustomProvider) {
-      refreshBoundaryCache(root, held);
+      refreshBoundaryCacheCore(root, held);
       return "";
     }
     const label = customBoundariesLabel(root);

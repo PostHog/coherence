@@ -1193,6 +1193,17 @@ function keepSessionAdvice(root: string, session: string, state: SessionAdvice):
   writeFileSync(path, JSON.stringify(state));
 }
 
+/** Core-only variant of `sessionAdvice` that never dispatches to a custom Mirrors plugin (safe on the main hook thread). */
+export function sessionAdviceCore(
+  root: string,
+  session: string | undefined,
+  writes: readonly { file: string; text: string; existing?: string; priorImports?: string; postEditText?: string | null }[],
+  now: () => number = Date.now,
+  options?: { recheck?: boolean }
+): { text: string; commit: () => void } {
+  return runSessionAdvice(root, session, writes, now, options, false);
+}
+
 /**
  * What a session is told for these writes, and the commit that records it once
  * the line reached the host. Routes through a project's custom Mirrors provider
@@ -1204,6 +1215,17 @@ export function sessionAdvice(
   writes: readonly { file: string; text: string; existing?: string; priorImports?: string; postEditText?: string | null }[],
   now: () => number = Date.now,
   options?: { recheck?: boolean }
+): { text: string; commit: () => void } {
+  return runSessionAdvice(root, session, writes, now, options, true);
+}
+
+function runSessionAdvice(
+  root: string,
+  session: string | undefined,
+  writes: readonly { file: string; text: string; existing?: string; priorImports?: string; postEditText?: string | null }[],
+  now: () => number,
+  options: { recheck?: boolean } | undefined,
+  allowCustomProvider: boolean
 ): { text: string; commit: () => void } {
   const none = { text: "", commit: () => {} };
   const kept = loadAdvice(root);
@@ -1218,7 +1240,7 @@ export function sessionAdvice(
       state.declined.push(a.family);
       state.declines = { ...state.declines, [a.family]: { cls: a.cls, file, home: a.home, values: a.values, how } };
     };
-    const custom = hasCustomMirrorsPlugin(root) ? customAdviceProvider(root) : undefined;
+    const custom = allowCustomProvider && hasCustomMirrorsPlugin(root) ? customAdviceProvider(root) : undefined;
     const say: { advice: Advice; file: string }[] = [];
     let changed = false;
     for (const w of writes) {

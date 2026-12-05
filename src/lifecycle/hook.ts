@@ -111,6 +111,7 @@ import { returnFeed, leaveReturn, markChildStart, openFeed, peerFeed } from "../
 import { namedLine, openEscalations } from "../journal/read.ts";
 import { deadEndBlock, readDeadEnds } from "../spec/dead-ends.ts";
 import { filesRead, lastSnapshot, patchFingerprint, recordReadTrace, recordWriteTrace, sessionPatch, snapshotInBackground, snapshotSession, snapshotTrace, type Snapshot } from "../economy/trace.ts";
+import { decisionsCoveringComponents, detectSpecCoverageDrift, formatSpecCoverageDrift } from "../spec/coverage-drift.ts";
 import { chokepointIndex, loadSpecModel, type ChokepointEntry, type SpecModel } from "../spec/model.ts";
 import { loadJournal } from "../journal/store.ts";
 import { citesOf, type AnyRecord, type JournalRecord, type Unable } from "../journal/record.ts";
@@ -620,7 +621,7 @@ export async function adviceBeforeWrite(
   budget?: { deadlineAt?: number | undefined; perCapMs?: number | undefined; signal?: AbortSignal | undefined },
 ): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
-  const { loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
+  const { loadAdvice, sessionAdviceCore } = await import("../readings/mirrors/advice.ts");
   if (session === undefined || loadAdvice(root) === undefined) return none;
   const specsByFile = new Map<string, ReturnType<typeof writtenEditSpecs>[number]>();
   for (const spec of writtenEditSpecs(input)) {
@@ -688,7 +689,7 @@ export async function adviceBeforeWrite(
     recordPluginSuccess(root, session, benchKey);
     return { text: res.value.text, commit: () => runWorkerCommitSync(root, "mirrors", res.value.commitId) };
   }
-  return sessionAdvice(root, session, writes);
+  return sessionAdviceCore(root, session, writes);
 }
 
 /** Fold the homes these written files define into the session's advice overlay; a no-op when no index is kept. */
@@ -712,7 +713,7 @@ export async function adviceAfterShell(
   budget?: { deadlineAt?: number | undefined; perCapMs?: number | undefined; signal?: AbortSignal | undefined },
 ): Promise<{ text: string; commit: () => void }> {
   const none = { text: "", commit: () => {} };
-  const { changedSince, foldWrites, loadAdvice, sessionAdvice } = await import("../readings/mirrors/advice.ts");
+  const { changedSince, foldWrites, loadAdvice, sessionAdviceCore } = await import("../readings/mirrors/advice.ts");
   const loaded = loadAdvice(root);
   if (session === undefined || loaded === undefined) return none;
   const changed = await changedFiles(root);
@@ -777,7 +778,7 @@ export async function adviceAfterShell(
       }
     }
   } else {
-    said = sessionAdvice(root, session, writes, undefined, { recheck: true });
+    said = sessionAdviceCore(root, session, writes, undefined, { recheck: true });
   }
   foldWrites(root, session, files);
   return said;
@@ -1694,6 +1695,25 @@ const specStopContributor: HookContributor = {
   },
 };
 
+/** Advisory spec-coverage drift check at `Stop` only (never runs on `SubagentStop`, never refuses, isolated from `spec-stop`). */
+const specCoverageDriftContributor: HookContributor = {
+  id: "spec-coverage-drift",
+  events: ["Stop"],
+  enforces: false,
+  async run(ctx) {
+    const patch = ctx.session ? sessionPatch(ctx.root, ctx.session) : [];
+    const targetFiles = patch.length > 0 ? patch : (await ctx.changed()).files;
+    if (targetFiles.length === 0) return;
+    const heldModel = ctx.model();
+    if ("error" in heldModel) return;
+    const coveredComponents = decisionsCoveringComponents(ctx.root, { session: ctx.session });
+    const line = formatSpecCoverageDrift(
+      detectSpecCoverageDrift(ctx.root, { changedFiles: targetFiles, model: heldModel, coveredComponents }),
+    );
+    return line === "" ? undefined : { advisory: line };
+  },
+};
+
 /** Delivers practices whose trigger fires before a tool executes (`PreToolUse`). */
 const practicePreContributor: HookContributor = {
   id: "practice-pre",
@@ -2002,6 +2022,7 @@ export const DEFAULT_CONTRIBUTORS: readonly HookContributor[] = Object.freeze(
     specAtEditContributor,
     lexiconCheckContributor,
     specStopContributor,
+    specCoverageDriftContributor,
     practicePreContributor,
     carryOverContributor,
     boundariesContributor,

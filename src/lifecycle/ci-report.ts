@@ -19,19 +19,20 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { gitEnvironment, registryOf, registryProblems } from "../adapters/project-config.ts";
-import { analyzeBoundaries, computeBoundaryDelta, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type FileBloatDelta, type MetricDelta, type ModuleStateDelta } from "../economy/boundaries.ts";
+import { analyzeBoundariesCore, computeBoundaryDeltaCore, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type FileBloatDelta, type MetricDelta, type ModuleStateDelta } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
-import { ciDeltaContributorPlugins, customEnginePluginNames, hasCustomBoundariesPlugin } from "../plugins/languages.ts";
+import { ciDeltaContributorPlugins, customEnginePluginNames, hasCustomBoundariesPlugin, hasCustomMirrorsPlugin } from "../plugins/languages.ts";
 import { activeWorkerPlugins, callPluginWorker } from "./plugin-runner.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readEnforcementConfig } from "../records/index.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
-import { readMirrors } from "../readings/mirrors/mirrors.ts";
+import { readMirrorsCore } from "../readings/mirrors/mirrors.ts";
 import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, structureState, type Gap } from "../readings/scope/gaps.ts";
 import { flowOf } from "../readings/scope/structure-flow.ts";
 import { undeclaredOf } from "../structure/index.ts";
 import { changedSince } from "../observation/observed.ts";
+import { decisionsCoveringComponents, detectSpecCoverageDrift, formatSpecCoverageDrift, type SpecCoverageDriftItem } from "../spec/coverage-drift.ts";
 import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { CI_USAGE, REPORT_MARKER } from "./ci.ts";
 import { mayHaveGaps } from "./hook.ts";
@@ -76,6 +77,8 @@ export interface CoherenceDelta {
   maxFanOutIncrease?: { file: string; before: number; after: number };
   fileBloat?: FileBloatDelta[];
   moduleStateGrowth?: ModuleStateDelta[];
+  /** Components that added substantial runtime surface without a matching spec update (advisory). */
+  specCoverageDrift?: SpecCoverageDriftItem[];
   /** Advisory Markdown bullet lines contributed by `contributes: { ciDelta: true }` plugins. */
   pluginLines?: string[];
 }
@@ -364,6 +367,9 @@ function formatCoherenceDeltaLines(delta: CoherenceDelta): string[] {
     const more = delta.moduleStateGrowth.length > 3 ? `, +${delta.moduleStateGrowth.length - 3} more` : "";
     out.push(`- Mutable module-level state grew: ${shown.join(", ")}${more}`);
   }
+  if (delta.specCoverageDrift !== undefined && delta.specCoverageDrift.length > 0) {
+    out.push(`- ${cell(formatSpecCoverageDrift(delta.specCoverageDrift))}`);
+  }
   for (const line of delta.pluginLines ?? []) {
     const trimmed = line.trim();
     if (trimmed !== "") out.push(trimmed.startsWith("- ") ? trimmed : `- ${trimmed}`);
@@ -513,8 +519,10 @@ export async function buildReport(given: string, session: string, readGapsOf: Ga
   return renderReport(projects, session, atTop ? { problems: registryProblems(registry.top), changed: base === undefined ? undefined : changedRead(changedSince(root, base)) } : undefined);
 }
 
-/** Per-plugin deadline for custom boundaries plugins inside `ci report` (generous for large monorepos while still terminating infinite loops). */
-export const CI_BOUNDARIES_PLUGIN_TIMEOUT_MS = 120_000;
+/** Per-plugin deadline for custom engine plugins (`boundaries`, `mirrors`) inside `ci report` (generous for large monorepos while still terminating infinite loops). */
+export const CI_ENGINE_PLUGIN_TIMEOUT_MS = 120_000;
+/** @deprecated Use `CI_ENGINE_PLUGIN_TIMEOUT_MS`. */
+export const CI_BOUNDARIES_PLUGIN_TIMEOUT_MS = CI_ENGINE_PLUGIN_TIMEOUT_MS;
 
 /** Unbaselined component boundary findings (and the full report for delta reuse) for one project; undefined for a single-component project. */
 async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read: BoundariesRead; report?: BoundaryReport } | undefined> {
@@ -531,7 +539,7 @@ async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read:
         root,
         scope: "boundaries",
         pluginName: label,
-        timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+        timeoutMs: CI_ENGINE_PLUGIN_TIMEOUT_MS,
         payload: {
           op: "boundariesAnalyze",
           root,
@@ -543,7 +551,7 @@ async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read:
       return { read: { findings: res.value.findings.filter((f) => !f.baselined) }, report: res.value };
     }
     await startParsers();
-    const report = analyzeBoundaries(root, { model, writeCache: false });
+    const report = analyzeBoundariesCore(root, { model, writeCache: false });
     return { read: { findings: report.findings.filter((f) => !f.baselined) }, report };
   } catch (error) {
     return { read: { unread: error instanceof Error ? error.message : String(error) } };
@@ -599,7 +607,7 @@ export async function readCoherenceDelta(
           root,
           scope: "boundaries",
           pluginName: label,
-          timeoutMs: CI_BOUNDARIES_PLUGIN_TIMEOUT_MS,
+          timeoutMs: CI_ENGINE_PLUGIN_TIMEOUT_MS,
           payload: {
             op: "boundariesComputeDelta",
             root,
@@ -617,7 +625,7 @@ export async function readCoherenceDelta(
         }
       } else {
         await startParsers();
-        bDelta = computeBoundaryDelta(root, base, changed, { model, ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }) });
+        bDelta = computeBoundaryDeltaCore(root, base, changed, { model, ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }) });
       }
       if (bDelta !== undefined) {
         baseResolved = bDelta.base;
@@ -630,22 +638,56 @@ export async function readCoherenceDelta(
         if (bDelta.moduleStateGrowth !== undefined && bDelta.moduleStateGrowth.length > 0) delta.moduleStateGrowth = bDelta.moduleStateGrowth;
         hasAny = true;
       }
-    } catch {
+    } catch (error) {
+      if (hasCustomBoundariesPlugin(root)) {
+        const reason = error instanceof Error ? error.message : String(error);
+        delta.pluginLines = [...(delta.pluginLines ?? []), `Boundaries plugin delta failed: ${cell(reason)}`];
+        hasAny = true;
+      }
       // Advisory only; never fail report on boundary delta error.
     }
   }
 
   try {
     if (trackedFileCount(root) <= DELTA_MIRRORS_MAX_FILES) {
-      const [headMirrors, baseMirrors] = await Promise.all([
-        readMirrors(root, { history: false, migrations: false }),
-        readMirrors(root, { rev: base, history: false, migrations: false }),
-      ]);
-      delta.base = baseMirrors.commit;
-      delta.restatements = { before: baseMirrors.restatements.length, after: headMirrors.restatements.length };
+      if (hasCustomMirrorsPlugin(root)) {
+        const label = customEnginePluginNames("mirrors", root).join(", ") || "mirrors";
+        const res = await callPluginWorker<{ baseCommit: string; before: number; after: number }>({
+          root,
+          scope: "mirrors",
+          pluginName: label,
+          timeoutMs: CI_ENGINE_PLUGIN_TIMEOUT_MS,
+          payload: {
+            op: "mirrorsDelta",
+            root,
+            plugins: activeWorkerPlugins(root),
+            base,
+          },
+        });
+        if (!res.ok) {
+          delta.pluginLines = [...(delta.pluginLines ?? []), `Mirrors plugin ${code(res.plugin)} delta failed: ${cell(res.reason)}`];
+          hasAny = true;
+        } else {
+          delta.base = res.value.baseCommit;
+          delta.restatements = { before: res.value.before, after: res.value.after };
+          hasAny = true;
+        }
+      } else {
+        const [headMirrors, baseMirrors] = await Promise.all([
+          readMirrorsCore(root, { history: false, migrations: false }),
+          readMirrorsCore(root, { rev: base, history: false, migrations: false }),
+        ]);
+        delta.base = baseMirrors.commit;
+        delta.restatements = { before: baseMirrors.restatements.length, after: headMirrors.restatements.length };
+        hasAny = true;
+      }
+    }
+  } catch (error) {
+    if (hasCustomMirrorsPlugin(root)) {
+      const reason = error instanceof Error ? error.message : String(error);
+      delta.pluginLines = [...(delta.pluginLines ?? []), `Mirrors plugin delta failed: ${cell(reason)}`];
       hasAny = true;
     }
-  } catch {
     // Advisory only: skip mirrors delta when git/base rev is unavailable.
   }
 
@@ -684,6 +726,17 @@ export async function readCoherenceDelta(
     const reason = error instanceof Error ? error.message : String(error);
     delta.pluginLines = [...(delta.pluginLines ?? []), `Plugin ciDelta setup failed: ${cell(reason)}`];
     hasAny = true;
+  }
+
+  try {
+    const coveredComponents = decisionsCoveringComponents(root, { changedFiles: changed });
+    const drift = detectSpecCoverageDrift(root, { base: baseResolved, changedFiles: changed, model, coveredComponents });
+    if (drift.length > 0) {
+      delta.specCoverageDrift = drift;
+      hasAny = true;
+    }
+  } catch {
+    // Advisory only; never fail report on spec-coverage drift check.
   }
 
   return hasAny ? delta : undefined;
