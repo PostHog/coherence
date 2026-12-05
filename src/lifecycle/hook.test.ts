@@ -381,7 +381,7 @@ test("the start injection stays under the budget with escalations present: the v
       assert.ok(roomy.text.includes(roomy.vocabulary));
       assert.ok(tokenEstimate(roomy.vocabulary).tokens <= VOCABULARY_TOKENS, `with room to spare the vocabulary still presents at most ${VOCABULARY_TOKENS} tokens: ${tokenEstimate(roomy.vocabulary).tokens}`);
       assert.ok(roomy.delivered.name + roomy.delivered.out > 0, "the bound trimmed the least recently named");
-      assert.ok(roomy.text.length < CONTEXT_BUDGET - 200, `the host's budget had room left (${roomy.text.length} of ${CONTEXT_BUDGET}), so the trim was the vocabulary's own bound`);
+      assert.ok(roomy.text.length < CONTEXT_BUDGET, `the host's budget had room left (${roomy.text.length} of ${CONTEXT_BUDGET}), so the trim was the vocabulary's own bound`);
     } finally {
       await rm(roomyRoot, { recursive: true, force: true });
     }

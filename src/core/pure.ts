@@ -10,6 +10,16 @@ export { CONFIG_FILE, CONFIG_NAME, CONFIG_NAME_FORM, PACKAGE_NAME } from "./conf
 export { LOCKFILES, type PackageManager } from "./lockfiles.ts";
 export { HOSTS, HOST_TITLE, HOST_FOLDER, SETTINGS_FILE, LOCAL_SETTINGS_FILE, isHost, type Host } from "./hosts.ts";
 export {
+  ANTIGRAVITY_EVENTS,
+  HOOK_EVENTS,
+  START_EVENTS,
+  TOOL_HOOKS,
+  isAntigravityEvent,
+  isHookEvent,
+  type AntigravityEvent,
+  type HookEvent,
+} from "./hook-events.ts";
+export {
   WRITERS,
   READERS,
   CLAUDE_WRITER_MATCHER,
@@ -115,3 +125,33 @@ export type {
   MirrorsProvider,
   MirrorsContext,
 } from "./mirror-types.ts";
+export type {
+  BoundaryLanguagesRead,
+  BoundaryFindingKind,
+  BoundaryFinding,
+  ComponentCycle,
+  GravityWell,
+  SplitCluster,
+  BoundaryBaselineSummary,
+  BoundaryLayerDeclaration,
+  BoundaryReport,
+  AnalyzeBoundariesOptions,
+  CachedHub,
+  HubContextNudge,
+  BoundaryCache,
+  WriteInput,
+  MetricDelta,
+  BoundaryDelta,
+  HubContextInput,
+  BoundaryDeltaOptions,
+  BoundariesProvider,
+  BoundariesContext,
+  PluginHookEvent,
+  PluginHookWrite,
+  PluginHookResult,
+  PluginHookContext,
+  PluginHookContributor,
+  HooksPluginContext,
+  CiDeltaContext,
+  CiDeltaContributor,
+} from "./extension-types.ts";

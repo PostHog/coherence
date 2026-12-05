@@ -56,8 +56,10 @@ import { declarationsOf, importsOf, isSourceFile } from "../../adapters/source.t
 import { DEFAULT_TEST_FOLDERS } from "../../records/index.ts";
 import { performRun } from "../../enforcement/run.ts";
 import { detectedEntrances, readComponentInterfaces } from "../../structure/index.ts";
-import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "../languages.ts";
-import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "../plugin.ts";
+import { HOOK_EVENTS, isHookEvent } from "../../core/pure.ts";
+import { invokePlugin } from "../invoke.ts";
+import { boundariesExtenderPlugins, boundariesSwapPlugin, bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "../languages.ts";
+import { CONTRIBUTION_SLOTS, DUTY_SINCE, EXTENSIBLE_ENGINES, isExtensibleEngine, pluginUsesEngine, type ContributionSlot, type ExtensibleEngine, type LoadedPlugin, type SyntaxSlot } from "../plugin.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "../registry.ts";
 import { proveVia, viaForm } from "../verify.ts";
 
@@ -239,7 +241,7 @@ type ReadingDuty = (typeof READING_DUTIES)[number];
 /** One duty's outcome. */
 export interface Duty {
   /** A language plugin's duties, optional mirrors slot/provider duties, or a verifier's one per form it declares, as a bullet writes it ("[quint run]"). */
-  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | "mirrors" | "mirrors slots" | ReadingDuty | `[${string}]`;
+  name: "file rule" | "declarations" | "answers agree" | "reference reading" | "references" | "server agrees" | "chokepoint" | "one answer each" | "mirrors" | "mirrors slots" | "boundaries" | "hooks" | "ciDelta" | ReadingDuty | `[${string}]`;
   verdict: "pass" | "fail" | "not run";
   reason: string;
 }
@@ -392,24 +394,46 @@ function isDefault(plugin: LoadedPlugin): boolean {
 
 /**
  * Run every duty the plugin owes: a language's, when it provides or extends
- * one (Convex over TypeScript), over each check project; a verifier's, one
- * per via form it declares, over its check.json's proofs; both, in that
- * order, for a plugin that does both. A plugin that does neither is refused.
+ * one (Convex over TypeScript), over each check project; an extensible engine's
+ * (`EXTENSIBLE_ENGINES`) or runtime contribution's (`CONTRIBUTION_SLOTS`); a
+ * verifier's, one per via form it declares, over its check.json's proofs; all
+ * applicable roles in order. A plugin that fills none is refused.
  */
 export async function checkPlugin(root: string, given: string): Promise<PluginCheck> {
   const plugin = pluginAt(root, given);
-  // A plugin that extends a language without providing it is held to that language's duties, as the adapter it wraps is.
-  const isMirrors = plugin.manifest.provides?.mirrors === true || plugin.manifest.extends === "mirrors";
+  const engineDutyRunners: Record<ExtensibleEngine, (p: LoadedPlugin) => Promise<Duty[]>> = {
+    mirrors: mirrorsDutiesOf,
+    boundaries: boundariesDutiesOf,
+  };
+  const contributionDutyRunners: Record<ContributionSlot, (p: LoadedPlugin) => Promise<Duty[]>> = {
+    hooks: hooksDutiesOf,
+    ciDelta: ciDeltaDutiesOf,
+  };
+  const activeEngines = EXTENSIBLE_ENGINES.filter((engine) => pluginUsesEngine(plugin.manifest, engine));
+  const activeContributions = CONTRIBUTION_SLOTS.filter((slot) => plugin.manifest.contributes?.[slot] === true);
   const hasMirrorsSlots = plugin.manifest.syntax?.mirrors !== undefined || plugin.manifest.syntax?.mirrorsAdvice !== undefined;
-  const language = plugin.manifest.provides?.language ?? (plugin.manifest.extends === "mirrors" ? undefined : plugin.manifest.extends);
+  const ext = plugin.manifest.extends;
+  const language = plugin.manifest.provides?.language ?? (ext !== undefined && !isExtensibleEngine(ext) ? ext : undefined);
   const verifies = (plugin.manifest.verifiers ?? []).length > 0;
-  if (language === undefined && !verifies && !isMirrors) throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language or mirrors nor proves a via form, so it owes no duty plugin check holds`);
+  if (language === undefined && !verifies && activeEngines.length === 0 && activeContributions.length === 0) {
+    throw new Error(`plugin check: plugin ${plugin.name} neither provides nor extends a language or extensible engine (${EXTENSIBLE_ENGINES.join(", ")}), nor contributes (${CONTRIBUTION_SLOTS.join(", ")}), nor proves a via form, so it owes no duty plugin check holds`);
+  }
   const languageDuties = language === undefined ? [] : await languageDutiesOf(plugin, language);
   const mirrorsSlotDuties = language !== undefined && hasMirrorsSlots ? await mirrorsSlotDutiesOf(plugin, language) : [];
-  const mirrorsDuties = isMirrors ? await mirrorsDutiesOf(plugin) : [];
+  const engineDuties = (await Promise.all(activeEngines.map((engine) => engineDutyRunners[engine](plugin)))).flat();
+  const contributionDuties = (await Promise.all(activeContributions.map((slot) => contributionDutyRunners[slot](plugin)))).flat();
   const verifierDuties = verifies ? await verifierDutiesOf(plugin) : [];
-  const roles = [language, ...(isMirrors ? ["mirrors"] : []), ...(verifies ? ["verifier"] : [])].filter((r): r is string => r !== undefined);
-  return { plugin, language: roles.join(" + "), duties: [...languageDuties, ...mirrorsSlotDuties, ...mirrorsDuties, ...verifierDuties] };
+  const roles = [
+    language,
+    ...activeEngines,
+    ...activeContributions,
+    ...(verifies ? ["verifier"] : []),
+  ].filter((r): r is string => r !== undefined);
+  return {
+    plugin,
+    language: roles.join(" + "),
+    duties: [...languageDuties, ...mirrorsSlotDuties, ...engineDuties, ...contributionDuties, ...verifierDuties],
+  };
 }
 
 /** Heavy parsers/compilers and off-loop Mirrors modules forbidden from hook-fast runtime closures. */
@@ -634,6 +658,140 @@ async function mirrorsDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }
+    }),
+  ];
+}
+
+/** A Boundaries provider/extender plugin held to a populated git scratch repo: exports `boundaries`, avoids heavy static parsers, produces valid answers across all BoundariesProvider methods, and leaves core's hook cache intact. */
+async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
+  return [
+    await guarded("boundaries", async (): Promise<Duty> => {
+      if (plugin.manifest.module !== undefined) {
+        const heavy = heavyStaticImportsOf(resolve(plugin.dir, plugin.manifest.module), { forbidMirrorsCore: false });
+        if (heavy.length > 0) return { name: "boundaries", verdict: "fail", reason: `boundaries provider violates hook-fast rule: ${heavy.join("; ")}` };
+      }
+      const mod = await moduleOf(plugin);
+      if (typeof mod.boundaries !== "function") return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s module exports no boundaries factory` };
+      const { execFileSync } = await import("node:child_process");
+      const { analyzeBoundaries, defaultBoundariesProvider, loadBoundaryCache } = await import("../../economy/boundaries.ts");
+      const { startParsers } = await import("../syntax-trees.ts");
+      await startParsers();
+      const scratch = realpathSync(mkdtempSync(join(tmpdir(), "coherence-plugin-boundaries-")));
+      try {
+        const langPlugin = bundledPlugins().find((p) => p.manifest.provides?.language !== undefined);
+        const lang = langPlugin?.manifest.provides?.language;
+        if (lang === undefined) return { name: "boundaries", verdict: "fail", reason: "no bundled language plugin available to check boundaries" };
+        const ext = langPlugin?.manifest.serverExtensions?.[0] ?? langPlugin?.manifest.extensions?.[0] ?? ".txt";
+        mkdirSync(join(scratch, "src", "a"), { recursive: true });
+        mkdirSync(join(scratch, "src", "b"), { recursive: true });
+        writeFileSync(join(scratch, "coherence.config.json"), JSON.stringify({ language: lang }));
+        writeFileSync(join(scratch, "src", "a", "A.spec.md"), "# A\n\nA.\n\n## invariants\n");
+        writeFileSync(join(scratch, "src", "a", `a${ext}`), "export const A = 1;\n");
+        writeFileSync(join(scratch, "src", "b", "B.spec.md"), "# B\n\nB.\n\n## invariants\n");
+        writeFileSync(join(scratch, "src", "b", `b${ext}`), `import { A } from "../a/a${ext}";\nexport const B = A;\n`);
+        execFileSync("git", ["init", "-q", "-b", "main"], { cwd: scratch });
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "add", "-A"], { cwd: scratch });
+        execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: scratch });
+
+        const provider = mod.boundaries({ root: scratch, base: defaultBoundariesProvider });
+        if (provider === null || typeof provider !== "object" || typeof provider.analyze !== "function") {
+          return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s boundaries() did not return a { analyze, ... } provider` };
+        }
+        const report = provider.analyze(scratch, { raw: true, writeCache: false });
+        if (!Array.isArray(report?.components) || !Array.isArray(report?.findings)) {
+          return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s analyze() did not return a valid BoundaryReport` };
+        }
+        const checkedMethods: string[] = ["analyze"];
+        if (typeof provider.checkWrites === "function") {
+          const findings = provider.checkWrites(scratch, [{ file: `src/b/b${ext}`, text: `import { A } from "../a/a${ext}";\nexport const B = A;\n` }], undefined);
+          if (!Array.isArray(findings)) return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s checkWrites() did not return a BoundaryFinding[]` };
+          checkedMethods.push("checkWrites");
+        }
+        if (typeof provider.checkHubContext === "function") {
+          const nudges = provider.checkHubContext({ root: scratch, files: [`src/a/a${ext}`], readFiles: new Set(), cache: undefined });
+          if (!Array.isArray(nudges)) return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s checkHubContext() did not return a HubContextNudge[]` };
+          checkedMethods.push("checkHubContext");
+        }
+        if (typeof provider.computeDelta === "function") {
+          const delta = provider.computeDelta(scratch, "HEAD", [`src/b/b${ext}`], { headReport: report, raw: true });
+          if (delta !== undefined && (typeof delta.base !== "string" || typeof delta.findings?.after !== "number" || typeof delta.cycles?.after !== "number")) {
+            return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name}'s computeDelta() returned an invalid BoundaryDelta` };
+          }
+          checkedMethods.push("computeDelta");
+        }
+        // Configure the plugin through the scratch project's coherence.config.json (single source of truth)
+        // so `analyzeBoundaries` loads and executes the checked plugin instead of unregistering it.
+        const pluginEntry = isDefault(plugin) ? "bundled" : plugin.dir;
+        writeFileSync(
+          join(scratch, "coherence.config.json"),
+          JSON.stringify({ language: lang, plugins: { [plugin.name]: pluginEntry } }),
+        );
+        const liveReport = analyzeBoundaries(scratch);
+        if (!isDefault(plugin)) {
+          const registered =
+            boundariesSwapPlugin(scratch)?.name === plugin.name ||
+            boundariesExtenderPlugins(scratch).some((p) => p.name === plugin.name);
+          if (!registered) {
+            return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name} was not registered as the active boundaries provider/extender when analyzeBoundaries() ran` };
+          }
+        }
+        const writtenCache = loadBoundaryCache(scratch);
+        if (writtenCache === undefined) {
+          return { name: "boundaries", verdict: "fail", reason: `analyzeBoundaries() with plugin ${plugin.name} left no hook cache` };
+        }
+        return { name: "boundaries", verdict: "pass", reason: `exercised ${checkedMethods.join(", ")} (${liveReport.components.length} components, ${liveReport.findings.length} findings) with core cache intact` };
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    }),
+  ];
+}
+
+/** A hook-contributor plugin held to hook-fast static imports, bounded execution, and valid HookEvent subscriptions. */
+async function hooksDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
+  return [
+    await guarded("hooks", async (): Promise<Duty> => {
+      if (plugin.manifest.module !== undefined) {
+        const heavy = heavyStaticImportsOf(resolve(plugin.dir, plugin.manifest.module), { forbidMirrorsCore: false });
+        if (heavy.length > 0) return { name: "hooks", verdict: "fail", reason: `hooks plugin violates hook-fast rule: ${heavy.join("; ")}` };
+      }
+      const res = await invokePlugin(plugin, (mod) => {
+        if (typeof mod.hooks !== "function") throw new Error(`plugin ${plugin.name}'s module exports no hooks factory`);
+        return mod.hooks({ root: process.cwd(), defaults: [] });
+      });
+      if (!res.ok) return { name: "hooks", verdict: "fail", reason: res.reason };
+      const supplied = res.value;
+      if (!Array.isArray(supplied) || supplied.length === 0) {
+        return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s hooks() must return a non-empty array of HookContributors` };
+      }
+      for (const c of supplied) {
+        if (typeof c?.id !== "string" || c.id === "" || !Array.isArray(c.events) || c.events.length === 0 || typeof c.run !== "function") {
+          return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s hooks() returned an invalid contributor (requires non-empty id, non-empty events, run)` };
+        }
+        const unknownEvents = (c.events as readonly unknown[]).filter((e) => typeof e !== "string" || !isHookEvent(e));
+        if (unknownEvents.length > 0) {
+          return { name: "hooks", verdict: "fail", reason: `plugin ${plugin.name}'s contributor "${c.id}" subscribes to unknown hook event(s): ${unknownEvents.join(", ")} (expected one of: ${HOOK_EVENTS.join(", ")})` };
+        }
+      }
+      return { name: "hooks", verdict: "pass", reason: `registered ${supplied.length} hook contributor(s): ${supplied.map((c) => c.id).join(", ")}` };
+    }),
+  ];
+}
+
+/** A CI delta contributor plugin held to bounded execution and returning string lines. */
+async function ciDeltaDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
+  return [
+    await guarded("ciDelta", async (): Promise<Duty> => {
+      const res = await invokePlugin(plugin, async (mod) => {
+        if (typeof mod.ciDelta !== "function") throw new Error(`plugin ${plugin.name}'s module exports no ciDelta function`);
+        return await mod.ciDelta({ root: process.cwd(), base: "HEAD", changedFiles: [], projectName: "." });
+      });
+      if (!res.ok) return { name: "ciDelta", verdict: "fail", reason: res.reason };
+      const lines = res.value;
+      if (!Array.isArray(lines) || !lines.every((l) => typeof l === "string")) {
+        return { name: "ciDelta", verdict: "fail", reason: `plugin ${plugin.name}'s ciDelta() must return string[]` };
+      }
+      return { name: "ciDelta", verdict: "pass", reason: `ciDelta() returned ${lines.length} advisory line(s)` };
     }),
   ];
 }

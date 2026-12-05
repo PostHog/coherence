@@ -19,12 +19,12 @@
  * language, so a reading pays only for the syntax it scans by.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import type { AdapterBounds, BoundarySource, DeclaredLanguage, Declares, LanguageAdapter, Ladder, SourceSyntax } from "../core/pure.ts";
-import { INTERFACE_FACTS, type CiStep, type EntranceRule, type LoadedPlugin, type MarkedFolder, type ModuleResolution, type PluginManifest, type PluginModule, type SyntaxSlot, type SyntaxTables } from "./plugin.ts";
+import { CONTRIBUTION_SLOTS, EXTENSIBLE_ENGINES, INTERFACE_FACTS, isExtensibleEngine, type CiStep, type ContributionSlot, type EntranceRule, type ExtensibleEngine, type LoadedPlugin, type MarkedFolder, type ModuleResolution, type PluginManifest, type PluginModule, type SyntaxSlot, type SyntaxTables } from "./plugin.ts";
 import { treeReaderOf, type TreeDeclaration, type TreeReader } from "./syntax-trees.ts";
 import { BUNDLED_DIR, moduleSyncOf, readManifest, throughThisCore } from "./registry.ts";
 import { setLanguageData } from "./language-data.ts";
@@ -103,12 +103,30 @@ export const LANGUAGES: readonly string[] = bundledLanguages();
 /** A language the core reads by name. */
 export type Language = string;
 
+interface EngineRegistration {
+  swap?: LoadedPlugin | undefined;
+  extenders: readonly LoadedPlugin[];
+}
+
 /**
- * Plugins each project's config names that provide one of the core's
- * languages, by project root, then by language: they take the bundled one's
- * place for that project alone.
+ * Everything a project's config registered under its root, held in one place
+ * instead of separate per-role maps: language swaps/extenders/additions,
+ * table-driven extensible engines (`EXTENSIBLE_ENGINES`), table-driven runtime
+ * contributions (`CONTRIBUTION_SLOTS`), and the monotonic registration epoch
+ * keyed by active plugin set + module stamp.
  */
-const swapsByRoot = new Map<string, Map<string, LoadedPlugin>>();
+interface ProjectPluginState {
+  plugins: readonly LoadedPlugin[];
+  swaps: ReadonlyMap<string, LoadedPlugin>;
+  extenders: readonly LoadedPlugin[];
+  added: readonly LoadedPlugin[];
+  engines: Readonly<Record<ExtensibleEngine, EngineRegistration>>;
+  contributions: Readonly<Record<ContributionSlot, readonly LoadedPlugin[]>>;
+  epoch: number;
+  signature: string;
+}
+
+const projectsByRoot = new Map<string, ProjectPluginState>();
 
 /** The project root a question is asked for: the one forProject names around it, else the project whose config was read last. */
 const scope = new AsyncLocalStorage<string>();
@@ -125,47 +143,26 @@ function rootNow(): string | undefined {
   return scope.getStore() ?? lastRoot;
 }
 
+function projectState(root?: string): ProjectPluginState | undefined {
+  const key = root === undefined ? rootNow() : resolve(root);
+  return key === undefined ? undefined : projectsByRoot.get(key);
+}
+
 /** The swaps of the project a question is asked for. */
 function swapsNow(): ReadonlyMap<string, LoadedPlugin> {
-  const root = rootNow();
-  return (root === undefined ? undefined : swapsByRoot.get(root)) ?? NO_SWAPS;
+  return projectState()?.swaps ?? NO_SWAPS;
 }
 
 const NO_SWAPS: ReadonlyMap<string, LoadedPlugin> = new Map();
 
-/**
- * Plugins each project's config names that extend one of the core's
- * languages without providing it (Convex over TypeScript), by project root,
- * in the config's order: each adds its entrance rules and wraps the syntax
- * slots it fills over the provider's, for that project alone. A project
- * that names none pays nothing for them.
- */
-const extendersByRoot = new Map<string, readonly LoadedPlugin[]>();
-
-/**
- * Plugins each project's config names that provide a language no bundled
- * plugin provides (Go), by project root, in the config's order: each is its
- * language's whole provider for that project, its manifest data and syntax
- * slots read as a bundled plugin's are.
- */
-const addedByRoot = new Map<string, readonly LoadedPlugin[]>();
-
-/** A project plugin that replaces the bundled Mirrors provider (`provides: { mirrors: true }`), by project root. */
-const mirrorsSwapByRoot = new Map<string, LoadedPlugin | undefined>();
-
-/** Project plugins that wrap the Mirrors provider (`extends: "mirrors"`), by project root, in config order. */
-const mirrorsExtendersByRoot = new Map<string, readonly LoadedPlugin[]>();
-
 /** The plugins that add a language for the project a question is asked for. */
 function addedNow(): readonly LoadedPlugin[] {
-  const root = rootNow();
-  return (root === undefined ? undefined : addedByRoot.get(root)) ?? [];
+  return projectState()?.added ?? [];
 }
 
 /** The plugins that extend the language for the project a question is asked for, in the config's order. */
 function extendersOf(language: string): readonly LoadedPlugin[] {
-  const root = rootNow();
-  return ((root === undefined ? undefined : extendersByRoot.get(root)) ?? []).filter((p) => p.manifest.extends === language);
+  return (projectState()?.extenders ?? []).filter((p) => p.manifest.extends === language);
 }
 
 /** What is derived from the providers' data, per project root, kept until that project's plugins are registered again. */
@@ -190,24 +187,48 @@ export function registerProjectPlugins(root: string, plugins: readonly LoadedPlu
   const swaps = new Map<string, LoadedPlugin>();
   const extenders: LoadedPlugin[] = [];
   const added: LoadedPlugin[] = [];
-  let mirrorsSwap: LoadedPlugin | undefined;
-  const mirrorsExtenders: LoadedPlugin[] = [];
+  const engines = Object.fromEntries(
+    EXTENSIBLE_ENGINES.map((engine) => [engine, { swap: undefined, extenders: [] as LoadedPlugin[] }]),
+  ) as Record<ExtensibleEngine, { swap?: LoadedPlugin | undefined; extenders: LoadedPlugin[] }>;
+  const contributions = Object.fromEntries(
+    CONTRIBUTION_SLOTS.map((slot) => [slot, [] as LoadedPlugin[]]),
+  ) as Record<ContributionSlot, LoadedPlugin[]>;
   for (const plugin of plugins) {
     const language = plugin.manifest.provides?.language;
     if (language !== undefined && LANGUAGES.includes(language)) {
       if (plugin.source !== "bundled") swaps.set(language, plugin);
     } else if (language !== undefined) added.push(plugin);
-    else if (plugin.manifest.provides?.mirrors === true) {
-      if (plugin.source !== "bundled") mirrorsSwap = plugin;
-    } else if (plugin.manifest.extends === "mirrors") mirrorsExtenders.push(plugin);
-    // The registry has already refused one that extends a language neither the core nor a plugin here provides.
-    else if (plugin.manifest.extends !== undefined) extenders.push(plugin);
+    for (const engine of EXTENSIBLE_ENGINES) {
+      if (plugin.manifest.provides?.[engine] === true && plugin.source !== "bundled") engines[engine].swap = plugin;
+    }
+    const ext = plugin.manifest.extends;
+    if (ext !== undefined) {
+      if (isExtensibleEngine(ext)) engines[ext].extenders.push(plugin);
+      // The registry has already refused one that extends a language/engine neither the core nor a plugin here provides.
+      else extenders.push(plugin);
+    }
+    for (const slot of CONTRIBUTION_SLOTS) {
+      if (plugin.manifest.contributes?.[slot] === true) contributions[slot].push(plugin);
+    }
   }
-  swapsByRoot.set(key, swaps);
-  extendersByRoot.set(key, extenders);
-  addedByRoot.set(key, added);
-  mirrorsSwapByRoot.set(key, mirrorsSwap);
-  mirrorsExtendersByRoot.set(key, mirrorsExtenders);
+  const signature = plugins
+    .map((p) => {
+      const mod = p.manifest.module === undefined ? "" : resolve(p.dir, p.manifest.module);
+      let mtime = "";
+      if (mod !== "") {
+        try {
+          const s = statSync(mod);
+          mtime = `${s.mtimeMs}:${s.size}`;
+        } catch {
+          mtime = "missing";
+        }
+      }
+      return `${p.name}@${p.dir}:${p.source}:${mtime}`;
+    })
+    .join("\0");
+  const prev = projectsByRoot.get(key);
+  const epoch = prev === undefined || prev.signature !== signature ? (prev?.epoch ?? 0) + 1 : prev.epoch;
+  projectsByRoot.set(key, { plugins: [...plugins], swaps, extenders, added, engines, contributions, epoch, signature });
   lastRoot = key;
   setLanguageData(languageDataTable());
 }
@@ -261,26 +282,97 @@ export function declaredProvider(): LoadedPlugin | undefined {
   return bundledPlugins().find((p) => p.manifest.provides?.declaredLanguages === true);
 }
 
+/** The bundled provider plugin for an extensible engine (`EXTENSIBLE_ENGINES`), if bundled. */
+export function bundledEngineProvider(engine: ExtensibleEngine): LoadedPlugin | undefined {
+  return bundledPlugins().find((p) => p.manifest.provides?.[engine] === true);
+}
+
+/** A project's non-bundled replacement plugin (`provides: { [engine]: true }`), if configured. */
+export function engineSwapPlugin(engine: ExtensibleEngine, root?: string): LoadedPlugin | undefined {
+  return projectState(root)?.engines[engine].swap;
+}
+
+/** A project's wrapper plugins (`extends: engine`), in config order. */
+export function engineExtenderPlugins(engine: ExtensibleEngine, root?: string): readonly LoadedPlugin[] {
+  return projectState(root)?.engines[engine].extenders ?? [];
+}
+
+/** Whether the project configured a custom replacement or wrapper for `engine` (false on the default fast path). */
+export function hasCustomEnginePlugin(engine: ExtensibleEngine, root?: string): boolean {
+  const reg = projectState(root)?.engines[engine];
+  return reg !== undefined && (reg.swap !== undefined || reg.extenders.length > 0);
+}
+
+/** Names of all active custom replacement and wrapper plugins for `engine`, in execution order. */
+export function customEnginePluginNames(engine: ExtensibleEngine, root?: string): string[] {
+  const reg = projectState(root)?.engines[engine];
+  if (reg === undefined) return [];
+  return [...(reg.swap === undefined ? [] : [reg.swap.name]), ...reg.extenders.map((p) => p.name)];
+}
+
+/** Project plugins contributing to `slot` (`CONTRIBUTION_SLOTS`), in config order. */
+export function contributionPlugins(slot: ContributionSlot, root?: string): readonly LoadedPlugin[] {
+  return projectState(root)?.contributions[slot] ?? [];
+}
+
 /** The bundled Mirrors provider plugin, if bundled. */
 export function bundledMirrorsProvider(): LoadedPlugin | undefined {
-  return bundledPlugins().find((p) => p.manifest.provides?.mirrors === true);
+  return bundledEngineProvider("mirrors");
 }
 
 /** A project's non-bundled Mirrors replacement plugin (`provides: { mirrors: true }`), if configured. */
 export function mirrorsSwapPlugin(root?: string): LoadedPlugin | undefined {
-  const key = root === undefined ? rootNow() : resolve(root);
-  return key === undefined ? undefined : mirrorsSwapByRoot.get(key);
+  return engineSwapPlugin("mirrors", root);
 }
 
 /** A project's Mirrors wrapper plugins (`extends: "mirrors"`), in config order. */
 export function mirrorsExtenderPlugins(root?: string): readonly LoadedPlugin[] {
-  const key = root === undefined ? rootNow() : resolve(root);
-  return (key === undefined ? undefined : mirrorsExtendersByRoot.get(key)) ?? [];
+  return engineExtenderPlugins("mirrors", root);
 }
 
 /** Whether the project configured a custom Mirrors provider or extender (false on the default fast path). */
 export function hasCustomMirrorsPlugin(root?: string): boolean {
-  return mirrorsSwapPlugin(root) !== undefined || mirrorsExtenderPlugins(root).length > 0;
+  return hasCustomEnginePlugin("mirrors", root);
+}
+
+/** The bundled Boundaries provider plugin, if bundled. */
+export function bundledBoundariesProvider(): LoadedPlugin | undefined {
+  return bundledEngineProvider("boundaries");
+}
+
+/** A project's non-bundled Boundaries replacement plugin (`provides: { boundaries: true }`), if configured. */
+export function boundariesSwapPlugin(root?: string): LoadedPlugin | undefined {
+  return engineSwapPlugin("boundaries", root);
+}
+
+/** A project's Boundaries wrapper plugins (`extends: "boundaries"`), in config order. */
+export function boundariesExtenderPlugins(root?: string): readonly LoadedPlugin[] {
+  return engineExtenderPlugins("boundaries", root);
+}
+
+/** Whether the project configured a custom Boundaries provider or extender (false on the default fast path). */
+export function hasCustomBoundariesPlugin(root?: string): boolean {
+  return hasCustomEnginePlugin("boundaries", root);
+}
+
+/** Project plugins contributing hook middleware (`contributes: { hooks: true }`), in config order. */
+export function hookContributorPlugins(root?: string): readonly LoadedPlugin[] {
+  return contributionPlugins("hooks", root);
+}
+
+/** Project plugins contributing advisory CI delta lines (`contributes: { ciDelta: true }`), in config order. */
+export function ciDeltaContributorPlugins(root?: string): readonly LoadedPlugin[] {
+  return contributionPlugins("ciDelta", root);
+}
+
+/** All plugins currently registered for `root` (as passed to `registerProjectPlugins`). */
+export function registeredPluginsOf(root?: string): readonly LoadedPlugin[] {
+  return projectState(root)?.plugins ?? [];
+}
+
+/** Registration epoch for `root`, incremented whenever `registerProjectPlugins(root, ...)` changes the active plugin set or a plugin module's mtime. */
+export function pluginRegistrationEpoch(root?: string): number {
+  return projectState(root)?.epoch ?? 0;
 }
 
 /** Every language currently registered for the active project (bundled + project-added). */

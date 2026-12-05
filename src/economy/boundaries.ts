@@ -17,6 +17,7 @@
  * fixing debt shrinks the baseline on the next `boundaries baseline` run.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -24,103 +25,60 @@ import { gitEnvironment, registryOf } from "../adapters/project-config.ts";
 import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
 import { execFileSync, JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
+import type {
+  AnalyzeBoundariesOptions as PureAnalyzeBoundariesOptions,
+  BoundariesProvider,
+  BoundaryBaselineSummary,
+  BoundaryCache,
+  BoundaryDelta,
+  BoundaryDeltaOptions as PureBoundaryDeltaOptions,
+  BoundaryFinding,
+  BoundaryFindingKind,
+  BoundaryLanguagesRead,
+  BoundaryReport,
+  CachedHub,
+  ComponentCycle,
+  GravityWell,
+  HubContextInput,
+  HubContextNudge,
+  MetricDelta,
+  SplitCluster,
+  WriteInput,
+} from "../core/pure.ts";
 import { loadJournal } from "../journal/store.ts";
 import { decide } from "../journal/verbs.ts";
-import { languageDataTable } from "../plugins/languages.ts";
+import { invokePluginSync } from "../plugins/invoke.ts";
+import type { LoadedPlugin } from "../plugins/plugin.ts";
+import { boundariesExtenderPlugins, boundariesSwapPlugin, languageDataTable, pluginRegistrationEpoch } from "../plugins/languages.ts";
 import type { LayerDeclaration } from "../spec/grammar.ts";
 import { CONFIG_FILE, loadSpecModel, type Component, type SpecModel } from "../spec/model.ts";
 import { componentOf, declarationsOf, importsOf, isSourceFile, isTest, sourceFiles } from "./source.ts";
 
-/** What languages a boundary reading scanned and which declared languages it skipped. */
-export interface BoundaryLanguagesRead {
-  declared: string[];
-  read: string[];
-  unread: { language: string; because: string }[];
-}
+export type {
+  BoundariesProvider,
+  BoundaryBaselineSummary,
+  BoundaryCache,
+  BoundaryDelta,
+  BoundaryFinding,
+  BoundaryFindingKind,
+  BoundaryLanguagesRead,
+  BoundaryReport,
+  CachedHub,
+  ComponentCycle,
+  GravityWell,
+  HubContextInput,
+  HubContextNudge,
+  MetricDelta,
+  SplitCluster,
+  WriteInput,
+};
 
-export type BoundaryFindingKind = "cycle" | "layer" | "surface";
-
-export interface BoundaryFinding {
-  kind: BoundaryFindingKind;
-  /** Deterministic key for baselining: `<kind>:<fromFile>-><toFile>`. */
-  key: string;
-  fromFile: string;
-  toFile: string;
-  fromComponent: string;
-  toComponent: string;
-  /** Short factual description of the boundary crossed. */
-  detail: string;
-  /** Actionable steering advice shown at write time and in reports. */
-  guidance: string;
-  baselined?: boolean;
-}
-
-export interface ComponentCycle {
-  components: string[];
-  pairs: { fromComponent: string; toComponent: string; files: { from: string; to: string }[] }[];
-}
-
-export interface GravityWell {
-  file: string;
-  component: string;
-  layer?: string;
-  /** Distinct external components importing this file. */
-  callers: string[];
-  /** Number of external files importing this file. */
-  externalFiles: number;
-  /** Whether this file's component participates in a cycle with any caller. */
-  inCycle: boolean;
-}
-
-export interface SplitCluster {
-  component: string;
-  files: number;
-  modularity: number;
-  clusters: { files: string[]; count: number }[];
-}
+export type AnalyzeBoundariesOptions = PureAnalyzeBoundariesOptions<SpecModel>;
+export type BoundaryDeltaOptions = PureBoundaryDeltaOptions<SpecModel>;
 
 export interface BoundaryBaseline {
   id: string;
   keys: Set<string>;
-}
-
-export interface BoundaryBaselineSummary {
-  id: string;
-  baselined: number;
-  gone?: number;
-}
-
-export interface BoundaryReport {
-  root: string;
-  languages: BoundaryLanguagesRead;
-  components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
-  layers: LayerDeclaration[];
-  /** Computed component-level reliance map (folder -> imported component folders). */
-  reliance: Record<string, string[]>;
-  cycles: ComponentCycle[];
-  findings: BoundaryFinding[];
-  unbaselined: number;
-  baseline?: BoundaryBaselineSummary;
-  /** Non-exposed files imported by >= GRAVITY_WELL_FAN_IN other components. */
-  gravityWells: GravityWell[];
-  /** Large components holding multiple weakly-connected internal clusters. */
-  splitClusters: SplitCluster[];
-  /** Cross-component fan-out per file (distinct other components imported) for files importing >= 1 other component. */
-  fileFanOut?: Record<string, number>;
-}
-
-export interface AnalyzeBoundariesOptions {
-  model?: SpecModel | undefined;
-  /** Skip applying the journal baseline (e.g. when computing raw debt). */
-  raw?: boolean;
-  /** Refresh the on-disk hook cache after analyzing (default true). */
-  writeCache?: boolean;
-  /**
-   * File content overrides relative to root (used to analyze another git revision
-   * like a PR base without checking out a worktree): `string` supplies content for
-   * an existing or deleted file; `null` omits a file that did not exist at that revision.
-   */
-  fileOverrides?: ReadonlyMap<string, string | null>;
 }
 
 /** External components importing a non-exposed file before it is flagged as a gravity well. */
@@ -141,49 +99,6 @@ const BASELINE_VERSION = 1;
 const CACHE_FILE = join(".coherence", "cache", "boundaries.json");
 const HUB_NUDGE_DIR = join(".coherence", "cache", "hub-nudged");
 const CACHE_VERSION = 3;
-
-export interface CachedHub {
-  component: string;
-  specFile?: string;
-  /** Other component folders that import this file. */
-  callers: string[];
-  /** Representative external caller files (diverse across calling components, capped at 5). */
-  callerFiles: string[];
-  externalFiles: number;
-  inCycle: boolean;
-  /** True when this file is part of its component's declared `exposes:` surface. */
-  isExposed?: boolean;
-  /** True when this file's component lives in a declared bottom layer (`allows: []`). */
-  isBottomLayer?: boolean;
-}
-
-export interface HubContextNudge {
-  file: string;
-  component: string;
-  specFile?: string;
-  callers: string[];
-  callerFiles: string[];
-  externalFiles: number;
-  inCycle: boolean;
-  /** True when the incoming edit removes or renames an existing exported declaration on a clean facade hub. */
-  breakingExport?: boolean;
-}
-
-export interface BoundaryCache {
-  version: number;
-  stamp: string;
-  languages: string[];
-  testFolders: string[];
-  layers: Record<string, string[]>;
-  components: { folder: string; name: string; layer?: string; exposes?: string[] }[];
-  componentImports: Record<string, string[]>;
-  baseline: string[];
-  cycles?: number;
-  unbaselined?: number;
-  gravityWells?: number;
-  /** High-fan-in hub files (imported by >= GRAVITY_WELL_FAN_IN other components) for pre-edit context nudges. */
-  hubs?: Record<string, CachedHub>;
-}
 
 export function findingKey(kind: BoundaryFindingKind, fromFile: string, toFile: string): string {
   return `${kind}:${fromFile}->${toFile}`;
@@ -569,11 +484,8 @@ function boundaryLanguagesRead(config: { languages: readonly string[]; declared?
   return { declared, read, unread };
 }
 
-/**
- * Full tree analysis of component boundaries, cycles, layer direction, exposed
- * surfaces, gravity wells, and split clusters.
- */
-export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+/** Core tree analysis producing both the pure BoundaryReport and the hook cache snapshot (never writes disk). */
+function computeCoreAnalysis(rootGiven: string, options: AnalyzeBoundariesOptions = {}): { report: BoundaryReport; cache: BoundaryCache } {
   const root = resolve(rootGiven);
   const config = readEnforcementConfig(root);
   const languages = boundaryLanguagesRead(config);
@@ -839,25 +751,22 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
     ...(c.exposes === undefined ? {} : { exposes: c.exposes }),
   }));
 
-  if (!options.raw && options.writeCache !== false) {
-    const cache: BoundaryCache = {
-      version: CACHE_VERSION,
-      stamp: cacheStamp(root, model, baseline?.id),
-      languages: [...languages.read],
-      testFolders: [...config.testFolders],
-      layers: Object.fromEntries(layers.map((l) => [l.name, [...l.allows]])),
-      components,
-      componentImports: reliance,
-      baseline: baseline === undefined ? [] : [...baseline.keys].sort(),
-      cycles: cycles.length,
-      unbaselined,
-      gravityWells: gravityWells.length,
-      ...(Object.keys(hubs).length === 0 ? {} : { hubs }),
-    };
-    writeBoundaryCache(root, cache);
-  }
+  const cache: BoundaryCache = {
+    version: CACHE_VERSION,
+    stamp: cacheStamp(root, model, baseline?.id),
+    languages: [...languages.read],
+    testFolders: [...config.testFolders],
+    layers: Object.fromEntries(layers.map((l) => [l.name, [...l.allows]])),
+    components,
+    componentImports: reliance,
+    baseline: baseline === undefined ? [] : [...baseline.keys].sort(),
+    cycles: cycles.length,
+    unbaselined,
+    gravityWells: gravityWells.length,
+    ...(Object.keys(hubs).length === 0 ? {} : { hubs }),
+  };
 
-  return {
+  const report: BoundaryReport = {
     root,
     languages,
     components,
@@ -871,6 +780,71 @@ export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesO
     splitClusters,
     ...(Object.keys(fileFanOut).length === 0 ? {} : { fileFanOut }),
   };
+  return { report, cache };
+}
+
+/** Call-scoped cache capture for nested `defaultBoundariesProvider.analyze` calls so wrapping plugins avoid scanning the tree twice without mutable global state. */
+const coreCacheScope = new AsyncLocalStorage<{ root: string; cache?: BoundaryCache }>();
+
+/**
+ * Pure core tree analysis of component boundaries (what `defaultBoundariesProvider` wraps).
+ * Never writes the hook cache on its own — core's outer `analyzeBoundaries` always owns caching.
+ */
+export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+  const root = resolve(rootGiven);
+  const { report, cache } = computeCoreAnalysis(root, options);
+  // Only capture a working-tree, baseline-aware core cache so a wrapper inspecting an alternate revision (`fileOverrides`) or raw view never poisons the working-tree hook cache.
+  const sink = coreCacheScope.getStore();
+  if (
+    sink !== undefined &&
+    sink.root === root &&
+    sink.cache === undefined &&
+    options.fileOverrides === undefined &&
+    options.raw !== true
+  ) {
+    sink.cache = cache;
+  }
+  return report;
+}
+
+/** Overlay a provider's BoundaryReport counts/surfaces onto the core-built hook cache so cache and orient reflect the provider's report. */
+function overlayReportOnCache(coreCache: BoundaryCache, report: BoundaryReport): BoundaryCache {
+  return {
+    ...coreCache,
+    ...(report.languages.read.length > 0 ? { languages: [...report.languages.read] } : {}),
+    ...(report.components.length > 0 ? { components: report.components } : {}),
+    ...(Object.keys(report.reliance).length > 0 ? { componentImports: report.reliance } : {}),
+    cycles: report.cycles.length,
+    unbaselined: report.unbaselined,
+    gravityWells: report.gravityWells.length,
+  };
+}
+
+/**
+ * Full tree analysis of component boundaries, dispatching through any configured
+ * Boundaries plugin (`provides: { boundaries: true }` or `extends: "boundaries"`),
+ * else running core directly. Core always owns writing `.coherence/cache/boundaries.json`
+ * with the active provider's report counts overlaid, so neither a replacement nor a
+ * wrapper can leave the hook cache absent or out of sync.
+ */
+export function analyzeBoundaries(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
+  const root = resolve(rootGiven);
+  // Ensure project plugins are registered from coherence.config.json before checking for a custom provider.
+  readEnforcementConfig(root);
+  const provider = customBoundariesProvider(root);
+  const shouldWriteCache = !options.raw && options.writeCache !== false;
+  if (provider === undefined) {
+    const { report, cache } = computeCoreAnalysis(root, options);
+    if (shouldWriteCache) writeBoundaryCache(root, cache);
+    return report;
+  }
+  const sink: { root: string; cache?: BoundaryCache } = { root };
+  const report = coreCacheScope.run(sink, () => provider.analyze(root, { ...options, writeCache: false }));
+  if (shouldWriteCache) {
+    const baseCache = sink.cache ?? computeCoreAnalysis(root, { ...options, writeCache: false }).cache;
+    writeBoundaryCache(root, overlayReportOnCache(baseCache, report));
+  }
+  return report;
 }
 
 /* ------------------------------------------- Hook-fast cache & write check */
@@ -997,19 +971,11 @@ function owningComponent(components: readonly { folder: string; name: string; la
   return best;
 }
 
-export interface WriteInput {
-  file: string;
-  text: string;
-  /** File text before the write (for PreToolUse), so we only check imports present in `text`. */
-  existing?: string;
-}
-
 /**
- * Check a set of incoming or freshly written files against component boundaries
- * in a few milliseconds using the cached component reliance map.
- * Never scans the whole tree on warm calls.
+ * Core write-time boundary check over incoming or freshly written files using
+ * the cached component reliance map (never scans the whole tree on warm calls).
  */
-export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
+export function checkBoundaryWritesCore(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
   const root = resolve(rootGiven);
   const cache = cacheGiven ?? ensureBoundaryCache(root);
   if (cache === undefined || cache.components.length < 2) return [];
@@ -1116,6 +1082,17 @@ export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInp
   }
 
   return findings;
+}
+
+/**
+ * Check a set of incoming or freshly written files against component boundaries,
+ * dispatching through any configured Boundaries plugin (`provides: { boundaries: true }`
+ * or `extends: "boundaries"`) when present.
+ */
+export function checkBoundaryWrites(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
+  const root = resolve(rootGiven);
+  const provider = customBoundariesProvider(root);
+  return provider?.checkWrites === undefined ? checkBoundaryWritesCore(root, writes, cacheGiven) : provider.checkWrites(root, writes, cacheGiven);
 }
 
 /** Maximum write-time boundary findings printed in one hook turn, keeping hook context bounded. */
@@ -1258,9 +1235,20 @@ export function hubContextForSession(
   if (session === undefined || files.length === 0) return { text: "", commit: () => {} };
   const root = resolve(rootGiven);
   const cache = cacheGiven ?? loadBoundaryCache(root);
-  if (cache?.hubs === undefined) return { text: "", commit: () => {} };
+  const provider = customBoundariesProvider(root);
+  if (provider?.checkHubContext === undefined && cache?.hubs === undefined) return { text: "", commit: () => {} };
   const prior = loadHubNudged(root, session);
-  const nudges = checkHubContextBeforeWrite(files, readFiles, cache, prior, breakingExportFiles);
+  const nudges =
+    provider?.checkHubContext === undefined
+      ? checkHubContextBeforeWrite(files, readFiles, cache, prior, breakingExportFiles)
+      : provider.checkHubContext({
+          root,
+          files,
+          readFiles,
+          cache,
+          alreadyNudged: prior,
+          ...(breakingExportFiles === undefined ? {} : { breakingExportFiles }),
+        });
   if (nudges.length === 0) return { text: "", commit: () => {} };
   const text = formatHubContextNudges(nudges);
   const commit = (): void => {
@@ -1276,20 +1264,48 @@ export function hubContextForSession(
   return { text, commit };
 }
 
-/** Before/after integer count for a coherence delta metric. */
-export interface MetricDelta {
-  before: number;
-  after: number;
-}
+/** The bundled default BoundariesProvider: what `plugins/boundaries/` delegates to and `extends: "boundaries"` wraps. */
+export const defaultBoundariesProvider: BoundariesProvider = {
+  analyze: (root, options) => analyzeBoundariesCore(root, options as AnalyzeBoundariesOptions | undefined),
+  checkWrites: (root, writes, cache) => checkBoundaryWritesCore(root, writes, cache),
+  checkHubContext: (input) =>
+    checkHubContextBeforeWrite(input.files, input.readFiles, input.cache, input.alreadyNudged, input.breakingExportFiles),
+  computeDelta: (root, base, changedFiles, options) =>
+    computeBoundaryDeltaCore(root, base, changedFiles, options as BoundaryDeltaOptions | undefined),
+};
 
-/** Direction-of-travel delta for component boundaries between `base` and the current tree. */
-export interface BoundaryDelta {
-  base: string;
-  findings: MetricDelta;
-  cycles: MetricDelta;
-  gravityWells: MetricDelta;
-  /** Largest cross-component fan-out increase among non-composer changed files (present when fan-out increased to >= GRAVITY_WELL_FAN_IN). */
-  maxFanOutIncrease?: { file: string; before: number; after: number };
+/** Memoized BoundariesProvider chains per root, invalidated automatically when `pluginRegistrationEpoch(root)` advances. */
+const CACHED_PROVIDERS = new Map<string, { epoch: number; provider: BoundariesProvider | undefined }>();
+
+/** Resolve the active custom BoundariesProvider chain for `root` (memoized per registration epoch), or undefined when none is configured. */
+function customBoundariesProvider(rootGiven: string): BoundariesProvider | undefined {
+  const root = resolve(rootGiven);
+  const epoch = pluginRegistrationEpoch(root);
+  const cached = CACHED_PROVIDERS.get(root);
+  if (cached !== undefined && cached.epoch === epoch) return cached.provider;
+  const swap = boundariesSwapPlugin(root);
+  const extenders = boundariesExtenderPlugins(root);
+  if (swap === undefined && extenders.length === 0) {
+    CACHED_PROVIDERS.set(root, { epoch, provider: undefined });
+    return undefined;
+  }
+  let provider: BoundariesProvider = defaultBoundariesProvider;
+  const chain: { plugin: LoadedPlugin; role: "provides" | "extends" }[] = [
+    ...(swap === undefined ? [] : [{ plugin: swap, role: "provides" as const }]),
+    ...extenders.map((plugin) => ({ plugin, role: "extends" as const })),
+  ];
+  for (const { plugin, role } of chain) {
+    const built = invokePluginSync(plugin, (mod) => {
+      if (typeof mod.boundaries !== "function") {
+        throw new Error(`plugin ${plugin.name} ${role} boundaries but its module exports no boundaries factory`);
+      }
+      return mod.boundaries({ root, base: provider });
+    });
+    if (!built.ok) throw new Error(built.reason);
+    provider = built.value;
+  }
+  CACHED_PROVIDERS.set(root, { epoch, provider });
+  return provider;
 }
 
 function readFileAtRev(root: string, rev: string, file: string): string | null {
@@ -1341,15 +1357,15 @@ function changedSinceRev(root: string, rev: string): string[] | undefined {
 }
 
 /**
- * Compute component boundary delta between `base` and the current working tree
+ * Core component boundary delta between `base` and the current working tree
  * by reading only `changedFiles` at `base` via `git show <base>:./<file>` and
  * reusing unchanged files on disk — zero worktrees, fast even on large monorepos.
  */
-export function computeBoundaryDelta(
+export function computeBoundaryDeltaCore(
   rootGiven: string,
   base: string,
   changedFiles: readonly string[],
-  options: { model?: SpecModel; headReport?: BoundaryReport; raw?: boolean } = {},
+  options: BoundaryDeltaOptions = {},
 ): BoundaryDelta | undefined {
   const root = resolve(rootGiven);
   const resolvedBase = resolveCommit(root, base);
@@ -1409,6 +1425,25 @@ export function computeBoundaryDelta(
     gravityWells: { before: baseReport.gravityWells.length, after: headReport.gravityWells.length },
     ...(maxFanOutIncrease === undefined ? {} : { maxFanOutIncrease }),
   };
+}
+
+/**
+ * Compute component boundary delta between `base` and the current working tree,
+ * dispatching through any configured Boundaries plugin (`provides: { boundaries: true }`
+ * or `extends: "boundaries"`) when present.
+ */
+export function computeBoundaryDelta(
+  rootGiven: string,
+  base: string,
+  changedFiles: readonly string[],
+  options: BoundaryDeltaOptions = {},
+): BoundaryDelta | undefined {
+  const root = resolve(rootGiven);
+  readEnforcementConfig(root);
+  const provider = customBoundariesProvider(root);
+  return provider?.computeDelta === undefined
+    ? computeBoundaryDeltaCore(root, base, changedFiles, options)
+    : provider.computeDelta(root, base, changedFiles, options);
 }
 
 function signedDelta(d: MetricDelta): string {

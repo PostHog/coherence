@@ -26,9 +26,9 @@ import { declaredLanguageOf, type DeclaredLanguage } from "../../adapters/declar
 import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
 import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../records/index.ts";
+import { invokePlugin } from "../../plugins/invoke.ts";
 import { activeLanguages, forProject, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
-import { MANIFEST } from "../../plugins/plugin.ts";
-import { moduleOf } from "../../plugins/registry.ts";
+import { MANIFEST, type LoadedPlugin } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
@@ -1572,15 +1572,19 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     const extenders = mirrorsExtenderPlugins(root);
     if (swap === undefined && extenders.length === 0) return readMirrorsCore(root, options);
     let provider: MirrorsProvider = defaultMirrorsProvider();
-    if (swap !== undefined) {
-      const mod = await moduleOf(swap);
-      if (typeof mod.mirrors !== "function") throw new MirrorUnable(`plugin ${swap.name} provides mirrors but its module exports no mirrors factory`);
-      provider = mod.mirrors({ root, base: provider });
-    }
-    for (const ext of extenders) {
-      const mod = await moduleOf(ext);
-      if (typeof mod.mirrors !== "function") throw new MirrorUnable(`plugin ${ext.name} extends mirrors but its module exports no mirrors factory`);
-      provider = mod.mirrors({ root, base: provider });
+    const chain: { plugin: LoadedPlugin; role: "provides" | "extends" }[] = [
+      ...(swap === undefined ? [] : [{ plugin: swap, role: "provides" as const }]),
+      ...extenders.map((plugin) => ({ plugin, role: "extends" as const })),
+    ];
+    for (const { plugin, role } of chain) {
+      const built = await invokePlugin(plugin, (mod) => {
+        if (typeof mod.mirrors !== "function") {
+          throw new MirrorUnable(`plugin ${plugin.name} ${role} mirrors but its module exports no mirrors factory`);
+        }
+        return mod.mirrors({ root, base: provider });
+      });
+      if (!built.ok) throw new MirrorUnable(`mirrors plugin "${built.plugin}" failed: ${built.reason}`);
+      provider = built.value;
     }
     return provider.read(root, options);
   });

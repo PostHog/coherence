@@ -63,27 +63,50 @@ export { DIFFERS, NO_EXCLUSIONS, ownerOf, restatementsOf, sourceOf, type Declare
 export { effectMotifsOf, extractEffectFunctions, type FunctionEffects } from "../../readings/mirrors/motifs.ts";
 export { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, mineMigrations, parseGitMigrationLog, readMigrations, trackedModulesOf, tsAliasesOf } from "../../readings/mirrors/migrations.ts";
 export { extractImports, fileDelegatesToTarget, formatMigrationImport, inScope, isSameFolderBarrelCaller, isSameFolderFacadeCaller, isSameLogicalSymbol, lcaFolder, splitImport } from "../../readings/mirrors/import-scan.ts";
-export { unfinishedCallerCount } from "../../readings/mirrors/policy.ts";
-export { ADVICE_CLASSES, ADVICE_VERSION, adviceFor, adviceForCore, adviceForProvider, loadAdvice, mostlyFacts, pathEntry, recordAdviceIndex, sameRole, sessionAdvice, structured, tuningAt, tuningOf, tuningProposals, withoutComments, type Advice, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Decline, type Home, type TuningProposal } from "../../readings/mirrors/advice.ts";
+export { SURFACE_SCORE, SURFACE_SHARED, alarmsOf, baseComparisonText, compareWithBase, crossFile, isAlarm, paradigmsText, proposalsOf, readingText, restatementCounts, restatementsText, surfaced, unfinishedCallerCount, type ProposedPair } from "../../readings/mirrors/policy.ts";
+export { MIRRORS_DIR, lastMirrors, orientMirrorText, recordMirrors, type RecordedMirrors } from "../../readings/mirrors/recorded.ts";
+export { ADVICE_CLASSES, ADVICE_DIR, ADVICE_TUNING_KEYS, ADVICE_VERSION, adviceFor, adviceForCore, adviceForProvider, adviceStopText, adviseFile, foldWrites, keptDeclines, loadAdvice, mostlyFacts, pathEntry, readSessionAdvice, recordAdviceIndex, sameRole, sessionAdvice, structured, tuningAt, tuningOf, tuningProposals, tuningText, withoutComments, type Advice, type AdviceBoundaries, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Decline, type FileAdviceResult, type Home, type Loaded, type TuningProposal } from "../../readings/mirrors/advice.ts";
 export { MirrorUnable, RULES, defaultMirrorsProvider, readMirrors, readMirrorsCore, regexAlternations, rulesDigest, stringAlternations } from "../../readings/mirrors/mirrors.ts";
+export { HOOK_EVENTS, isHookEvent, type HookEvent } from "../../lifecycle/hook-events.ts";
 export {
+  BASELINE_FILE,
+  BOUNDARY_BASELINE_CHOSE,
+  BOUNDARY_BASELINE_FILE_CHOSE,
   GRAVITY_WELL_FAN_IN,
   HUB_EXTERNAL_FILE_FAN_IN,
+  SPLIT_MIN_CLUSTER,
+  SPLIT_MIN_FILES,
+  SPLIT_MIN_MODULARITY,
+  WRITE_BOUNDARY_LIMIT,
   analyzeBoundaries,
+  analyzeBoundariesCore,
+  applyBoundaryBaseline,
+  baselineKeyOf,
+  boundaryOrientText,
   checkBoundaryWrites,
+  checkBoundaryWritesCore,
   checkHubContextBeforeWrite,
   computeBoundaryDelta,
+  computeBoundaryDeltaCore,
+  defaultBoundariesProvider,
+  detectSplitClusters,
+  ensureBoundaryCache,
+  findComponentCycles,
+  findingKey,
+  formatBoundaries,
   formatBoundaryDelta,
   formatHubContextNudges,
+  formatWriteBoundaryFindings,
   hasBreakingExportEdit,
   hubContextForSession,
+  invalidateBoundaryCache,
   isCleanFacadeHub,
   loadBoundaryCache,
-  type BoundaryCache,
-  type BoundaryDelta,
-  type BoundaryFinding,
-  type BoundaryReport,
-  type CachedHub,
-  type HubContextNudge,
-  type MetricDelta,
+  readBoundaryBaseline,
+  recordBoundaryBaseline,
+  refreshBoundaryCache,
+  shortestPath,
+  writeBoundaryCache,
+  type BoundaryBaseline,
+  type Who,
 } from "../../economy/boundaries.ts";

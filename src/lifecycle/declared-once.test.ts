@@ -88,7 +88,7 @@ test("every list the hooks, telemetry, ci, the update line and the lexicon verbs
 
   // No other module writes one of these lists, or a plural rule, out again.
   const declaredIn: [readonly string[], string][] = [
-    [HOOK_EVENTS, "src/lifecycle/hook-events.ts"],
+    [HOOK_EVENTS, "src/core/hook-events.ts"],
     [HOSTS, "src/core/hosts.ts"],
     [CHANGE_ACTIONS, "src/lexicon/lexicon-maintain.ts"],
     [DISPOSITIONS, "src/lexicon/lexicon-coverage.ts"],
@@ -103,7 +103,7 @@ test("every list the hooks, telemetry, ci, the update line and the lexicon verbs
     const at = relative(REPO, file);
     const code = readFileSync(file, "utf8");
     for (const [values, home] of declaredIn) if (at !== home && !(held.has(at) && values === HOOK_EVENTS)) assert.deepEqual(copiesOf(values, code), [], `${at} writes ${values.join("|")} out by hand; import it from ${home}`);
-    if (at !== "src/lifecycle/hook-events.ts" && !held.has(at)) assert.deepEqual(copiesOf([...TOOL_HOOKS], code), [], `${at} writes the tool hooks out by hand`);
+    if (at !== "src/core/hook-events.ts" && !held.has(at)) assert.deepEqual(copiesOf([...TOOL_HOOKS], code), [], `${at} writes the tool hooks out by hand`);
     if (at !== "src/core/lockfiles.ts") for (const [lockfile] of LOCKFILES) assert.ok(!new RegExp(`["'\`]${escape(lockfile)}["'\`]`).test(code), `${at} names ${lockfile} by hand; read it from core/lockfiles.ts`);
     if (at !== "src/lexicon/inflection.ts") assert.doesNotMatch(code, /\(\?:?ss\|sh\|ch\|x\|z\)es\$/, `${at} keeps a plural rule of its own; use inflection.ts`);
   }

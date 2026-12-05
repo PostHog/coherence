@@ -21,8 +21,10 @@ import { dirname, join, posix } from "node:path";
 import { fileStemOf, writeAtomically, type Advice, type AdviceBoundaries, type AdviceClass, type AdviceIndex, type AdviceRule, type AdviceTuning, type AdviceUniverse, type AdviceUniverseKind, type Home } from "../../core/index.ts";
 export type { Advice, AdviceBoundaries, AdviceClass, AdviceIndex, AdviceRule, AdviceTuning, AdviceUniverse, AdviceUniverseKind, Home };
 import { globPattern } from "../../records/index.ts";
+import { invokePluginSync } from "../../plugins/invoke.ts";
 import { coreLanguageOfExtension, forProject, hasCustomMirrorsPlugin, languageOfFile, LANGUAGES, mirrorsExtenderPlugins, mirrorsSwapPlugin, registerProjectPlugins } from "../../plugins/languages.ts";
-import { moduleSyncOf, readPlugins } from "../../plugins/registry.ts";
+import type { LoadedPlugin } from "../../plugins/plugin.ts";
+import { readPlugins } from "../../plugins/registry.ts";
 import { adviceSyntaxForFile, formatMigrationImport, hasProjectImport, inScope, isBuildConfigFile, isSameFolderBarrelCaller, splitImport } from "./import-scan.ts";
 import type { MigrationArrow } from "./model.ts";
 import type { MirrorAdviceInput, MirrorAdviceSyntax, MirrorsProvider } from "./plugin-types.ts";
@@ -1058,15 +1060,19 @@ function customAdviceProvider(root: string): MirrorsProvider | undefined {
     return readMirrorsCore(r, options);
   };
   let provider: MirrorsProvider = { read: lazyRead, advise: adviceForProvider };
-  if (swap !== undefined) {
-    const mod = moduleSyncOf(swap);
-    if (typeof mod.mirrors !== "function") throw new Error(`plugin ${swap.name} provides mirrors but its module exports no mirrors factory`);
-    provider = mod.mirrors({ root, base: provider });
-  }
-  for (const ext of extenders) {
-    const mod = moduleSyncOf(ext);
-    if (typeof mod.mirrors !== "function") throw new Error(`plugin ${ext.name} extends mirrors but its module exports no mirrors factory`);
-    provider = mod.mirrors({ root, base: provider });
+  const chain: { plugin: LoadedPlugin; role: "provides" | "extends" }[] = [
+    ...(swap === undefined ? [] : [{ plugin: swap, role: "provides" as const }]),
+    ...extenders.map((plugin) => ({ plugin, role: "extends" as const })),
+  ];
+  for (const { plugin, role } of chain) {
+    const built = invokePluginSync(plugin, (mod) => {
+      if (typeof mod.mirrors !== "function") {
+        throw new Error(`plugin ${plugin.name} ${role} mirrors but its module exports no mirrors factory`);
+      }
+      return mod.mirrors({ root, base: provider });
+    });
+    if (!built.ok) throw new Error(`mirrors plugin "${built.plugin}" failed: ${built.reason}`);
+    provider = built.value;
   }
   return provider;
 }
