@@ -141,6 +141,8 @@ export type {
   BoundaryCache,
   WriteInput,
   MetricDelta,
+  FileBloatDelta,
+  ModuleStateDelta,
   BoundaryDelta,
   HubContextInput,
   BoundaryDeltaOptions,

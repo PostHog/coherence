@@ -24,6 +24,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { gitEnvironment, registryOf } from "../adapters/project-config.ts";
 import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
 import { languageOfFile, readEnforcementConfig } from "../records/index.ts";
+import { computeFileHealthDelta } from "./file-health.ts";
 import { execFileSync, JournalError, parseFlags, writeAtomically, type Io } from "../core/index.ts";
 import type {
   AnalyzeBoundariesOptions as PureAnalyzeBoundariesOptions,
@@ -38,10 +39,12 @@ import type {
   BoundaryReport,
   CachedHub,
   ComponentCycle,
+  FileBloatDelta,
   GravityWell,
   HubContextInput,
   HubContextNudge,
   MetricDelta,
+  ModuleStateDelta,
   SplitCluster,
   WriteInput,
 } from "../core/pure.ts";
@@ -65,10 +68,12 @@ export type {
   BoundaryReport,
   CachedHub,
   ComponentCycle,
+  FileBloatDelta,
   GravityWell,
   HubContextInput,
   HubContextNudge,
   MetricDelta,
+  ModuleStateDelta,
   SplitCluster,
   WriteInput,
 };
@@ -1418,12 +1423,15 @@ export function computeBoundaryDeltaCore(
       }
     }
   }
+  const health = computeFileHealthDelta(root, changedFiles, overrides);
   return {
     base: resolvedBase,
     findings: { before: baseReport.unbaselined, after: headReport.unbaselined },
     cycles: { before: baseReport.cycles.length, after: headReport.cycles.length },
     gravityWells: { before: baseReport.gravityWells.length, after: headReport.gravityWells.length },
     ...(maxFanOutIncrease === undefined ? {} : { maxFanOutIncrease }),
+    ...(health.fileBloat.length === 0 ? {} : { fileBloat: health.fileBloat }),
+    ...(health.moduleStateGrowth.length === 0 ? {} : { moduleStateGrowth: health.moduleStateGrowth }),
   };
 }
 
@@ -1461,6 +1469,16 @@ export function formatBoundaryDelta(delta: BoundaryDelta): string {
   if (delta.maxFanOutIncrease !== undefined) {
     const f = delta.maxFanOutIncrease;
     parts.push(`fan-out increase: ${f.file} (${f.before} -> ${f.after} components, +${f.after - f.before})`);
+  }
+  if (delta.fileBloat !== undefined && delta.fileBloat.length > 0) {
+    const b = delta.fileBloat[0]!;
+    const more = delta.fileBloat.length > 1 ? ` (+${delta.fileBloat.length - 1} more)` : "";
+    parts.push(`file bloat: ${b.file} (${b.beforeLines} -> ${b.afterLines} lines, +${b.afterLines - b.beforeLines})${more}`);
+  }
+  if (delta.moduleStateGrowth !== undefined && delta.moduleStateGrowth.length > 0) {
+    const s = delta.moduleStateGrowth[0]!;
+    const more = delta.moduleStateGrowth.length > 1 ? ` (+${delta.moduleStateGrowth.length - 1} more)` : "";
+    parts.push(`module state: ${s.file} (${s.beforeStores} -> ${s.afterStores} mutable stores: ${s.addedNames.slice(0, 3).join(", ")})${more}`);
   }
   return `delta vs ${delta.base.slice(0, 7)}: ${parts.join(" | ")}`;
 }

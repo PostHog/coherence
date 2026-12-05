@@ -19,7 +19,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { gitEnvironment, registryOf, registryProblems } from "../adapters/project-config.ts";
-import { analyzeBoundaries, computeBoundaryDelta, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
+import { analyzeBoundaries, computeBoundaryDelta, type BoundaryDelta, type BoundaryFinding, type BoundaryReport, type FileBloatDelta, type MetricDelta, type ModuleStateDelta } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
 import { execFileSync, type Io } from "../core/index.ts";
 import { ciDeltaContributorPlugins, customEnginePluginNames, hasCustomBoundariesPlugin } from "../plugins/languages.ts";
@@ -74,6 +74,8 @@ export interface CoherenceDelta {
   gravityWells?: MetricDelta;
   restatements?: MetricDelta;
   maxFanOutIncrease?: { file: string; before: number; after: number };
+  fileBloat?: FileBloatDelta[];
+  moduleStateGrowth?: ModuleStateDelta[];
   /** Advisory Markdown bullet lines contributed by `contributes: { ciDelta: true }` plugins. */
   pluginLines?: string[];
 }
@@ -352,6 +354,16 @@ function formatCoherenceDeltaLines(delta: CoherenceDelta): string[] {
     const f = delta.maxFanOutIncrease;
     out.push(`- Cross-component fan-out increased: ${code(f.file)} (${f.before} → ${f.after} components, +${f.after - f.before})`);
   }
+  if (delta.fileBloat !== undefined && delta.fileBloat.length > 0) {
+    const shown = delta.fileBloat.slice(0, 3).map((b) => `${code(b.file)} (${b.beforeLines} → ${b.afterLines} lines, +${b.afterLines - b.beforeLines})`);
+    const more = delta.fileBloat.length > 3 ? `, +${delta.fileBloat.length - 3} more` : "";
+    out.push(`- Single-file growth above ceiling: ${shown.join(", ")}${more}`);
+  }
+  if (delta.moduleStateGrowth !== undefined && delta.moduleStateGrowth.length > 0) {
+    const shown = delta.moduleStateGrowth.slice(0, 3).map((s) => `${code(s.file)} (${s.beforeStores} → ${s.afterStores} mutable stores: ${s.addedNames.slice(0, 3).join(", ")})`);
+    const more = delta.moduleStateGrowth.length > 3 ? `, +${delta.moduleStateGrowth.length - 3} more` : "";
+    out.push(`- Mutable module-level state grew: ${shown.join(", ")}${more}`);
+  }
   for (const line of delta.pluginLines ?? []) {
     const trimmed = line.trim();
     if (trimmed !== "") out.push(trimmed.startsWith("- ") ? trimmed : `- ${trimmed}`);
@@ -614,6 +626,8 @@ export async function readCoherenceDelta(
         delta.cycles = bDelta.cycles;
         delta.gravityWells = bDelta.gravityWells;
         if (bDelta.maxFanOutIncrease !== undefined) delta.maxFanOutIncrease = bDelta.maxFanOutIncrease;
+        if (bDelta.fileBloat !== undefined && bDelta.fileBloat.length > 0) delta.fileBloat = bDelta.fileBloat;
+        if (bDelta.moduleStateGrowth !== undefined && bDelta.moduleStateGrowth.length > 0) delta.moduleStateGrowth = bDelta.moduleStateGrowth;
         hasAny = true;
       }
     } catch {
