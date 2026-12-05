@@ -501,8 +501,8 @@ export async function buildReport(given: string, session: string, readGapsOf: Ga
   return renderReport(projects, session, atTop ? { problems: registryProblems(registry.top), changed: base === undefined ? undefined : changedRead(changedSince(root, base)) } : undefined);
 }
 
-/** Per-plugin deadline for custom boundaries plugins inside `ci report`. */
-export const CI_BOUNDARIES_PLUGIN_TIMEOUT_MS = 30_000;
+/** Per-plugin deadline for custom boundaries plugins inside `ci report` (generous for large monorepos while still terminating infinite loops). */
+export const CI_BOUNDARIES_PLUGIN_TIMEOUT_MS = 120_000;
 
 /** Unbaselined component boundary findings (and the full report for delta reuse) for one project; undefined for a single-component project. */
 async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read: BoundariesRead; report?: BoundaryReport } | undefined> {

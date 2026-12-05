@@ -240,7 +240,8 @@ export async function resolveActiveContributors<
 
   for (const plugin of plugins) {
     const scope = `hooks:${plugin.name}`;
-    if (isPluginBenched(root, session, scope)) continue;
+    const isToolEvent = TOOL_HOOKS.has(event);
+    if (isToolEvent && isPluginBenched(root, session, scope)) continue;
     const timeoutMs = boundedPluginTimeoutMs(deadlineAt, perCapMs);
     const result = await callPluginWorker<{ contributors: LoadedHookContributorMeta[]; warnings: PluginWarning[] }>({
       root,
@@ -261,18 +262,18 @@ export async function resolveActiveContributors<
         key: `hooks:${result.plugin}:factory:${result.timedOut === true ? "timeout" : "error"}`,
         message: `Hook plugin "${result.plugin}" failed: ${result.reason}`,
       });
-      if (result.timedOut === true) {
+      if (isToolEvent && result.timedOut === true) {
         const { count, justBenched } = recordPluginTimeout(root, session, scope);
         if (justBenched) {
           warnings.push({
             key: `hooks:${result.plugin}:factory:benched`,
-            message: `Hook plugin "${result.plugin}" timed out ${count} times in a row and has been benched for the rest of this session.`,
+            message: `Hook plugin "${result.plugin}" timed out ${count} times in a row and has been benched on tool hooks for the rest of this session.`,
           });
         }
       }
       continue;
     }
-    recordPluginSuccess(root, session, scope);
+    if (isToolEvent) recordPluginSuccess(root, session, scope);
     warnings.push(...result.value.warnings);
     for (const meta of result.value.contributors) {
       loadedMetas.push({ pluginName: plugin.name, scope, meta });
@@ -283,14 +284,16 @@ export async function resolveActiveContributors<
   const terminatedScopes = new Map<string, string>();
   const allContributorIds = [...merged.map((c) => c.id), ...loadedMetas.map((m) => m.meta.id)];
   for (const { pluginName, scope, meta } of loadedMetas) {
-    if (isPluginBenched(root, session, meta.id)) continue;
+    // Benching only applies on tool hooks so enforcing contributors can never be silently skipped at Stop/SubagentStop.
+    if (TOOL_HOOKS.has(event) && isPluginBenched(root, session, meta.id)) continue;
     const wrapped = {
       id: meta.id,
       events: meta.events,
       ...(meta.enforces === undefined ? {} : { enforces: meta.enforces }),
       ...(meta.priority === undefined ? {} : { priority: meta.priority }),
       async run(ctx: BridgeableContributorContext) {
-        if (isPluginBenched(ctx.root, ctx.session, meta.id)) return undefined;
+        const isToolEvent = TOOL_HOOKS.has(ctx.event);
+        if (isToolEvent && isPluginBenched(ctx.root, ctx.session, meta.id)) return undefined;
         const culprit = terminatedScopes.get(scope);
         if (culprit !== undefined) {
           return {
@@ -325,14 +328,16 @@ export async function resolveActiveContributors<
         if (!res.ok) {
           if (res.timedOut === true) {
             terminatedScopes.set(scope, meta.id);
-            const { count, justBenched } = recordPluginTimeout(ctx.root, ctx.session, meta.id);
-            if (justBenched) {
-              throw new Error(`${res.reason} (timed out ${count} times in a row — benched for the rest of this session)`);
+            if (isToolEvent) {
+              const { count, justBenched } = recordPluginTimeout(ctx.root, ctx.session, meta.id);
+              if (justBenched) {
+                throw new Error(`${res.reason} (timed out ${count} times in a row — benched on tool hooks for the rest of this session)`);
+              }
             }
           }
           throw new Error(res.reason);
         }
-        recordPluginSuccess(ctx.root, ctx.session, meta.id);
+        if (isToolEvent) recordPluginSuccess(ctx.root, ctx.session, meta.id);
         const value = res.value;
         if (value === undefined) return undefined;
         return {

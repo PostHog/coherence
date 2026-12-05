@@ -1219,8 +1219,10 @@ test("consistent timeouts bench a contributor after 3 in a row (not 1), sibling 
       "  hooks(ctx) {",
       "    return [{",
       '      id: "spotty",',
-      '      events: ["PreToolUse"],',
-      "      run() {",
+      '      events: ["PreToolUse", "SubagentStop"],',
+      "      enforces: true,",
+      "      run(hctx) {",
+      '        if (hctx.event === "SubagentStop") return { refuse: "ENFORCING_STOP_CHECK_STILL_RUNS" };',
       '        if (existsSync(join(ctx.root, ".should-hang"))) { while (true) {} }',
       '        return { context: "FLAKY_OK" };',
       "      },",
@@ -1259,14 +1261,24 @@ test("consistent timeouts bench a contributor after 3 in a row (not 1), sibling 
     const r4 = await call();
     assert.doesNotMatch(r4.stdout, /benched/, "streak 2 must not bench");
     const r5 = await call();
-    assert.match(r5.stdout, /timed out 3 times in a row — benched for the rest of this session/, "3rd consecutive timeout must bench for the session");
+    assert.match(r5.stdout, /timed out 3 times in a row — benched on tool hooks for the rest of this session/, "3rd consecutive timeout must bench on tool hooks for the session");
 
-    // Call #6: benched -> skips immediately without timing out or waiting 120 ms.
+    // Call #6: benched on tool hooks -> skips immediately without timing out or waiting 120 ms.
     const t0 = Date.now();
     const r6 = await call();
     const benchElapsed = Date.now() - t0;
-    assert.doesNotMatch(r6.stdout, /timed out/, "benched contributor must not run again in the same session");
+    assert.doesNotMatch(r6.stdout, /timed out/, "benched contributor must not run again on tool hooks in the same session");
     assert.ok(benchElapsed < 100, `benched contributor must skip promptly (took ${benchElapsed}ms)`);
+
+    // SubagentStop is NEVER silently benched: an enforcing contributor still runs and refuses at SubagentStop!
+    const stopRes = await runHook(
+      "SubagentStop",
+      { cwd: benchDir, session_id: "s-bench" },
+      benchDir,
+      { deadlineMs: 5_000, contributorTimeoutMs: 500 },
+    );
+    assert.equal(stopRes.exit, 2, `enforcing contributor benched on tool hooks must still refuse SubagentStop (stderr=${stopRes.stderr})`);
+    assert.match(stopRes.stderr, /ENFORCING_STOP_CHECK_STILL_RUNS/);
   } finally {
     rmSync(benchDir, { recursive: true, force: true });
   }
