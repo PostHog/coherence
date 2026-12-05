@@ -588,3 +588,131 @@ test("each parser-using verb and hook event (including Stop and SubagentStop) st
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse code write) start parsers lazily without pre-seeded cache or leak-guard eager startup", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "coherence-cold-nocache-runner-"));
+  const projects: string[] = [];
+  const makeFreshProject = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "coherence-cold-nocache-proj-"));
+    projects.push(dir);
+    populateLazyProject(dir);
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "commit.gpgsign=false", ...args], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+    assert.equal(git("init", "-q", "-b", "main").status, 0);
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-q", "-m", "seed").status, 0);
+    return dir;
+  };
+  try {
+    const coldRunner = join(scratch, "cold-nocache.mjs");
+    writeFileSync(
+      coldRunner,
+      [
+        'import assert from "node:assert/strict";',
+        `import { cli } from ${JSON.stringify(resolve(HERE, "..", "cli-fixture.ts"))};`,
+        "const notStartedLog = [];",
+        'globalThis[Symbol.for("coherence.parser.notStarted")] = notStartedLog;',
+        "const spec = JSON.parse(process.env.COHERENCE_COLD_CASE);",
+        "const res = await cli(spec.args, { cwd: spec.cwd, ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }) });",
+        'assert.equal(res.status, spec.expectStatus, `${spec.label}: status ${res.status}\\n${res.stderr}${res.stdout}`);',
+        'if (spec.expectOut) assert.match(res.stdout, new RegExp(spec.expectOut), `${spec.label}: stdout=${res.stdout}`);',
+        'if (spec.rejectOut) assert.doesNotMatch(res.stdout, new RegExp(spec.rejectOut), `${spec.label}: stdout=${res.stdout}`);',
+        'assert.deepEqual(notStartedLog, [], `${spec.label}: zero not-started parser misses when boundary cache is absent`);',
+      ].join("\n"),
+    );
+
+    const pSeeded = makeFreshProject();
+    const pPreNoCache = makeFreshProject();
+    const pPostNoCache = makeFreshProject();
+    writeFileSync(join(pPostNoCache, "src", "core", "index.ts"), 'import { v } from "../app/index.ts";\nexport function init(): number { return v; }\n');
+
+    const runCase = async (coldCase: { label: string; args: string[]; cwd: string; stdin: string; expectStatus: number; expectOut?: string; rejectOut?: string }): Promise<void> => {
+      try {
+        await execFileAsync(process.execPath, ["--disable-warning=ExperimentalWarning", coldRunner], {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            COHERENCE_NO_WARM_UP: "1",
+            COHERENCE_TELEMETRY: "0",
+            COHERENCE_NO_UPDATE_CHECK: "1",
+            COHERENCE_NO_EAGER_PARSERS: "1",
+            COHERENCE_COLD_CASE: JSON.stringify(coldCase),
+          },
+          timeout: 30_000,
+        });
+      } catch (error) {
+        const e = error as { stdout?: string; stderr?: string; message?: string };
+        assert.fail(`${coldCase.label} failed:\n${e.stderr ?? ""}${e.stdout ?? ""}${e.message ?? ""}`);
+      }
+    };
+
+    // 1. Run SessionStart (seeds cache lazily) in parallel with no-cache PreToolUse & PostToolUse code writes.
+    const firstBatch = [
+      {
+        label: "SessionStart (no cache)",
+        args: ["hook", "SessionStart"],
+        cwd: pSeeded,
+        stdin: JSON.stringify({ cwd: pSeeded, session_id: "cold-nocache-start" }),
+        expectStatus: 0,
+      },
+      {
+        label: "PreToolUse code write (no cache)",
+        args: ["hook", "PreToolUse"],
+        cwd: pPreNoCache,
+        stdin: JSON.stringify({
+          cwd: pPreNoCache,
+          session_id: "cold-nocache-pre",
+          tool_name: "Write",
+          tool_input: {
+            file_path: join(pPreNoCache, "src", "core", "index.ts"),
+            content: 'import { v } from "../app/index.ts";\nexport function init(): number { return v; }\n',
+          },
+        }),
+        expectStatus: 0,
+      },
+      {
+        label: "PostToolUse code write (no cache)",
+        args: ["hook", "PostToolUse"],
+        cwd: pPostNoCache,
+        stdin: JSON.stringify({
+          cwd: pPostNoCache,
+          session_id: "cold-nocache-post",
+          tool_name: "Write",
+          tool_input: {
+            file_path: join(pPostNoCache, "src", "core", "index.ts"),
+            content: 'import { v } from "../app/index.ts";\nexport function init(): number { return v; }\n',
+          },
+        }),
+        expectStatus: 0,
+      },
+    ];
+    const settledFirst = await Promise.allSettled(firstBatch.map(runCase));
+    for (const r of settledFirst) if (r.status === "rejected") throw r.reason;
+
+    // 2. Now that SessionStart seeded the cache on pSeeded, verify cold PostToolUse code write reports the layer violation with zero parser misses.
+    writeFileSync(join(pSeeded, "src", "core", "index.ts"), 'import { v } from "../app/index.ts";\nexport function init(): number { return v; }\n');
+    await runCase({
+      label: "PostToolUse code write (SessionStart-seeded cache)",
+      args: ["hook", "PostToolUse"],
+      cwd: pSeeded,
+      stdin: JSON.stringify({
+        cwd: pSeeded,
+        session_id: "cold-seeded-post",
+        tool_name: "Write",
+        tool_input: {
+          file_path: join(pSeeded, "src", "core", "index.ts"),
+          content: 'import { v } from "../app/index.ts";\nexport function init(): number { return v; }\n',
+        },
+      }),
+      expectStatus: 0,
+      expectOut: "Boundary \\(layer\\):",
+    });
+  } finally {
+    for (const p of projects) rmSync(p, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

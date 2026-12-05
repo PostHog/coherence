@@ -254,6 +254,6 @@ async function installBudgets(file: string): Promise<void> {
 }
 
 if (process.env["NODE_TEST_CONTEXT"] !== undefined) {
-  await startParsers();
+  if (process.env["COHERENCE_NO_EAGER_PARSERS"] !== "1") await startParsers();
   await install();
 }
