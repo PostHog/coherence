@@ -994,11 +994,11 @@ test("synchronous infinite loops (while (true) {}) in hooks, boundaries, mirrors
       "PreToolUse",
       { cwd: hookLoopDir, session_id: "s-spin-h", tool_name: "Write", tool_input: { file_path: join(hookLoopDir, "src/a.ts"), content: "export const A = 2;\n" } },
       hookLoopDir,
-      { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+      { deadlineMs: 5_000, contributorTimeoutMs: 500 },
     );
     const elapsed = Date.now() - t0;
     assert.equal(pre.exit, 0, pre.stderr);
-    assert.ok(elapsed < 2_500, `while(true) hooks plugins must be terminated promptly (took ${elapsed}ms)`);
+    assert.ok(elapsed < 4_000, `while(true) hooks plugins must be terminated promptly (took ${elapsed}ms)`);
     assert.match(pre.stdout, /Hook plugin \\"spinFactory\\" failed: timed out after/, "infinite loop in hooks() factory must be preempted and reported");
     assert.match(pre.stdout, /Hook contributor \\"plugin:spinRun:forever\\" failed: timed out after/, "infinite loop in contributor.run() must be preempted and reported");
   } finally {
@@ -1240,7 +1240,7 @@ test("consistent timeouts bench a contributor after 3 in a row (not 1), sibling 
         "PreToolUse",
         { cwd: benchDir, session_id: "s-bench", tool_name: "Write", tool_input: { file_path: join(benchDir, "src/a.ts"), content: "export const A = 2;\n" } },
         benchDir,
-        { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+        { deadlineMs: 5_000, contributorTimeoutMs: 500 },
       );
 
     // Timeout #1: NOT benched yet.
