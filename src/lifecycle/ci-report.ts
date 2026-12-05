@@ -616,7 +616,12 @@ export async function readCoherenceDelta(
         if (bDelta.maxFanOutIncrease !== undefined) delta.maxFanOutIncrease = bDelta.maxFanOutIncrease;
         hasAny = true;
       }
-    } catch {
+    } catch (error) {
+      if (hasCustomBoundariesPlugin(root)) {
+        const reason = error instanceof Error ? error.message : String(error);
+        delta.pluginLines = [...(delta.pluginLines ?? []), `Boundaries plugin delta failed: ${cell(reason)}`];
+        hasAny = true;
+      }
       // Advisory only; never fail report on boundary delta error.
     }
   }
