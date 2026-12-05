@@ -1,5 +1,5 @@
 - extend a plugin role: A new plugin capability or extension point reads from one registry table, runs through the plugin invoker chokepoint, and is tested across both wrapping and standalone replacement paths.
-  when: edit src/**/*.ts adding provides | edit src/**/*.ts adding contributes | edit src/**/*.ts adding moduleOf | edit src/**/*.ts adding moduleSyncOf
+  when: edit src/plugins/**/*.ts adding provides | edit src/plugins/**/*.ts adding contributes | edit src/**/*.ts adding moduleOf | edit src/**/*.ts adding moduleSyncOf
   step: declare every engine or contribution slot once in the registry table so manifest validation, plugin check duties, notices, and docs read from one source rather than parallel maps
     leaves: one declarative table entry with zero duplicated key lists
   step: route every plugin call in hooks and CI through the bounded plugin invoker rather than calling moduleOf or moduleSyncOf directly

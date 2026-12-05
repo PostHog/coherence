@@ -112,7 +112,7 @@
   reach: kernel
   because: a lexicon entry is injected into every session, so a term filed as the wrong kind of thing (a field as a concept, a common word as a rejection) costs every later session a false finding or a missing one
 - bound hook and plugin waits: Every hook deadline, per-contributor timeout, and circuit breaker shares one entrypoint deadline, tests production defaults, and never suppresses enforcing stop checks.
-  when: edit src/lifecycle/**/*.ts adding setTimeout | edit src/lifecycle/**/*.ts adding deadlineAt | edit src/lifecycle/**/*.ts adding timeoutMs | edit src/lifecycle/**/*.ts adding benched
+  when: edit src/lifecycle/**/*.ts adding deadlineAt | edit src/lifecycle/**/*.ts adding timeoutMs | edit src/lifecycle/**/*.ts adding contributorTimeoutMs
   step: compute one deadlineAt at the hook entrypoint and pass it through every phase rather than starting a fresh window per stage
     leaves: single deadlineAt threaded across resolution and execution
   step: keep warning deduplication keys free of varying millisecond counts or timestamps so repeat warnings collapse once per session

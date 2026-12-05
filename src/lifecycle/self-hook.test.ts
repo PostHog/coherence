@@ -589,7 +589,7 @@ test("each parser-using verb and hook event (including Stop and SubagentStop) st
   }
 });
 
-test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse code write) start parsers lazily without pre-seeded cache or leak-guard eager startup", async () => {
+test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse code write) start parsers lazily without a pre-seeded boundary cache", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "coherence-cold-nocache-runner-"));
   const projects: string[] = [];
   const makeFreshProject = (): string => {
@@ -639,7 +639,6 @@ test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse c
             COHERENCE_NO_WARM_UP: "1",
             COHERENCE_TELEMETRY: "0",
             COHERENCE_NO_UPDATE_CHECK: "1",
-            COHERENCE_NO_EAGER_PARSERS: "1",
             COHERENCE_COLD_CASE: JSON.stringify(coldCase),
           },
           timeout: 30_000,
@@ -650,7 +649,8 @@ test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse c
       }
     };
 
-    // 1. Run SessionStart (seeds cache lazily) in parallel with no-cache PreToolUse & PostToolUse code writes.
+    // 1. Run SessionStart (seeds .coherence/cache/boundaries.json lazily) in parallel with
+    //    no-cache PreToolUse & PostToolUse code writes (which deliberately emit no boundary advice when no cache exists).
     const firstBatch = [
       {
         label: "SessionStart (no cache)",
@@ -673,6 +673,7 @@ test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse c
           },
         }),
         expectStatus: 0,
+        rejectOut: "Boundary \\(",
       },
       {
         label: "PostToolUse code write (no cache)",
@@ -688,12 +689,15 @@ test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse c
           },
         }),
         expectStatus: 0,
+        rejectOut: "Boundary \\(",
       },
     ];
     const settledFirst = await Promise.allSettled(firstBatch.map(runCase));
     for (const r of settledFirst) if (r.status === "rejected") throw r.reason;
 
-    // 2. Now that SessionStart seeded the cache on pSeeded, verify cold PostToolUse code write reports the layer violation with zero parser misses.
+    assert.equal(existsSync(join(pSeeded, ".coherence", "cache", "boundaries.json")), true, "SessionStart must create .coherence/cache/boundaries.json");
+
+    // 2. Now that SessionStart seeded .coherence/cache/boundaries.json on pSeeded, verify cold PostToolUse code write reports the layer violation with zero parser misses.
     writeFileSync(join(pSeeded, "src", "core", "index.ts"), 'import { v } from "../app/index.ts";\nexport function init(): number { return v; }\n');
     await runCase({
       label: "PostToolUse code write (SessionStart-seeded cache)",
