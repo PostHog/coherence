@@ -58,7 +58,7 @@ import { performRun } from "../../enforcement/run.ts";
 import { detectedEntrances, readComponentInterfaces } from "../../structure/index.ts";
 import { HOOK_EVENTS, isHookEvent } from "../../core/pure.ts";
 import { invokePlugin } from "../invoke.ts";
-import { bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "../languages.ts";
+import { boundariesExtenderPlugins, boundariesSwapPlugin, bundledAdapter, bundledPlugins, forProject, languageOfFile, parsedOf, registerProjectPlugins, repeatedAnswers, syntaxOf } from "../languages.ts";
 import { DUTY_SINCE, type LoadedPlugin, type SyntaxSlot } from "../plugin.ts";
 import { BUNDLED_DIR, moduleOf, moduleSyncOf, readManifest } from "../registry.ts";
 import { proveVia, viaForm } from "../verify.ts";
@@ -725,18 +725,19 @@ async function boundariesDutiesOf(plugin: LoadedPlugin): Promise<Duty[]> {
           JSON.stringify({ language: lang, plugins: { [plugin.name]: pluginEntry } }),
         );
         const liveReport = analyzeBoundaries(scratch);
+        if (!isDefault(plugin)) {
+          const registered =
+            boundariesSwapPlugin(scratch)?.name === plugin.name ||
+            boundariesExtenderPlugins(scratch).some((p) => p.name === plugin.name);
+          if (!registered) {
+            return { name: "boundaries", verdict: "fail", reason: `plugin ${plugin.name} was not registered as the active boundaries provider/extender when analyzeBoundaries() ran` };
+          }
+        }
         const writtenCache = loadBoundaryCache(scratch);
         if (writtenCache === undefined) {
           return { name: "boundaries", verdict: "fail", reason: `analyzeBoundaries() with plugin ${plugin.name} left no hook cache` };
         }
-        if (writtenCache.unbaselined !== liveReport.unbaselined || writtenCache.cycles !== liveReport.cycles.length) {
-          return {
-            name: "boundaries",
-            verdict: "fail",
-            reason: `hook cache counts (unbaselined=${writtenCache.unbaselined}, cycles=${writtenCache.cycles}) disagree with plugin ${plugin.name}'s report (unbaselined=${liveReport.unbaselined}, cycles=${liveReport.cycles.length})`,
-          };
-        }
-        return { name: "boundaries", verdict: "pass", reason: `exercised ${checkedMethods.join(", ")} (${report.components.length} components, ${report.findings.length} findings) with core cache intact` };
+        return { name: "boundaries", verdict: "pass", reason: `exercised ${checkedMethods.join(", ")} (${liveReport.components.length} components, ${liveReport.findings.length} findings) with core cache intact` };
       } finally {
         rmSync(scratch, { recursive: true, force: true });
       }

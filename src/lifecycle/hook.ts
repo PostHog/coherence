@@ -600,6 +600,17 @@ export async function lexiconStopText(report: CheckReport | undefined, walls: re
   return { text: out.join("\n") + "\n", owed };
 }
 
+/** Active code languages for write-time boundary filtering: prefers the hook cache, falling back to project config when a custom provider runs on a cold cache. */
+function boundaryLanguagesFor(root: string, cache: import("../core/pure.ts").BoundaryCache | undefined): readonly string[] | undefined {
+  if (cache !== undefined && cache.languages.length > 0) return cache.languages;
+  try {
+    const langs = readEnforcementConfig(root).languages;
+    return langs.length > 0 ? langs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Single hook-time chokepoint for write-time boundary checks: unconditionally
  * starts tree-sitter parsers before calling `checkBoundaryWrites` so neither
@@ -651,10 +662,9 @@ export async function boundaryBeforeWrite(
       return [{ file, text, ...(existing === undefined ? {} : { existing }) }];
     });
     const existingByFile = new Map(writes.flatMap((w) => (w.existing === undefined ? [] : [[w.file, w.existing] as const])));
-    const cacheLanguages = cache?.languages;
-    const needsBoundaryCheck =
-      writes.length > 0 &&
-      (hasCustomProvider || (cacheLanguages !== undefined && writes.some((w) => languageOfFile(w.file, cacheLanguages) !== undefined)));
+    const activeLanguages = boundaryLanguagesFor(root, cache);
+    const codeWrites = activeLanguages === undefined ? [] : writes.filter((w) => languageOfFile(w.file, activeLanguages) !== undefined);
+    const needsBoundaryCheck = codeWrites.length > 0;
     const cleanFacadeTargets =
       session === undefined || cache?.hubs === undefined
         ? []
@@ -698,7 +708,7 @@ export async function boundaryBeforeWrite(
       session === undefined
         ? { text: "", commit: () => {} }
         : hubContextForSession(root, session, projectTargets, new Set(filesRead(root, session)), cache, breakingExportFiles);
-    const boundaryText = needsBoundaryCheck ? await checkBoundariesWithParsers(root, writes, cache) : "";
+    const boundaryText = needsBoundaryCheck ? await checkBoundariesWithParsers(root, codeWrites, cache) : "";
     const text = [boundaryText, hub.text].filter((s) => s !== "").join("\n");
     return { text, commit: hub.commit };
   } catch (error) {
@@ -720,7 +730,8 @@ export async function boundaryAfterWrite(root: string, written: readonly string[
     const hasCustomProvider = hasCustomBoundariesPlugin(root);
     if (!hasCustomProvider && (cache === undefined || cache.components.length < 2)) return "";
     // Filter to recognized code files before running git show HEAD:<file> or starting parsers.
-    const codeWritten = cache !== undefined ? written.filter((file) => languageOfFile(file, cache.languages) !== undefined) : [...written];
+    const activeLanguages = boundaryLanguagesFor(root, cache);
+    const codeWritten = activeLanguages === undefined ? [] : written.filter((file) => languageOfFile(file, activeLanguages) !== undefined);
     if (codeWritten.length === 0) return "";
     const skipHead = cache === undefined || cache.baseline.length === 0;
     const writes = (
