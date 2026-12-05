@@ -18,12 +18,15 @@
 
 import { readFileSync, realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { registryOf, registryProblems } from "../adapters/project-config.ts";
-import { analyzeBoundaries, type BoundaryFinding } from "../economy/boundaries.ts";
+import { gitEnvironment, registryOf, registryProblems } from "../adapters/project-config.ts";
+import { analyzeBoundaries, computeBoundaryDelta, type BoundaryFinding, type BoundaryReport, type MetricDelta } from "../economy/boundaries.ts";
 import { loadRuns, type Form, type RunEntry, type RunRecord } from "../enforcement/record.ts";
-import type { Io } from "../core/index.ts";
+import { execFileSync, type Io } from "../core/index.ts";
 import { startParsers } from "../plugins/syntax-trees.ts";
 import { readComponentInterfaces } from "../structure/index.ts";
+import { readMirrors } from "../readings/mirrors/mirrors.ts";
+import { unfinishedCallerCount } from "../readings/mirrors/policy.ts";
+import { lastMirrorsScope } from "../readings/mirrors/recorded.ts";
 import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, structureState, type Gap } from "../readings/scope/gaps.ts";
 import { flowOf } from "../readings/scope/structure-flow.ts";
 import { undeclaredOf } from "../structure/index.ts";
@@ -62,6 +65,17 @@ export const readGaps: GapReader = async (root, model) => {
 /** The unbaselined component boundary findings of one project, or why they are not known. */
 export type BoundariesRead = { findings: BoundaryFinding[] } | { unread: string };
 
+/** Direction-of-travel coherence delta for a pull request (advisory, never blocking). */
+export interface CoherenceDelta {
+  base: string;
+  boundaryFindings?: MetricDelta;
+  cycles?: MetricDelta;
+  gravityWells?: MetricDelta;
+  restatements?: MetricDelta;
+  unfinishedMigrations?: { arrows: number; remaining: number; stacked: number };
+  maxChangedFanOut?: { file: string; components: number };
+}
+
 export interface ProjectReport {
   /** Relative to where the report ran, with forward slashes ("." for there). */
   name: string;
@@ -73,6 +87,8 @@ export interface ProjectReport {
   baselined: Set<string>;
   /** Unbaselined component boundary findings (cycles, layer violations, surface reach-ins), when computed. */
   boundaries?: BoundariesRead | undefined;
+  /** Direction-of-travel coherence delta against base, when computed. */
+  delta?: CoherenceDelta | undefined;
   /** Undefined when the report was given no base to diff against. */
   changed?: ChangedRead | undefined;
   /** The detected entrances and how many of them no spec declares; undefined when nothing was detected. */
@@ -301,7 +317,43 @@ function projectSection(p: ProjectReport, session: string, showHeading: boolean)
     for (const g of failures) lines.push(`- ${code(g.id)}: kind ${code(g.class)}. Guard: ${code(g.guard)}, added when ${code(g.resolution)} closed ${code(g.guardedBy)}.`);
     lines.push(...whatThisMeans("A guard is a rule that was added to stop one kind of bug. These bugs came back after their guard was added. Find out why the guard did not stop each one. Coherence cannot tell if this pull request caused them."));
   }
+  if (p.delta !== undefined) {
+    const deltaLines = formatCoherenceDeltaLines(p.delta);
+    if (deltaLines.length > 0) {
+      lines.push(`**📈 Coherence delta** (vs ${code(p.delta.base.slice(0, 7))}, advisory)`, "", ...deltaLines, "");
+    }
+  }
   return { lines, unfinished, touched };
+}
+
+function deltaArrow(d: MetricDelta): string {
+  const diff = d.after - d.before;
+  if (diff === 0) return `${d.after}`;
+  return `${d.before} → ${d.after} (${diff > 0 ? `+${diff}` : String(diff)})`;
+}
+
+function formatCoherenceDeltaLines(delta: CoherenceDelta): string[] {
+  const out: string[] = [];
+  if (delta.boundaryFindings !== undefined && delta.boundaryFindings.before !== delta.boundaryFindings.after) {
+    out.push(`- Component boundary findings: ${deltaArrow(delta.boundaryFindings)}`);
+  }
+  if (delta.cycles !== undefined && delta.cycles.before !== delta.cycles.after) {
+    out.push(`- Component cycles: ${deltaArrow(delta.cycles)}`);
+  }
+  if (delta.gravityWells !== undefined && delta.gravityWells.before !== delta.gravityWells.after) {
+    out.push(`- Gravity wells: ${deltaArrow(delta.gravityWells)}`);
+  }
+  if (delta.restatements !== undefined && delta.restatements.before !== delta.restatements.after) {
+    out.push(`- Unheld restatements: ${deltaArrow(delta.restatements)}`);
+  }
+  if (delta.unfinishedMigrations !== undefined && delta.unfinishedMigrations.arrows > 0) {
+    const m = delta.unfinishedMigrations;
+    out.push(`- Unfinished migrations: ${plural(m.arrows, "arrow")} (${plural(m.remaining, "caller")} left${m.stacked === 0 ? "" : `, ${m.stacked} stacked`})`);
+  }
+  if (delta.maxChangedFanOut !== undefined) {
+    out.push(`- Highest cross-component fan-out changed: ${code(delta.maxChangedFanOut.file)} (${plural(delta.maxChangedFanOut.components, "component")})`);
+  }
+  return out;
 }
 
 /** How many bypass sites one verdict lists before it counts the rest. */
@@ -424,31 +476,115 @@ export async function buildReport(given: string, session: string, readGapsOf: Ga
     const model = loadSpecModel(project);
     const runs = loadRuns(project).records.filter((r) => r.session === session);
     const baseline = readGapBaseline(project);
-    const boundaries = await readBoundariesOf(project, model);
+    const boundaryResult = await readBoundariesOf(project, model);
+    const changed = base === undefined ? undefined : changedRead(changedSince(project, base));
+    const delta =
+      base !== undefined && changed !== undefined && "files" in changed
+        ? await readCoherenceDelta(project, base, [...changed.files], model, boundaryResult?.report)
+        : undefined;
     projects.push({
       name: relative(root, project).split(sep).join("/") || ".",
       model,
       runs,
       gaps: await readGapsOf(project, model),
       baselined: baseline?.entrances ?? new Set(),
-      ...(boundaries === undefined ? {} : { boundaries }),
-      changed: base === undefined ? undefined : changedRead(changedSince(project, base)),
+      ...(boundaryResult === undefined ? {} : { boundaries: boundaryResult.read }),
+      ...(delta === undefined ? {} : { delta }),
+      changed,
       entrances: entrancesOf(project, model),
     });
   }
   return renderReport(projects, session, atTop ? { problems: registryProblems(registry.top), changed: base === undefined ? undefined : changedRead(changedSince(root, base)) } : undefined);
 }
 
-/** Unbaselined component boundary findings for one project, or why boundaries could not be read; undefined for a single-component project. */
-async function readBoundariesOf(root: string, model: SpecModel): Promise<BoundariesRead | undefined> {
+/** Unbaselined component boundary findings (and the full report for delta reuse) for one project; undefined for a single-component project. */
+async function readBoundariesOf(root: string, model: SpecModel): Promise<{ read: BoundariesRead; report?: BoundaryReport } | undefined> {
   if (model.components.length < 2) return undefined;
   try {
     await startParsers();
     const report = analyzeBoundaries(root, { model, writeCache: false });
-    return { findings: report.findings.filter((f) => !f.baselined) };
+    return { read: { findings: report.findings.filter((f) => !f.baselined) }, report };
   } catch (error) {
-    return { unread: error instanceof Error ? error.message : String(error) };
+    return { read: { unread: error instanceof Error ? error.message : String(error) } };
   }
+}
+
+/** Maximum tracked files in a project before `ci report` skips full-tree base/head restatement scans to stay fast on large monorepos. */
+const DELTA_MIRRORS_MAX_FILES = 2000;
+
+function trackedFileCount(root: string): number {
+  try {
+    const out = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", env: gitEnvironment(), stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+    let count = 0;
+    for (let i = 0; i < out.length; i++) if (out.charCodeAt(i) === 10) count++;
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Compute advisory direction-of-travel coherence delta between `base` and HEAD:
+ * boundary findings / cycles / gravity wells / changed-file fan-out, plus
+ * restatement counts and unfinished/stacked migration status when readable.
+ * Never throws or causes CI to fail if `base` is unavailable (e.g. shallow clone).
+ */
+export async function readCoherenceDelta(
+  root: string,
+  base: string,
+  changed: readonly string[],
+  model: SpecModel,
+  headBoundaryReport?: BoundaryReport,
+): Promise<CoherenceDelta | undefined> {
+  let baseResolved = base;
+  const delta: CoherenceDelta = { base: baseResolved };
+  let hasAny = false;
+
+  if (model.components.length >= 2) {
+    try {
+      await startParsers();
+      const bDelta = computeBoundaryDelta(root, base, changed, { model, ...(headBoundaryReport === undefined ? {} : { headReport: headBoundaryReport }) });
+      if (bDelta !== undefined) {
+        baseResolved = bDelta.base;
+        delta.base = bDelta.base;
+        delta.boundaryFindings = bDelta.findings;
+        delta.cycles = bDelta.cycles;
+        delta.gravityWells = bDelta.gravityWells;
+        if (bDelta.maxChangedFanOut !== undefined) delta.maxChangedFanOut = bDelta.maxChangedFanOut;
+        hasAny = true;
+      }
+    } catch {
+      // Advisory only; never fail report on boundary delta error.
+    }
+  }
+
+  try {
+    const kept = lastMirrorsScope(root);
+    if (kept !== undefined && kept.migrations.length > 0) {
+      const unfinished = kept.migrations.filter((a) => a.liveSource && (a.remaining ?? 0) > 0);
+      if (unfinished.length > 0) {
+        delta.unfinishedMigrations = {
+          arrows: unfinished.length,
+          remaining: unfinishedCallerCount(unfinished),
+          stacked: kept.stackedMigrations?.length ?? 0,
+        };
+        hasAny = true;
+      }
+    }
+    if (trackedFileCount(root) <= DELTA_MIRRORS_MAX_FILES) {
+      const [headMirrors, baseMirrors] = await Promise.all([
+        readMirrors(root, { history: false, migrations: false }),
+        readMirrors(root, { rev: base, history: false, migrations: false }),
+      ]);
+      delta.base = baseMirrors.commit;
+      delta.restatements = { before: baseMirrors.restatements.length, after: headMirrors.restatements.length };
+      hasAny = true;
+    }
+  } catch {
+    // Advisory only: skip mirrors delta when git/base rev is unavailable.
+  }
+
+  return hasAny ? delta : undefined;
 }
 
 /** How many entrances the rules detect in a project and how many of them no spec declares; undefined when nothing is detected or detection fails. */

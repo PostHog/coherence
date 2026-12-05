@@ -729,7 +729,8 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
   const { syntax } = found;
   const out = new Map<string, Advice>();
 
-  // 1. Migration arrows: warn when a write newly introduces an import `from` that history migrated to `to` inside `scope`.
+  // 1. Migration arrows: warn when a write newly introduces an import `from` that history migrated to `to` inside `scope`,
+  // and nudge to finish the migration when a write migrates `from` -> `to` leaving <= 5 callers left in scope.
   if (loaded.byMigration.size > 0) {
     const langTag = syntax.migrationLanguage;
     const incomingImports = syntax.extractImports(file, text);
@@ -754,14 +755,44 @@ export function adviceForCore(loaded: Loaded, file: string, text: string, existi
           if (out.has(family) || tuning?.off.includes("migration") === true || tunedMigrationValues(tuning, [arrow.from])) continue;
           const commits = arrow.commits.slice(0, 2).join(", ");
           const scopeNote = arrow.scope === "" ? "" : `, under ${arrow.scope}`;
+          const remNote = arrow.remaining !== undefined && arrow.remaining > 0 ? `; ${arrow.remaining} caller${arrow.remaining === 1 ? "" : "s"} left` : "";
           const suggestion = formatMigrationImport(arrow, file, loaded.index.importExtension);
           out.set(family, {
             family,
             cls: "migration",
             home: { name: toSym || posix.basename(toMod), file: arrow.targetFile ?? toMod, line: 0, exported: true },
-            text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}). Use: ${suggestion}.`,
+            text: `Migration: \`${arrow.from}\` was migrated to \`${arrow.to}\` in ${arrow.files} files (${commits}${scopeNote}${remNote}). Use: ${suggestion}.`,
             values: [arrow.from],
           });
+        }
+      }
+      // Near-finished migration nudge: this edit migrates a caller (`from` in existing -> `to` newly added)
+      // and leaves only 1..5 other callers still using `from` in scope.
+      if (existingImports.size > 0 && tuning?.off.includes("migration") !== true) {
+        for (const oldImp of existingImports) {
+          if (incomingImports.has(oldImp)) continue;
+          for (const arrow of loaded.byMigration.get(`${langTag}\u0000${oldImp}`) ?? []) {
+            if (!inScope(file, arrow.scope)) continue;
+            if (!incomingImports.has(arrow.to) || existingImports.has(arrow.to)) continue;
+            if (arrow.remaining === undefined) continue;
+            // Never nudge finishing a migration into a target that is itself actively migrating away (stacked chain).
+            if ((loaded.byMigration.get(`${langTag}\u0000${arrow.to}`) ?? []).some((next) => inScope(file, next.scope))) continue;
+            const remainingAfter = Math.max(0, arrow.remaining - 1);
+            if (remainingAfter < 1 || remainingAfter > 5) continue;
+            const family = `migration-finish:${arrow.from}:${arrow.to}`;
+            if (out.has(family) || tunedMigrationValues(tuning, [arrow.from])) continue;
+            const [toMod, toSym] = splitImport(arrow.to);
+            const others = (arrow.remainingFiles ?? []).filter((f) => f !== file).slice(0, 5);
+            const scopeNote = arrow.scope === "" ? "" : ` under ${arrow.scope}`;
+            const fileList = others.length === 0 ? "" : ` (${others.join(", ")})`;
+            out.set(family, {
+              family,
+              cls: "migration",
+              home: { name: toSym || posix.basename(toMod), file: arrow.targetFile ?? toMod, line: 0, exported: true },
+              text: `Migration nearly complete: retiring \`${arrow.from}\` ==> \`${arrow.to}\` leaves only ${remainingAfter} other file${remainingAfter === 1 ? "" : "s"}${scopeNote}${fileList}. Finish migrating them now to avoid lasting dual-model debt.`,
+              values: [arrow.from],
+            });
+          }
         }
       }
     }

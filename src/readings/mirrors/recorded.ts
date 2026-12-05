@@ -18,8 +18,8 @@
 import { spawn, writeAtomically } from "../../core/index.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement } from "./model.ts";
-import { alarmsOf, alarmText, parsedLanguagesText, restatementCounts, surfaced, unreadText, type RestatementCounts } from "./policy.ts";
+import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement, StackedMigration } from "./model.ts";
+import { alarmsOf, alarmText, parsedLanguagesText, restatementCounts, surfaced, unfinishedCallerCount, unreadText, type RestatementCounts } from "./policy.ts";
 
 /** Where the kept reading and the refresh mark live: transient, never committed. */
 export const MIRRORS_DIR = join(".coherence", "mirrors");
@@ -87,6 +87,7 @@ export interface ScopeMirrorsReading {
   unnamed?: Restatement[];
   omittedUnnamed?: number;
   migrations: MigrationArrow[];
+  stackedMigrations?: StackedMigration[];
   migrationsNote?: string;
   motifs: EffectMotif[];
   omittedMotifs?: number;
@@ -157,6 +158,7 @@ export function recordMirrors(root: string, reading: MirrorReading, now: () => D
     ...(unnamed.kept.length > 0 ? { unnamed: unnamed.kept } : {}),
     ...(unnamed.omitted > 0 ? { omittedUnnamed: unnamed.omitted } : {}),
     migrations: [...(reading.migrations ?? [])],
+    ...(reading.stackedMigrations === undefined || reading.stackedMigrations.length === 0 ? {} : { stackedMigrations: [...reading.stackedMigrations] }),
     ...(reading.migrationsNote === undefined ? {} : { migrationsNote: reading.migrationsNote }),
     motifs: motifs.kept,
     ...(motifs.omitted > 0 ? { omittedMotifs: motifs.omitted } : {}),
@@ -338,7 +340,14 @@ export function orientMirrorText(recorded: RecordedMirrors | undefined, cli: str
       parts.push(`${totalMotifs} motif${totalMotifs === 1 ? "" : "s"}${topNote}`);
     }
     if (scope.migrations.length > 0) {
-      parts.push(`${scope.migrations.length} migration arrow${scope.migrations.length === 1 ? "" : "s"}`);
+      const unfinished = scope.migrations.filter((a) => a.liveSource && (a.remaining ?? 0) > 0);
+      const remaining = unfinishedCallerCount(unfinished);
+      const stacked = scope.stackedMigrations?.length ?? 0;
+      const detail =
+        unfinished.length === 0
+          ? ""
+          : ` (${unfinished.length} unfinished, ${remaining} caller${remaining === 1 ? "" : "s"} left${stacked === 0 ? "" : `, ${stacked} stacked`})`;
+      parts.push(`${scope.migrations.length} migration arrow${scope.migrations.length === 1 ? "" : "s"}${detail}`);
     }
     if (parts.length > 0) {
       lines.push(cut(`Mirrors (${asOf}; advisory, never blocking): ${parts.join(", ")}. ${cli} query mirrors lists them.`));

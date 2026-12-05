@@ -72,6 +72,7 @@ export type {
   Finding,
   Group,
   MigrationArrow,
+  StackedMigration,
   EffectSite,
   EffectWrapper,
   EffectMotif,

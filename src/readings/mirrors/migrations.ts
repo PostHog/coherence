@@ -17,8 +17,8 @@
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "../../core/index.ts";
-import { adviceSyntaxForFile, canonicalFile, extractImports, formatMigrationImport, isIndexFile, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
-import type { MigrationArrow } from "./model.ts";
+import { adviceSyntaxForFile, canonicalFile, extractImports, formatMigrationImport, inScope, isIndexFile, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
+import type { MigrationArrow, StackedMigration } from "./model.ts";
 
 export { formatMigrationImport };
 
@@ -671,4 +671,206 @@ export function adviceMigrationsOf(arrows: readonly MigrationArrow[]): Migration
     }
   }
   return [...best.values()];
+}
+
+const DEFAULT_REMAINING_SAMPLE = 8;
+
+/** Substring needle a file must contain before we scan its imports for `from`. */
+function migrationNeedle(from: string): string {
+  const [mod, sym] = splitImport(from);
+  if (sym !== "" && sym !== "default" && sym !== "*") return sym;
+  const base = posix.basename(mod);
+  return base !== "" ? base : mod;
+}
+
+/**
+ * Count remaining production callers still importing each live migration arrow's `from`
+ * inside `arrow.scope` at the current revision. Skips files that are themselves `from`
+ * or `to` (e.g. a wrapper module encapsulating a raw stdlib import). Pure over `texts`.
+ */
+export function annotateMigrationProgress(
+  arrows: readonly MigrationArrow[],
+  texts: ReadonlyMap<string, string>,
+  options: { isIgnored?: (file: string) => boolean; sampleLimit?: number } = {},
+): MigrationArrow[] {
+  if (arrows.length === 0) return [];
+  const sampleLimit = options.sampleLimit ?? DEFAULT_REMAINING_SAMPLE;
+  const isIgnored = options.isIgnored ?? (() => false);
+
+  const liveIndices: number[] = [];
+  const byLangFrom = new Map<string, number[]>();
+  const needlesByLang = new Map<string, Set<string>>();
+  const scopesByLang = new Map<string, Set<string>>();
+  const fromMods = new Map<number, string>();
+  const toModsByLangFrom = new Map<string, Set<string>>();
+
+  for (let i = 0; i < arrows.length; i++) {
+    const a = arrows[i]!;
+    if (!a.liveSource) continue;
+    liveIndices.push(i);
+    const key = `${a.language}\u0000${a.from}`;
+    byLangFrom.set(key, [...(byLangFrom.get(key) ?? []), i]);
+    let needles = needlesByLang.get(a.language);
+    if (needles === undefined) {
+      needles = new Set();
+      needlesByLang.set(a.language, needles);
+    }
+    needles.add(migrationNeedle(a.from));
+    let scopes = scopesByLang.get(a.language);
+    if (scopes === undefined) {
+      scopes = new Set();
+      scopesByLang.set(a.language, scopes);
+    }
+    scopes.add(a.scope);
+    fromMods.set(i, splitImport(a.from)[0]);
+    let tMods = toModsByLangFrom.get(key);
+    if (tMods === undefined) {
+      tMods = new Set();
+      toModsByLangFrom.set(key, tMods);
+    }
+    tMods.add(splitImport(a.to)[0]);
+  }
+  if (liveIndices.length === 0) return [...arrows];
+
+  const remainingByIndex = new Map<number, string[]>();
+  for (const idx of liveIndices) remainingByIndex.set(idx, []);
+
+  for (const [file, text] of texts) {
+    if (!isMigrationProdFile(file) || isIgnored(file)) continue;
+    const found = adviceSyntaxForFile(file);
+    if (found === undefined) continue;
+    const lang = found.syntax.migrationLanguage;
+    const scopes = scopesByLang.get(lang);
+    if (scopes === undefined) continue;
+    let inAnyScope = false;
+    for (const s of scopes) {
+      if (inScope(file, s)) {
+        inAnyScope = true;
+        break;
+      }
+    }
+    if (!inAnyScope) continue;
+    const needles = needlesByLang.get(lang)!;
+    let hasNeedle = false;
+    for (const n of needles) {
+      if (text.includes(n)) {
+        hasNeedle = true;
+        break;
+      }
+    }
+    if (!hasNeedle) continue;
+    const imps = extractImports(file, text);
+    if (imps.size === 0) continue;
+    const selfMod = found.syntax.canonicalFile(file);
+    for (const imp of imps) {
+      const langFrom = `${lang}\u0000${imp}`;
+      const idxs = byLangFrom.get(langFrom);
+      if (idxs === undefined) continue;
+      const tMods = toModsByLangFrom.get(langFrom);
+      for (const idx of idxs) {
+        const a = arrows[idx]!;
+        if (!inScope(file, a.scope)) continue;
+        if (selfMod === fromMods.get(idx) || tMods?.has(selfMod) === true) continue;
+        remainingByIndex.get(idx)!.push(file);
+      }
+    }
+  }
+
+  return arrows.map((a, idx) => {
+    const rem = remainingByIndex.get(idx);
+    if (rem === undefined) return a;
+    rem.sort();
+    return {
+      ...a,
+      remaining: rem.length,
+      ...(rem.length === 0 ? {} : { remainingFiles: rem.slice(0, sampleLimit) }),
+    };
+  });
+}
+
+function deeperScope(a: string, b: string): string | undefined {
+  if (a === b) return a;
+  if (a === "" || b.startsWith(`${a}/`)) return b;
+  if (b === "" || a.startsWith(`${b}/`)) return a;
+  return undefined;
+}
+
+/**
+ * Detect stacked or competing active migrations: two or more unfinished (`remaining > 0`)
+ * live arrows whose scopes overlap and share a pivot — either a chain (`A ==> B` while
+ * `B ==> C` is already active) or a fork (`A ==> B` and `A ==> C` both active at once).
+ */
+export function detectStackedMigrations(arrows: readonly MigrationArrow[]): StackedMigration[] {
+  const active = arrows.filter((a) => a.liveSource && a.liveTarget && (a.remaining ?? 0) > 0);
+  if (active.length < 2) return [];
+  const out: StackedMigration[] = [];
+  const seen = new Set<string>();
+
+  // 1. Chains: A ==> B and B ==> C overlapping in scope.
+  for (const first of active) {
+    for (const second of active) {
+      if (first === second || first.language !== second.language) continue;
+      if (first.to !== second.from || first.from === second.to) continue;
+      const scope = deeperScope(first.scope, second.scope);
+      if (scope === undefined) continue;
+      const key = `chain\u0000${first.language}\u0000${first.from}\u0000${first.to}\u0000${second.to}\u0000${scope}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        kind: "chain",
+        pivot: first.to,
+        language: first.language,
+        scope,
+        arrows: [
+          { from: first.from, to: first.to, files: first.files, remaining: first.remaining! },
+          { from: second.from, to: second.to, files: second.files, remaining: second.remaining! },
+        ],
+      });
+    }
+  }
+
+  // 2. Forks: A ==> B and A ==> C (distinct targets) overlapping in scope.
+  const byFrom = new Map<string, MigrationArrow[]>();
+  for (const a of active) {
+    const key = `${a.language}\u0000${a.from}`;
+    byFrom.set(key, [...(byFrom.get(key) ?? []), a]);
+  }
+  for (const group of byFrom.values()) {
+    if (group.length < 2) continue;
+    // Cluster pairs with distinct targets and overlapping scope.
+    const targets = new Map<string, MigrationArrow>();
+    for (const a of group) {
+      const prev = targets.get(a.to);
+      if (prev === undefined || a.files > prev.files) targets.set(a.to, a);
+    }
+    const distinct = [...targets.values()];
+    if (distinct.length < 2) continue;
+    // Check if at least one pair overlaps in scope; report overlapping clusters.
+    const overlapping = distinct.filter((a) => distinct.some((b) => b !== a && deeperScope(a.scope, b.scope) !== undefined));
+    if (overlapping.length < 2) continue;
+    // Pick deepest common scope among the first overlapping pair (or shortest shared prefix).
+    let scope = overlapping[0]!.scope;
+    for (const a of overlapping.slice(1)) {
+      const deeper = deeperScope(scope, a.scope);
+      if (deeper !== undefined) scope = deeper;
+    }
+    const sorted = [...overlapping].sort((a, b) => b.files - a.files || a.to.localeCompare(b.to));
+    const key = `fork\u0000${sorted[0]!.language}\u0000${sorted[0]!.from}\u0000${sorted.map((a) => a.to).join(",")}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      kind: "fork",
+      pivot: sorted[0]!.from,
+      language: sorted[0]!.language,
+      scope,
+      arrows: sorted.map((a) => ({ from: a.from, to: a.to, files: a.files, remaining: a.remaining! })),
+    });
+  }
+
+  return out.sort(
+    (a, b) =>
+      (a.kind === b.kind ? 0 : a.kind === "chain" ? -1 : 1) ||
+      b.arrows.reduce((s, x) => s + x.remaining, 0) - a.arrows.reduce((s, x) => s + x.remaining, 0) ||
+      a.pivot.localeCompare(b.pivot),
+  );
 }

@@ -13,7 +13,7 @@
  *     and every alarm, as a pair the edit-time alarm can watch.
  */
 
-import { DERIVED, DERIVED_EXCLUSION_KEYS, EXCLUSION_KEYS, type EffectMotif, type ExclusionKey, type Finding, type Group, type MigrationArrow, type MirrorReading, type Restatement, type SetRef, type Verdict } from "./model.ts";
+import { DERIVED, DERIVED_EXCLUSION_KEYS, EXCLUSION_KEYS, type EffectMotif, type ExclusionKey, type Finding, type Group, type MigrationArrow, type MirrorReading, type Restatement, type SetRef, type StackedMigration, type Verdict } from "./model.ts";
 import { languageTitlesWithSlot } from "../../plugins/languages.ts";
 
 /** The question's usage line, in query's usage and in its own errors. */
@@ -323,20 +323,67 @@ export function restatementsText(reading: MirrorReading, options: { limit?: numb
 
 /* ----------------------------------------------------------- paradigms */
 
-export function paradigmCountText(reading: Pick<MirrorReading, "migrations" | "migrationsNote" | "motifs">): string {
+export function unfinishedCallerCount(arrows: readonly MigrationArrow[]): number {
+  const byFrom = new Map<string, number>();
+  for (const a of arrows) {
+    if (!a.liveSource || (a.remaining ?? 0) <= 0) continue;
+    const key = `${a.language}\u0000${a.from}`;
+    byFrom.set(key, Math.max(byFrom.get(key) ?? 0, a.remaining!));
+  }
+  let total = 0;
+  for (const n of byFrom.values()) total += n;
+  return total;
+}
+
+export function paradigmCountText(reading: Pick<MirrorReading, "migrations" | "stackedMigrations" | "migrationsNote" | "motifs">): string {
   const arrows = reading.migrations ?? [];
-  const live = arrows.filter((a) => a.liveSource).length;
+  const live = arrows.filter((a) => a.liveSource);
+  const unfinished = live.filter((a) => (a.remaining ?? 0) > 0);
+  const remainingCallers = unfinishedCallerCount(unfinished);
+  const stacked = reading.stackedMigrations ?? [];
   const motifs = reading.motifs ?? [];
   const rawSites = motifs.reduce((sum, m) => sum + m.rawFiles, 0);
   const note = reading.migrationsNote === undefined ? "" : ` [${reading.migrationsNote}]`;
-  return `Paradigms: ${live} live migration arrow${live === 1 ? "" : "s"} (${arrows.length} total)${note}, ${motifs.length} side-effect motif${motifs.length === 1 ? "" : "s"} (${rawSites} raw file site${rawSites === 1 ? "" : "s"}). --paradigms lists them.`;
+  const progress =
+    unfinished.length === 0
+      ? ""
+      : `, ${unfinished.length} unfinished (${remainingCallers} caller${remainingCallers === 1 ? "" : "s"} left${stacked.length === 0 ? "" : `, ${stacked.length} stacked`})`;
+  return `Paradigms: ${live.length} live migration arrow${live.length === 1 ? "" : "s"} (${arrows.length} total${progress})${note}, ${motifs.length} side-effect motif${motifs.length === 1 ? "" : "s"} (${rawSites} raw file site${rawSites === 1 ? "" : "s"}). --paradigms lists them.`;
 }
 
 function migrationLines(a: MigrationArrow, index: number): string[] {
-  const tag = `${a.files}f/${a.commits.length}c${a.sameSymbol ? " same-symbol" : ""}${a.liveSource ? "" : " source-gone"}${a.scope === "" ? "" : ` scope=${a.scope}`}`;
-  return [
+  const progress =
+    a.remaining === undefined
+      ? ""
+      : a.remaining === 0
+        ? " done"
+        : ` ${a.remaining} left (${Math.round((a.files / (a.files + a.remaining)) * 100)}% done)`;
+  const tag = `${a.files}f/${a.commits.length}c${progress}${a.sameSymbol ? " same-symbol" : ""}${a.liveSource ? "" : " source-gone"}${a.scope === "" ? "" : ` scope=${a.scope}`}`;
+  const lines = [
     `${index}. ${a.from}  ==>  ${a.to}  [${tag}]`,
     `     commits: ${a.commits.slice(0, 4).join(", ")}${a.commits.length > 4 ? ` (+${a.commits.length - 4} more)` : ""} (dir ${(a.directionality * 100).toFixed(0)}%, netDelta ${a.netDelta >= 0 ? `+${a.netDelta}` : a.netDelta})`,
+  ];
+  if (a.remaining !== undefined && a.remaining > 0 && a.remainingFiles !== undefined && a.remainingFiles.length > 0) {
+    const shown = a.remainingFiles.slice(0, 5);
+    const more = a.remaining - shown.length;
+    lines.push(`     remaining (${a.remaining}): ${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`);
+  }
+  return lines;
+}
+
+function stackedMigrationLines(s: StackedMigration, index: number): string[] {
+  const scopeNote = s.scope === "" ? "" : ` scope=${s.scope}`;
+  if (s.kind === "chain") {
+    const [a, b] = s.arrows;
+    return [
+      `${index}. [chain${scopeNote}] ${a!.from}  ==>  ${a!.to} (${a!.remaining} left)  ==>  ${b!.to} (${b!.remaining} left)`,
+      `     finish retiring ${a!.from} before/alongside migrating ${a!.to} to avoid 3-way dual-model debt`,
+    ];
+  }
+  const targets = s.arrows.map((a) => `${a.to} (${a.files}f)`).join(" vs ");
+  return [
+    `${index}. [fork${scopeNote}] ${s.pivot} (${s.arrows[0]!.remaining} left)  ==>  ${targets}`,
+    `     two active replacements for ${s.pivot} in the same scope — converge on one target`,
   ];
 }
 
@@ -357,7 +404,11 @@ function motifLines(m: EffectMotif, index: number): string[] {
 /** The answer to query mirrors --paradigms: git-mined migration arrows and repeated side-effect motifs. */
 export function paradigmsText(reading: MirrorReading, options: { limit?: number } = {}): string {
   const arrows = reading.migrations ?? [];
-  const liveArrows = arrows.filter((a) => a.liveSource);
+  // Surface unfinished migrations (remaining > 0) ahead of already-completed ones so `--limit` never hides open debt.
+  const liveArrows = arrows
+    .filter((a) => a.liveSource)
+    .sort((a, b) => Number((b.remaining ?? 0) > 0) - Number((a.remaining ?? 0) > 0) || (b.remaining ?? 0) - (a.remaining ?? 0) || b.files - a.files || a.from.localeCompare(b.from));
+  const stacked = reading.stackedMigrations ?? [];
   const motifs = reading.motifs ?? [];
   const shownArrows = options.limit === undefined ? liveArrows : liveArrows.slice(0, options.limit);
   const shownMotifs = options.limit === undefined ? motifs : motifs.slice(0, options.limit);
@@ -365,6 +416,9 @@ export function paradigmsText(reading: MirrorReading, options: { limit?: number 
     `paradigms at ${reading.commit.slice(0, 7)} (${reading.rev}), rules ${reading.rules}: ${paradigmCountText(reading).replace(/^Paradigms: /, "").replace(/ --paradigms lists them\.$/, "")}`,
     "Advisory: migration arrows guard PreToolUse against resurrecting migrated imports; side-effect motifs track repeated boundary implementations to consolidate.",
     ...(reading.migrationsNote === undefined ? [] : [`Note: ${reading.migrationsNote}`]),
+    ...(stacked.length === 0
+      ? []
+      : ["", `Stacked active migrations (${stacked.length}):`, ...stacked.flatMap((s, i) => ["", ...stackedMigrationLines(s, i + 1)])]),
     "",
     `Live migration arrows (${liveArrows.length}):`,
   ];

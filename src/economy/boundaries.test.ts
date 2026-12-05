@@ -929,4 +929,121 @@ describe("write-time steering hooks & layer-aware Mirrors advice", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("PreToolUse nudges once per session when editing a high-fan-in hub before reading its spec or callers, and stays silent once read", async () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/hub/Hub.spec.md": "# Hub\n\nHub.\n\n## invariants\n",
+        "src/hub/hub.ts": "export const HUB = 1;\n",
+        "src/c1/C1.spec.md": "# C1\n\nC1.\n\n## invariants\n",
+        "src/c1/c1.ts": 'import { HUB } from "../hub/hub.ts";\nexport const C1 = HUB;\n',
+        "src/c2/C2.spec.md": "# C2\n\nC2.\n\n## invariants\n",
+        "src/c2/c2.ts": 'import { HUB } from "../hub/hub.ts";\nexport const C2 = HUB;\n',
+        "src/c3/C3.spec.md": "# C3\n\nC3.\n\n## invariants\n",
+        "src/c3/c3.ts": 'import { HUB } from "../hub/hub.ts";\nexport const C3 = HUB;\n',
+      },
+      true,
+    );
+    try {
+      // Seed cache via SessionStart.
+      const start = await runHook("SessionStart", { cwd: dir, session_id: "s-hub-1" }, dir);
+      assert.equal(start.exit, 0, start.stderr);
+
+      // 1. First edit to src/hub/hub.ts without reading spec or callers -> nudges with spec + callers.
+      const pre1 = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-1",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 2;\n" },
+        },
+        dir,
+      );
+      assert.equal(pre1.exit, 0, pre1.stderr);
+      const ctx1 = (JSON.parse(pre1.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+      assert.match(ctx1, /Hub context \(advisory\): src\/hub\/hub\.ts is imported by 3 components \(3 external files\)/);
+      assert.match(ctx1, /src\/hub\/Hub\.spec\.md/);
+      assert.match(ctx1, /src\/c1\/c1\.ts/);
+      pre1.commit?.();
+
+      // 2. Second edit to the same hub in the same session -> deduplicated (no second nag).
+      const pre2 = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-1",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 3;\n" },
+        },
+        dir,
+      );
+      assert.equal(pre2.exit, 0, pre2.stderr);
+      assert.equal(pre2.stdout.trim(), "", "same hub is never nudged twice in one session");
+
+      // 3. Fresh session that reads the spec first -> stays silent on hub edit.
+      await runHook(
+        "PostToolUse",
+        { cwd: dir, session_id: "s-hub-read-spec", tool_name: "Read", tool_input: { file_path: join(dir, "src/hub/Hub.spec.md") } },
+        dir,
+      );
+      const preReadSpec = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-read-spec",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 4;\n" },
+        },
+        dir,
+      );
+      assert.equal(preReadSpec.stdout.trim(), "", "reading component spec suppresses hub nudge");
+
+      // 4. Fresh session that reads one external caller first -> stays silent on hub edit.
+      await runHook(
+        "PostToolUse",
+        { cwd: dir, session_id: "s-hub-read-caller", tool_name: "Read", tool_input: { file_path: join(dir, "src/c2/c2.ts") } },
+        dir,
+      );
+      const preReadCaller = await runHook(
+        "PreToolUse",
+        {
+          cwd: dir,
+          session_id: "s-hub-read-caller",
+          tool_name: "Write",
+          tool_input: { file_path: join(dir, "src/hub/hub.ts"), content: "export const HUB = 5;\n" },
+        },
+        dir,
+      );
+      assert.equal(preReadCaller.stdout.trim(), "", "reading an external caller suppresses hub nudge");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("computeBoundaryDelta and boundaries --base report exact before->after cycle and fan-out deltas", () => {
+    const dir = makeTree(
+      {
+        "coherence.config.json": JSON.stringify({ language: "typescript" }),
+        "src/a/A.spec.md": "# A\n\nA.\n\n## invariants\n",
+        "src/a/a.ts": 'import { B } from "../b/b.ts";\nexport const A = B;\n',
+        "src/b/B.spec.md": "# B\n\nB.\n\n## invariants\n",
+        "src/b/b.ts": 'import { A } from "../a/a.ts";\nexport const B = A;\n',
+      },
+      true,
+    );
+    try {
+      // Break the cycle in the working tree.
+      writeFileSync(join(dir, "src/b/b.ts"), "export const B = 1;\n");
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = boundariesCommand(["--base", "HEAD"], { cwd: dir, out: (s) => out.push(s), err: (s) => err.push(s) });
+      assert.equal(code, 0, err.join("\n"));
+      const text = out.join("\n");
+      assert.match(text, /delta vs [0-9a-f]{7}: findings 2 -> 0 \(-2\) \| cycles 1 -> 0 \(-1\)/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
