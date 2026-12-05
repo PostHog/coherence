@@ -104,6 +104,46 @@ export function codeFingerprint(pluginDirs: readonly string[] = []): string {
   return salted(hash);
 }
 
+/**
+ * The identity of the code transitively imported by `entries`, `package.json`,
+ * and every folder in `pluginDirs` (active language plugins and project
+ * plugins). Modules outside the closure (hooks, boundaries, mirrors, CI, specs,
+ * lexicon) are excluded so editing them does not invalidate a long-lived
+ * language server that never loads them.
+ */
+export function closureFingerprint(entries: readonly string[], pluginDirs: readonly string[] = []): string {
+  const hash = createHash("sha256");
+  const files = [...closureOf(entries), ...(existsSync(PACKAGE_JSON) ? [PACKAGE_JSON] : [])].sort();
+  for (const file of files) {
+    hash.update(relative(CODE_DIR, file)).update("\0");
+    try {
+      hash.update(readFileSync(file));
+    } catch {
+      hash.update("<unreadable>");
+    }
+    hash.update("\0");
+  }
+  for (const dir of [...new Set(pluginDirs)].sort()) {
+    hash.update(`plugin\0${dir}\0`);
+    let pFiles: string[] = [];
+    try {
+      pFiles = codeFiles(dir, []).sort();
+    } catch {
+      hash.update("<unreadable>");
+    }
+    for (const file of pFiles) {
+      hash.update(relative(dir, file)).update("\0");
+      try {
+        hash.update(readFileSync(file));
+      } catch {
+        hash.update("<unreadable>");
+      }
+      hash.update("\0");
+    }
+  }
+  return salted(hash);
+}
+
 const held = perProcess(new Map<string, string>());
 
 /** The data files any parse may read at run time: every JSON file under src, the docs' JSON and package.json. */
