@@ -20,7 +20,7 @@
  */
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ import ts from "typescript";
 import { readEnforcementConfig } from "../records/index.ts";
 import { isPluginBenched, PLUGIN_TIMEOUT_BENCH_THRESHOLD, recordPluginTimeout } from "./plugin-hooks.ts";
 import { activeWorkerPlugins, callPluginWorker } from "./plugin-runner.ts";
+import { runHook } from "./hook.ts";
 
 const execFileAsync = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -684,5 +685,60 @@ test("cold-process custom-plugin parity: PostToolUse skips genuinely benched too
   } finally {
     rmSync(project, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("built-in core boundary path still writes .coherence/cache/boundaries.json on SessionStart and Stop so write-time checks fire", async () => {
+  const project = mkdtempSync(join(tmpdir(), "coherence-builtin-cache-"));
+  try {
+    mkdirSync(join(project, "src", "core"), { recursive: true });
+    mkdirSync(join(project, "src", "app"), { recursive: true });
+    writeFileSync(join(project, "coherence.config.json"), JSON.stringify({ name: "builtin-cache", language: "typescript" }));
+    writeFileSync(join(project, "src", "Project.spec.md"), "# Builtin Cache\n\nFixture.\n\n## layers\n- core\n- app -> core\n");
+    writeFileSync(join(project, "src", "core", "Core.spec.md"), "# Core\n\nCore.\nlayer: core\n");
+    writeFileSync(join(project, "src", "core", "index.ts"), "export const base = 1;\n");
+    writeFileSync(join(project, "src", "app", "App.spec.md"), "# App\n\nApp.\nlayer: app\n");
+    writeFileSync(join(project, "src", "app", "index.ts"), 'import { base } from "../core/index.ts";\nexport const v = base;\n');
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "commit.gpgsign=false", ...args], {
+        cwd: project,
+        encoding: "utf8",
+      });
+    assert.equal(git("init", "-q", "-b", "main").status, 0);
+    assert.equal(git("add", "-A").status, 0);
+    assert.equal(git("commit", "-q", "-m", "seed").status, 0);
+
+    const cacheFile = join(project, ".coherence", "cache", "boundaries.json");
+    assert.equal(existsSync(cacheFile), false);
+
+    // 1. SessionStart writes .coherence/cache/boundaries.json via refreshBoundaryCacheCore.
+    const startRes = await runHook("SessionStart", { cwd: project, session_id: "s-builtin" }, project);
+    assert.equal(startRes.exit, 0);
+    assert.equal(existsSync(cacheFile), true, "SessionStart must write .coherence/cache/boundaries.json for built-in projects");
+
+    // 2. PreToolUse write-time check reads the cache and catches the layer violation.
+    const preRes = await runHook(
+      "PreToolUse",
+      {
+        cwd: project,
+        session_id: "s-builtin",
+        tool_name: "Write",
+        tool_input: {
+          file_path: join(project, "src", "core", "index.ts"),
+          content: 'import { v } from "../app/index.ts";\nexport const base = v;\n',
+        },
+      },
+      project,
+    );
+    assert.match(preRes.stdout, /Boundary \((?:cycle|layer)\):/, "PreToolUse must catch boundary violations using the built-in cache");
+
+    // 3. Removing the cache and running Stop on a dirty checkout recreates .coherence/cache/boundaries.json via analyzeBoundariesCore.
+    rmSync(cacheFile, { force: true });
+    writeFileSync(join(project, "src", "core", "index.ts"), "export const base = 2;\n");
+    const stopRes = await runHook("Stop", { cwd: project, session_id: "s-builtin" }, project);
+    assert.equal(stopRes.exit, 0);
+    assert.equal(existsSync(cacheFile), true, "Stop must recreate .coherence/cache/boundaries.json for built-in projects");
+  } finally {
+    rmSync(project, { recursive: true, force: true });
   }
 });

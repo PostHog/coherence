@@ -788,7 +788,8 @@ const coreCacheScope = new AsyncLocalStorage<{ root: string; cache?: BoundaryCac
 
 /**
  * Pure core tree analysis of component boundaries (what `defaultBoundariesProvider` wraps).
- * Never writes the hook cache on its own — core's outer `analyzeBoundaries` always owns caching.
+ * Writes `.coherence/cache/boundaries.json` when explicitly asked (`writeCache: true`,
+ * non-raw, no `fileOverrides`) outside an enclosing `analyzeBoundaries` plugin scope.
  */
 export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundariesOptions = {}): BoundaryReport {
   const root = resolve(rootGiven);
@@ -803,6 +804,8 @@ export function analyzeBoundariesCore(rootGiven: string, options: AnalyzeBoundar
     options.raw !== true
   ) {
     sink.cache = cache;
+  } else if (sink === undefined && options.writeCache === true && options.raw !== true && options.fileOverrides === undefined) {
+    writeBoundaryCache(root, cache);
   }
   return report;
 }
@@ -994,7 +997,7 @@ function owningComponent(components: readonly { folder: string; name: string; la
  */
 export function checkBoundaryWritesCore(rootGiven: string, writes: readonly WriteInput[], cacheGiven?: BoundaryCache): BoundaryFinding[] {
   const root = resolve(rootGiven);
-  const cache = cacheGiven ?? ensureBoundaryCache(root);
+  const cache = cacheGiven ?? loadBoundaryCache(root) ?? refreshBoundaryCacheCore(root);
   if (cache === undefined || cache.components.length < 2) return [];
 
   const baselineSet = new Set(cache.baseline);
