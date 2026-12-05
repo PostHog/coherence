@@ -12,7 +12,8 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { budget } from "./test-budgets.ts";
-import { CODE_SALT_ENV, QUICK_REQUEST_MS, REQUEST_MS, codeFingerprint, connectAdapter, openLineClient, serve, serverPaths, type HttpAppFactory, type Serving } from "./server.ts";
+import { CODE_SALT_ENV, QUICK_REQUEST_MS, REQUEST_MS, codeFingerprint, connectAdapter, openLineClient, serve, serverFingerprint, serverPaths, type HttpAppFactory, type Serving } from "./server.ts";
+import { closureOf } from "../records/index.ts";
 import { performRun, withWarmAdapter } from "./run.ts";
 import { stopWarmServers } from "./server-fixture.ts";
 import type { LanguageAdapter } from "../adapters/adapter.ts";
@@ -297,16 +298,54 @@ test("a server running other code is replaced by a fresh process", async () => {
     const old = await connectAdapter(dir, { idleMs: 60_000 });
     const oldStatus = await old.adapter.status();
     await old.adapter.close();
-    assert.equal(oldStatus.fingerprint, codeFingerprint());
+    assert.equal(oldStatus.fingerprint, serverFingerprint(dir));
 
     process.env[CODE_SALT_ENV] = "after the edit";
     const fresh = await connectAdapter(dir, { idleMs: 60_000 });
     const freshStatus = await fresh.adapter.status();
     await fresh.adapter.close();
     assert.notEqual(freshStatus.pid, oldStatus.pid, "a new process answers");
-    assert.equal(freshStatus.fingerprint, codeFingerprint(), "the new process runs the client's code");
+    assert.equal(freshStatus.fingerprint, serverFingerprint(dir), "the new process runs the client's code");
     assert.equal(fresh.server, "cold");
     assert.ok(await until(() => !running(oldStatus.pid), 5_000), "the stale server exited");
+  } finally {
+    if (saved === undefined) delete process.env[CODE_SALT_ENV];
+    else process.env[CODE_SALT_ENV] = saved;
+    await stopAll(dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serverFingerprint scopes to the warm server closure (excluding hooks/boundaries/mirrors/ci), and spawn:false with onAbsent triggers replacement of a stale server", async () => {
+  const closure = closureOf(["enforcement/server.ts"]);
+  assert.ok(closure.some((f) => f.endsWith("enforcement/server.ts")), "server closure includes server.ts itself");
+  assert.ok(!closure.some((f) => f.endsWith("lifecycle/hook.ts")), "server closure excludes hook.ts so hook edits keep the warm server alive");
+  assert.ok(!closure.some((f) => f.endsWith("economy/boundaries.ts")), "server closure excludes boundaries.ts");
+  assert.ok(!closure.some((f) => f.includes("readings/mirrors")), "server closure excludes mirrors");
+  assert.ok(!closure.some((f) => f.endsWith("lifecycle/ci-report.ts")), "server closure excludes ci-report.ts");
+
+  const dir = project("coherence-stale-no-spawn-");
+  const saved = process.env[CODE_SALT_ENV];
+  try {
+    process.env[CODE_SALT_ENV] = "stale-v1";
+    const old = await connectAdapter(dir, { idleMs: 60_000 });
+    await old.adapter.close();
+
+    process.env[CODE_SALT_ENV] = "fresh-v2";
+    let triggered = 0;
+    await assert.rejects(
+      () =>
+        connectAdapter(dir, {
+          spawn: false,
+          waitWarmMs: 0,
+          onAbsent: () => {
+            triggered += 1;
+            return true;
+          },
+        }),
+      /runs other code/,
+    );
+    assert.equal(triggered, 1, "spawn:false with onAbsent must invoke onAbsent to start a replacement for a stale server");
   } finally {
     if (saved === undefined) delete process.env[CODE_SALT_ENV];
     else process.env[CODE_SALT_ENV] = saved;
