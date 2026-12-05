@@ -1,22 +1,37 @@
 /**
- * Advisory spec-coverage drift detection: flags components that add substantial
- * new runtime behavior (new exported functions/classes, large production-line
- * growth, or new plugin manifest capabilities) without updating the component's
- * `.spec.md` or recording a decision in the session.
+ * Advisory spec-coverage drift detection: flags components whose NET production
+ * runtime surface grew substantially (net new exported runtime symbols, net
+ * added production lines, or new plugin manifest capabilities) without updating
+ * the component's `.spec.md` or recording a decision targeting that component.
  *
- * Advisory only: never fails `spec --check` and never refuses `SubagentStop`.
+ * Design invariants:
+ * - Advisory only: never fails `spec --check` and never refuses `SubagentStop`.
+ * - Refactor-safe: pairs renames via `git diff --numstat -M -z` and nets gains
+ *   against losses across each component, so moving or splitting files within a
+ *   component reports zero net drift.
+ * - Bounded cost: computes line counts in a single `git diff --numstat -M -z`
+ *   call and caps per-file export-symbol parsing at `SPEC_COVERAGE_MAX_EXPORT_FILES`.
+ * - Lazy TypeScript: loads TypeScript through `typescriptCompiler()` with a
+ *   regex fallback when the optional `typescript` dependency is absent.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import ts from "typescript";
+import type * as TS from "typescript";
+import { configIgnore, exclusionOf, walkBounds } from "../adapters/project-files.ts";
+import { isSourceFile, isTest } from "../adapters/source.ts";
+import { typescriptCompiler } from "../plugins/specifiers.ts";
+import { loadJournal, readEnforcementConfig } from "../records/index.ts";
 import type { SpecModel } from "./model.ts";
 
-/** Minimum newly added exported runtime symbols in one component to flag advisory spec-coverage drift. */
+/** Minimum net new exported runtime symbols in one component to flag advisory spec-coverage drift. */
 export const SPEC_COVERAGE_EXPORT_THRESHOLD = 3;
 
 /** Minimum net added production lines in one component to flag advisory spec-coverage drift. */
 export const SPEC_COVERAGE_LINES_THRESHOLD = 150;
+
+/** Maximum production files parsed for export-symbol diffs; larger diffs rely on the single numstat call. */
+export const SPEC_COVERAGE_MAX_EXPORT_FILES = 40;
 
 export interface SpecCoverageDriftItem {
   component: string;
@@ -32,24 +47,98 @@ export interface SpecCoverageDriftOptions {
   base?: string;
   changedFiles: readonly string[];
   model: SpecModel;
-  /** True when the session already recorded a decision covering its changes. */
-  hasSessionDecision?: boolean;
+  /** Component folders covered by a recorded decision (`--about <component>`) in this session or diff. */
+  coveredComponents?: ReadonlySet<string>;
+  /** Optional TypeScript compiler override for tests (`null` simulates missing optional `typescript`). */
+  tsOverride?: typeof TS | null;
 }
 
-const IGNORED_PATH = /(?:^|\/)(?:\.coherence|dist|build|node_modules|fixtures?)(?:\/|$)/;
-const TEST_FILE = /(?:\.(?:test|spec|e2e)\.[^/.]+|(?:^|\/)__tests__\/|(?:^|\/)test_[^/]+\.py$|(?:^|\/)[^/]+_test\.go$)/;
+interface NumstatEntry {
+  added: number;
+  deleted: number;
+  oldPath: string;
+  newPath: string;
+}
+
 const TS_JS_EXT = /\.(?:[cm]?[tj]sx?)$/;
-const CODE_EXT = /\.(?:[cm]?[tj]sx?|py|rs|go|kt|swift|rb|java)$/;
+const EXTRA_TEST_PATH = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:Test|Tests|Spec)\.(?:kt|java|swift)$|_spec\.rb$/;
 
 function normalizeRel(file: string): string {
   return file.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-function isProductionSource(file: string): boolean {
-  if (IGNORED_PATH.test(file)) return false;
-  if (file.endsWith(".spec.md") || file.endsWith(".practice.md") || file.endsWith(".md")) return false;
-  if (TEST_FILE.test(file)) return false;
-  return CODE_EXT.test(file);
+function tryTypescript(): typeof TS | undefined {
+  try {
+    return typescriptCompiler("spec-coverage drift export scanning reads TypeScript AST");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Exact line count of a text file (trailing newline does not add an extra line). */
+function countFileLines(text: string | undefined): number {
+  if (text === undefined || text === "") return 0;
+  const end = text.endsWith("\n") ? text.length - 1 : text.length;
+  if (end === 0) return 0;
+  let lines = 1;
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines++;
+  return lines;
+}
+
+/** Single fast `git diff --numstat -M -z --relative <base>` call returning line deltas and rename pairs. */
+function readNumstat(root: string, base: string): NumstatEntry[] {
+  try {
+    const raw = execFileSync("git", ["diff", "--numstat", "-M", "-z", "--relative", base], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const tokens = raw.split("\0");
+    const entries: NumstatEntry[] = [];
+    let i = 0;
+    while (i < tokens.length) {
+      const head = tokens[i++];
+      if (!head) continue;
+      const parts = head.split("\t");
+      if (parts.length < 3) continue;
+      const added = parts[0] === "-" ? 0 : Number(parts[0]) || 0;
+      const deleted = parts[1] === "-" ? 0 : Number(parts[1]) || 0;
+      const pathPart = parts[2]!;
+      if (pathPart === "") {
+        // Rename/copy format in `-z`: `<added>\t<deleted>\t\0<oldPath>\0<newPath>\0`
+        const oldPath = normalizeRel(tokens[i++] ?? "");
+        const newPath = normalizeRel(tokens[i++] ?? "");
+        if (oldPath !== "" && newPath !== "") entries.push({ added, deleted, oldPath, newPath });
+      } else {
+        const p = normalizeRel(pathPart);
+        entries.push({ added, deleted, oldPath: p, newPath: p });
+      }
+    }
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+/** Single fast `git ls-files --others --exclude-standard` call returning genuinely untracked relative paths. */
+function readUntracked(root: string): Set<string> {
+  try {
+    const raw = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return new Set(
+      raw
+        .split(/\r?\n/)
+        .map((s) => normalizeRel(s.trim()))
+        .filter((s) => s !== ""),
+    );
+  } catch {
+    return new Set();
+  }
 }
 
 function readBaseText(root: string, base: string, file: string): string | undefined {
@@ -75,32 +164,41 @@ function readDiskText(root: string, file: string): string | undefined {
   }
 }
 
-function hasExportModifier(node: ts.Node): boolean {
+function hasExportModifier(ts: typeof TS, node: TS.Node): boolean {
   const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
   return mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
 }
 
-/** Runtime exported symbol names declared at top level of a source file. */
-export function exportedRuntimeNames(file: string, text: string): Set<string> {
+/** Runtime exported symbol names declared at top level of a source file (lazy TypeScript AST with regex fallback). */
+export function exportedRuntimeNames(file: string, text: string, tsOverride?: typeof TS | null): Set<string> {
   const out = new Set<string>();
   if (TS_JS_EXT.test(file)) {
-    const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, kind);
-    for (const stmt of sf.statements) {
-      if (!hasExportModifier(stmt)) continue;
-      if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name !== undefined) {
-        out.add(stmt.name.text);
-      } else if (ts.isVariableStatement(stmt)) {
-        for (const decl of stmt.declarationList.declarations) {
-          if (
-            ts.isIdentifier(decl.name) &&
-            decl.initializer !== undefined &&
-            (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
-          ) {
-            out.add(decl.name.text);
+    const ts = tsOverride === undefined ? tryTypescript() : tsOverride ?? undefined;
+    if (ts !== undefined) {
+      const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, kind);
+      for (const stmt of sf.statements) {
+        if (!hasExportModifier(ts, stmt)) continue;
+        if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name !== undefined) {
+          out.add(stmt.name.text);
+        } else if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            if (
+              ts.isIdentifier(decl.name) &&
+              decl.initializer !== undefined &&
+              (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
+            ) {
+              out.add(decl.name.text);
+            }
           }
         }
       }
+      return out;
+    }
+    // Lightweight fallback when optional `typescript` is not installed.
+    for (const m of text.matchAll(/^export\s+(?:default\s+)?(?:async\s+function|function|class)\s+([A-Za-z_$][A-Za-z0-9_$]*)|^export\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>/gm)) {
+      const name = m[1] ?? m[2];
+      if (name !== undefined) out.add(name);
     }
     return out;
   }
@@ -110,13 +208,6 @@ export function exportedRuntimeNames(file: string, text: string): Set<string> {
     if (name !== undefined && !name.startsWith("_")) out.add(name);
   }
   return out;
-}
-
-function countLines(text: string | undefined): number {
-  if (text === undefined || text === "") return 0;
-  let lines = 1;
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++;
-  return lines;
 }
 
 function manifestCapabilities(text: string | undefined): Set<string> {
@@ -150,85 +241,227 @@ function ownerComponentOf(file: string, model: SpecModel): { folder: string; spe
 }
 
 /**
+ * Component folders explicitly covered by decisions recorded for this session
+ * (on `Stop`) or in journal files changed by this diff (in `ci report`).
+ * Decisions without `about` (or naming a different component) never silence drift.
+ */
+export function decisionsCoveringComponents(
+  root: string,
+  options: { session?: string | undefined; changedFiles?: readonly string[] | undefined },
+): Set<string> {
+  const covered = new Set<string>();
+  try {
+    if (options.session !== undefined) {
+      const { records } = loadJournal(root);
+      for (const r of records) {
+        if (r.kind !== "decision" || r.session !== options.session || r.about === undefined) continue;
+        for (const comp of r.about) covered.add(normalizeRel(comp) || ".");
+      }
+      return covered;
+    }
+    if (options.changedFiles !== undefined) {
+      const journalFiles = options.changedFiles
+        .map(normalizeRel)
+        .filter((f) => f.startsWith(".coherence/journal/") && f.endsWith(".jsonl"));
+      for (const rel of journalFiles) {
+        const text = readDiskText(root, rel);
+        if (text === undefined) continue;
+        for (const line of text.split(/\r?\n/)) {
+          if (line.trim() === "") continue;
+          try {
+            const parsed = JSON.parse(line) as { kind?: unknown; about?: unknown };
+            if (parsed.kind === "decision" && Array.isArray(parsed.about)) {
+              for (const comp of parsed.about) {
+                if (typeof comp === "string" && comp.trim() !== "") covered.add(normalizeRel(comp) || ".");
+              }
+            }
+          } catch {
+            // Skip malformed lines.
+          }
+        }
+      }
+    }
+  } catch {
+    // Best-effort decision lookup; never blocks advisory drift check.
+  }
+  return covered;
+}
+
+/**
  * Inspect changed files against `base` (default `"HEAD"`) and return components
- * whose runtime surface grew substantially without a matching `.spec.md` update
- * or session decision.
+ * whose NET runtime surface grew substantially without a matching `.spec.md`
+ * update or component-scoped decision (`--about <component>`).
  */
 export function detectSpecCoverageDrift(root: string, options: SpecCoverageDriftOptions): SpecCoverageDriftItem[] {
-  if (options.hasSessionDecision === true) return [];
   if (options.model.components.length === 0 || options.changedFiles.length === 0) return [];
   const base = options.base ?? "HEAD";
   const normalizedChanged = [...new Set(options.changedFiles.map(normalizeRel))];
+  const changedSet = new Set(normalizedChanged);
   const changedSpecs = new Set(normalizedChanged.filter((f) => f.endsWith(".spec.md")));
+  const covered = options.coveredComponents ?? new Set<string>();
 
-  const byComponent = new Map<
-    string,
-    { specPath: string; newExports: number; addedLines: number; newCapabilities: Set<string>; files: string[] }
-  >();
+  const config = readEnforcementConfig(root);
+  const bounds = walkBounds(root, configIgnore(root));
+  const languages = config.languages;
+  const isProdCode = (file: string): boolean => {
+    if (file.startsWith(".coherence/") || file.endsWith(".spec.md") || file.endsWith(".practice.md") || file.endsWith(".md")) return false;
+    if (exclusionOf(file, bounds) !== undefined) return false;
+    if (isTest(file, config.testFolders) || EXTRA_TEST_PATH.test(file)) return false;
+    return languages.some((l) => isSourceFile(file, l));
+  };
 
-  for (const file of normalizedChanged) {
-    const owner = ownerComponentOf(file, options.model);
-    if (owner === undefined) continue;
-    if (changedSpecs.has(owner.specPath)) continue;
+  // Single fast `git diff --numstat -M -z` call for net lines and rename pairs.
+  const numstats = readNumstat(root, base);
+  const numstatByNew = new Map<string, NumstatEntry>();
+  const renamedFrom = new Map<string, string>();
+  const seenTracked = new Set<string>();
+  for (const entry of numstats) {
+    // Restrict numstat entries to files touched in `changedFiles` (or their rename partners).
+    if (!changedSet.has(entry.newPath) && !changedSet.has(entry.oldPath)) continue;
+    numstatByNew.set(entry.newPath, entry);
+    seenTracked.add(entry.newPath);
+    seenTracked.add(entry.oldPath);
+    if (entry.oldPath !== entry.newPath) renamedFrom.set(entry.newPath, entry.oldPath);
+  }
 
-    if (posix.basename(file) === "plugin.json") {
-      const headCaps = manifestCapabilities(readDiskText(root, file));
-      const baseCaps = manifestCapabilities(readBaseText(root, base, file));
-      const addedCaps = [...headCaps].filter((c) => !baseCaps.has(c));
-      if (addedCaps.length > 0) {
-        const entry = byComponent.get(owner.folder) ?? {
-          specPath: owner.specPath,
-          newExports: 0,
-          addedLines: 0,
-          newCapabilities: new Set<string>(),
-          files: [],
-        };
-        for (const c of addedCaps) entry.newCapabilities.add(c);
-        entry.files.push(file);
-        byComponent.set(owner.folder, entry);
+  interface ComponentAccum {
+    specPath: string;
+    netLines: number;
+    newCapabilities: Set<string>;
+    files: Set<string>;
+    /** Pairs of (basePath, headPath) for production code files touched in this component. */
+    codePairs: { basePath: string; headPath: string }[];
+  }
+
+  const byComponent = new Map<string, ComponentAccum>();
+  const getOrCreate = (owner: { folder: string; specPath: string }): ComponentAccum => {
+    let acc = byComponent.get(owner.folder);
+    if (acc === undefined) {
+      acc = { specPath: owner.specPath, netLines: 0, newCapabilities: new Set(), files: new Set(), codePairs: [] };
+      byComponent.set(owner.folder, acc);
+    }
+    return acc;
+  };
+
+  // 1. Account for all tracked diff entries (including renames and deletions) so splits/moves net to 0.
+  for (const entry of numstatByNew.values()) {
+    const newExcluded = exclusionOf(entry.newPath, bounds) !== undefined;
+    if (!newExcluded && posix.basename(entry.newPath) === "plugin.json") {
+      const owner = ownerComponentOf(entry.newPath, options.model);
+      if (owner !== undefined && !changedSpecs.has(owner.specPath) && !covered.has(owner.folder)) {
+        const headCaps = manifestCapabilities(readDiskText(root, entry.newPath));
+        const baseCaps = manifestCapabilities(readBaseText(root, base, entry.oldPath));
+        const addedCaps = [...headCaps].filter((c) => !baseCaps.has(c));
+        if (addedCaps.length > 0) {
+          const acc = getOrCreate(owner);
+          for (const c of addedCaps) acc.newCapabilities.add(c);
+          acc.files.add(entry.newPath);
+        }
       }
       continue;
     }
 
-    if (!isProductionSource(file)) continue;
-    const headText = readDiskText(root, file);
-    if (headText === undefined) continue;
-    const baseText = readBaseText(root, base, file);
-    const headExports = exportedRuntimeNames(file, headText);
-    const baseExports = baseText === undefined ? new Set<string>() : exportedRuntimeNames(file, baseText);
-    let addedExports = 0;
-    for (const name of headExports) if (!baseExports.has(name)) addedExports++;
-    const addedLines = Math.max(0, countLines(headText) - countLines(baseText));
-    if (addedExports === 0 && addedLines === 0) continue;
+    const oldIsProd = isProdCode(entry.oldPath);
+    const newIsProd = isProdCode(entry.newPath);
+    if (!oldIsProd && !newIsProd) continue;
 
-    const entry = byComponent.get(owner.folder) ?? {
-      specPath: owner.specPath,
-      newExports: 0,
-      addedLines: 0,
-      newCapabilities: new Set<string>(),
-      files: [],
-    };
-    entry.newExports += addedExports;
-    entry.addedLines += addedLines;
-    entry.files.push(file);
-    byComponent.set(owner.folder, entry);
+    const oldOwner = oldIsProd ? ownerComponentOf(entry.oldPath, options.model) : undefined;
+    const newOwner = newIsProd ? ownerComponentOf(entry.newPath, options.model) : undefined;
+
+    if (oldOwner !== undefined && newOwner !== undefined && oldOwner.folder === newOwner.folder) {
+      if (changedSpecs.has(newOwner.specPath) || covered.has(newOwner.folder)) continue;
+      const acc = getOrCreate(newOwner);
+      acc.netLines += entry.added - entry.deleted;
+      acc.files.add(entry.newPath);
+      acc.codePairs.push({ basePath: entry.oldPath, headPath: entry.newPath });
+    } else {
+      // Cross-component move, deletion, or creation.
+      if (newOwner !== undefined && !changedSpecs.has(newOwner.specPath) && !covered.has(newOwner.folder)) {
+        const acc = getOrCreate(newOwner);
+        acc.netLines += entry.oldPath === entry.newPath ? entry.added - entry.deleted : countFileLines(readDiskText(root, entry.newPath));
+        acc.files.add(entry.newPath);
+        acc.codePairs.push({ basePath: entry.oldPath === entry.newPath ? entry.oldPath : "", headPath: entry.newPath });
+      }
+      if (oldOwner !== undefined && oldOwner.folder !== newOwner?.folder && !changedSpecs.has(oldOwner.specPath) && !covered.has(oldOwner.folder)) {
+        const acc = getOrCreate(oldOwner);
+        acc.netLines -= entry.deleted > 0 ? entry.deleted : countFileLines(readBaseText(root, base, entry.oldPath));
+        acc.codePairs.push({ basePath: entry.oldPath, headPath: "" });
+      }
+    }
   }
 
+  // 2. Account for genuinely untracked new files in `changedFiles` not present in `git diff --numstat`.
+  //    Already-committed unchanged files (e.g. from an earlier branch's sessionPatch) are skipped cleanly.
+  const untracked = readUntracked(root);
+  for (const file of normalizedChanged) {
+    if (seenTracked.has(file) || !untracked.has(file)) continue;
+    if (exclusionOf(file, bounds) !== undefined) continue;
+    const owner = ownerComponentOf(file, options.model);
+    if (owner === undefined || changedSpecs.has(owner.specPath) || covered.has(owner.folder)) continue;
+
+    if (posix.basename(file) === "plugin.json") {
+      const headCaps = manifestCapabilities(readDiskText(root, file));
+      if (headCaps.size > 0) {
+        const acc = getOrCreate(owner);
+        for (const c of headCaps) acc.newCapabilities.add(c);
+        acc.files.add(file);
+      }
+      continue;
+    }
+
+    if (!isProdCode(file)) continue;
+    const headText = readDiskText(root, file);
+    if (headText === undefined) continue;
+    const acc = getOrCreate(owner);
+    acc.netLines += countFileLines(headText);
+    acc.files.add(file);
+    acc.codePairs.push({ basePath: "", headPath: file });
+  }
+
+  // 3. Component-level NET exported runtime symbols (capped at SPEC_COVERAGE_MAX_EXPORT_FILES total files).
+  let totalPairs = 0;
+  for (const acc of byComponent.values()) totalPairs += acc.codePairs.length;
+  const parseExports = totalPairs <= SPEC_COVERAGE_MAX_EXPORT_FILES;
+  const ts = parseExports ? (options.tsOverride === undefined ? tryTypescript() : options.tsOverride ?? undefined) : undefined;
+
   const out: SpecCoverageDriftItem[] = [];
-  for (const [component, info] of byComponent) {
-    const newCapabilities = [...info.newCapabilities].sort();
+  for (const [component, acc] of byComponent) {
+    let netNewExports = 0;
+    if (parseExports && acc.codePairs.length > 0) {
+      const addedCounts = new Map<string, number>();
+      const removedCounts = new Map<string, number>();
+      for (const { basePath, headPath } of acc.codePairs) {
+        const headText = headPath !== "" ? readDiskText(root, headPath) : undefined;
+        const baseText = basePath !== "" ? readBaseText(root, base, basePath) : undefined;
+        const headExports = headText !== undefined ? exportedRuntimeNames(headPath, headText, ts ?? null) : new Set<string>();
+        const baseExports = baseText !== undefined ? exportedRuntimeNames(basePath, baseText, ts ?? null) : new Set<string>();
+        for (const name of headExports) {
+          if (!baseExports.has(name)) addedCounts.set(name, (addedCounts.get(name) ?? 0) + 1);
+        }
+        for (const name of baseExports) {
+          if (!headExports.has(name)) removedCounts.set(name, (removedCounts.get(name) ?? 0) + 1);
+        }
+      }
+      for (const [name, added] of addedCounts) {
+        const removed = removedCounts.get(name) ?? 0;
+        if (added > removed) netNewExports += added - removed;
+      }
+    }
+
+    const newCapabilities = [...acc.newCapabilities].sort();
+    const netLines = Math.max(0, acc.netLines);
     if (
       newCapabilities.length > 0 ||
-      info.newExports >= SPEC_COVERAGE_EXPORT_THRESHOLD ||
-      info.addedLines >= SPEC_COVERAGE_LINES_THRESHOLD
+      netNewExports >= SPEC_COVERAGE_EXPORT_THRESHOLD ||
+      netLines >= SPEC_COVERAGE_LINES_THRESHOLD
     ) {
       out.push({
         component,
-        specPath: info.specPath,
-        newExports: info.newExports,
-        addedLines: info.addedLines,
+        specPath: acc.specPath,
+        newExports: netNewExports,
+        addedLines: netLines,
         newCapabilities,
-        files: info.files.sort(),
+        files: [...acc.files].sort(),
       });
     }
   }

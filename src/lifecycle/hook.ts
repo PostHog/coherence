@@ -111,7 +111,7 @@ import { returnFeed, leaveReturn, markChildStart, openFeed, peerFeed } from "../
 import { namedLine, openEscalations } from "../journal/read.ts";
 import { deadEndBlock, readDeadEnds } from "../spec/dead-ends.ts";
 import { filesRead, lastSnapshot, patchFingerprint, recordReadTrace, recordWriteTrace, sessionPatch, snapshotInBackground, snapshotSession, snapshotTrace, type Snapshot } from "../economy/trace.ts";
-import { detectSpecCoverageDrift, formatSpecCoverageDrift } from "../spec/coverage-drift.ts";
+import { decisionsCoveringComponents, detectSpecCoverageDrift, formatSpecCoverageDrift } from "../spec/coverage-drift.ts";
 import { chokepointIndex, loadSpecModel, type ChokepointEntry, type SpecModel } from "../spec/model.ts";
 import { loadJournal } from "../journal/store.ts";
 import { citesOf, type AnyRecord, type JournalRecord, type Unable } from "../journal/record.ts";
@@ -1689,22 +1689,28 @@ const specStopContributor: HookContributor = {
   async run(ctx) {
     const changed = await ctx.changed();
     const spec = specStopText(ctx.root, changed.files, ctx.walls());
-    let driftLine = "";
-    if (ctx.event === "Stop" && changed.files.length > 0) {
-      const heldModel = ctx.model();
-      if (!("error" in heldModel)) {
-        const hasSessionDecision =
-          ctx.session !== undefined &&
-          loadJournal(ctx.root).records.some((r) => r.kind === "decision" && r.session === ctx.session);
-        driftLine = formatSpecCoverageDrift(
-          detectSpecCoverageDrift(ctx.root, { changedFiles: changed.files, model: heldModel, hasSessionDecision }),
-        );
-      }
-    }
-    const body = [spec.text, driftLine].filter((s) => s !== "").join("\n");
-    if (body === "") return;
-    const formatted = `Spec:\n${body}`;
+    if (spec.text === "") return;
+    const formatted = `Spec:\n${spec.text}`;
     return spec.owed > 0 ? { refuse: formatted } : { advisory: formatted };
+  },
+};
+
+/** Advisory spec-coverage drift check at `Stop` only (never runs on `SubagentStop`, never refuses, isolated from `spec-stop`). */
+const specCoverageDriftContributor: HookContributor = {
+  id: "spec-coverage-drift",
+  events: ["Stop"],
+  enforces: false,
+  async run(ctx) {
+    const patch = ctx.session ? sessionPatch(ctx.root, ctx.session) : [];
+    const targetFiles = patch.length > 0 ? patch : (await ctx.changed()).files;
+    if (targetFiles.length === 0) return;
+    const heldModel = ctx.model();
+    if ("error" in heldModel) return;
+    const coveredComponents = decisionsCoveringComponents(ctx.root, { session: ctx.session });
+    const line = formatSpecCoverageDrift(
+      detectSpecCoverageDrift(ctx.root, { changedFiles: targetFiles, model: heldModel, coveredComponents }),
+    );
+    return line === "" ? undefined : { advisory: line };
   },
 };
 
@@ -2016,6 +2022,7 @@ export const DEFAULT_CONTRIBUTORS: readonly HookContributor[] = Object.freeze(
     specAtEditContributor,
     lexiconCheckContributor,
     specStopContributor,
+    specCoverageDriftContributor,
     practicePreContributor,
     carryOverContributor,
     boundariesContributor,

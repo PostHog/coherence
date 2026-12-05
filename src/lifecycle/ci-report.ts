@@ -32,7 +32,7 @@ import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, struc
 import { flowOf } from "../readings/scope/structure-flow.ts";
 import { undeclaredOf } from "../structure/index.ts";
 import { changedSince } from "../observation/observed.ts";
-import { detectSpecCoverageDrift, formatSpecCoverageDrift, type SpecCoverageDriftItem } from "../spec/coverage-drift.ts";
+import { decisionsCoveringComponents, detectSpecCoverageDrift, formatSpecCoverageDrift, type SpecCoverageDriftItem } from "../spec/coverage-drift.ts";
 import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { CI_USAGE, REPORT_MARKER } from "./ci.ts";
 import { mayHaveGaps } from "./hook.ts";
@@ -679,7 +679,8 @@ export async function readCoherenceDelta(
   }
 
   try {
-    const drift = detectSpecCoverageDrift(root, { base: baseResolved, changedFiles: changed, model });
+    const coveredComponents = decisionsCoveringComponents(root, { changedFiles: changed });
+    const drift = detectSpecCoverageDrift(root, { base: baseResolved, changedFiles: changed, model, coveredComponents });
     if (drift.length > 0) {
       delta.specCoverageDrift = drift;
       hasAny = true;

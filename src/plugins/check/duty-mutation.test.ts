@@ -7,9 +7,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { before, test } from "node:test";
 import { checkPlugin } from "./check.ts";
 import { PLUGIN_API } from "../plugin.ts";
+import { startParsers } from "../syntax-trees.ts";
+
+before(async () => {
+  await startParsers();
+});
 
 function makePluginFixture(manifest: Record<string, unknown>, moduleSource: string): string {
   const dir = mkdtempSync(join(tmpdir(), "coherence-duty-mutation-"));
@@ -31,12 +36,16 @@ async function dutyResult(manifest: Record<string, unknown>, moduleSource: strin
   }
 }
 
-test("boundaries plugin check duty fails on every broken plugin mutation (missing factory, bad analyze, bad checkWrites, bad checkHubContext, bad computeDelta)", async () => {
+test("boundaries plugin check duty fails on every broken plugin mutation (missing factory, non-object provider, bad analyze, bad checkWrites, bad checkHubContext, bad computeDelta, missing hook cache)", async () => {
   const manifest = { name: "mut-boundaries", provides: { boundaries: true } };
 
   const missingFactory = await dutyResult(manifest, "export default {};\n", "boundaries");
   assert.equal(missingFactory.verdict, "fail");
   assert.match(missingFactory.reason, /no boundaries factory/);
+
+  const nonObject = await dutyResult(manifest, "export default { boundaries: () => null };\n", "boundaries");
+  assert.equal(nonObject.verdict, "fail");
+  assert.match(nonObject.reason, /did not return a \{ analyze/);
 
   const badAnalyze = await dutyResult(manifest, "export default { boundaries: () => ({ analyze: () => ({ nope: true }) }) };\n", "boundaries");
   assert.equal(badAnalyze.verdict, "fail");
@@ -65,14 +74,41 @@ test("boundaries plugin check duty fails on every broken plugin mutation (missin
   );
   assert.equal(badDelta.verdict, "fail");
   assert.match(badDelta.reason, /invalid BoundaryDelta/);
+
+  const blocksCache = await dutyResult(
+    manifest,
+    [
+      'import { mkdirSync, rmSync } from "node:fs";',
+      'import { join } from "node:path";',
+      "export default {",
+      "  boundaries: (ctx) => ({",
+      "    ...ctx.base,",
+      "    analyze(root, opts) {",
+      "      const report = ctx.base.analyze(root, opts);",
+      '      const cacheFile = join(root, ".coherence", "cache", "boundaries.json");',
+      "      rmSync(cacheFile, { recursive: true, force: true });",
+      "      mkdirSync(cacheFile, { recursive: true });",
+      "      return report;",
+      "    },",
+      "  }),",
+      "};",
+    ].join("\n"),
+    "boundaries",
+  );
+  assert.equal(blocksCache.verdict, "fail");
+  assert.match(blocksCache.reason, /left no hook cache|EISDIR|ENOTEMPTY|EPERM/);
 });
 
-test("mirrors plugin check duty fails on broken mutations (missing factory, malformed reading, bad advise)", async () => {
+test("mirrors plugin check duty fails on broken mutations (missing factory, non-object provider, malformed reading, bad advise)", async () => {
   const manifest = { name: "mut-mirrors", provides: { mirrors: true } };
 
   const missingFactory = await dutyResult(manifest, "export default {};\n", "mirrors");
   assert.equal(missingFactory.verdict, "fail");
   assert.match(missingFactory.reason, /no mirrors factory/);
+
+  const nonObject = await dutyResult(manifest, "export default { mirrors: () => null };\n", "mirrors");
+  assert.equal(nonObject.verdict, "fail");
+  assert.match(nonObject.reason, /did not return a \{ read/);
 
   const badRead = await dutyResult(manifest, "export default { mirrors: () => ({ read: async () => ({ broken: true }) }) };\n", "mirrors");
   assert.equal(badRead.verdict, "fail");
@@ -87,7 +123,7 @@ test("mirrors plugin check duty fails on broken mutations (missing factory, malf
   assert.match(badAdvise.reason, /Advice\[\]/);
 });
 
-test("hooks and ciDelta plugin check duties fail on broken mutations (missing factory, empty contributors, unknown hook event, non-string ciDelta)", async () => {
+test("hooks and ciDelta plugin check duties fail on broken mutations (missing factory, empty contributors, invalid contributor shape, unknown hook event, non-string ciDelta)", async () => {
   const hooksManifest = { name: "mut-hooks", contributes: { hooks: true } };
 
   const missingHooks = await dutyResult(hooksManifest, "export default {};\n", "hooks");
@@ -97,6 +133,14 @@ test("hooks and ciDelta plugin check duties fail on broken mutations (missing fa
   const emptyHooks = await dutyResult(hooksManifest, "export default { hooks: () => [] };\n", "hooks");
   assert.equal(emptyHooks.verdict, "fail");
   assert.match(emptyHooks.reason, /non-empty array/);
+
+  const missingRun = await dutyResult(hooksManifest, "export default { hooks: () => [{ id: 'x', events: ['Stop'] }] };\n", "hooks");
+  assert.equal(missingRun.verdict, "fail");
+  assert.match(missingRun.reason, /invalid contributor/);
+
+  const emptyId = await dutyResult(hooksManifest, "export default { hooks: () => [{ id: '', events: ['Stop'], run: () => undefined }] };\n", "hooks");
+  assert.equal(emptyId.verdict, "fail");
+  assert.match(emptyId.reason, /invalid contributor/);
 
   const unknownEvent = await dutyResult(
     hooksManifest,

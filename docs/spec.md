@@ -562,3 +562,14 @@ session records it carried out with `coherence enact "<practice>" --step
 enacted, a step or pitfall leaves the practice only with a decision citing an
 enactment. `coherence scaffold practice <folder> "<name>" "<sentence>"`
 prints the shape; `coherence query practice` lists every practice.
+
+## Advisory spec-coverage drift
+
+When a session (`Stop`) or pull request (`ci report`) adds substantial new
+production runtime surface to a component—at least 3 net new exported runtime
+symbols, 150 net added production lines, or a new `provides`/`contributes`
+capability in `plugin.json`—without updating that component's `.spec.md` or
+recording a decision with `--about <component>`, Coherence prints a single
+advisory line naming the component and its spec path. Renames (`git mv`) and
+in-component file splits net to zero, test and ignored paths are excluded, and
+the check never fails `spec --check` or refuses `SubagentStop`.
