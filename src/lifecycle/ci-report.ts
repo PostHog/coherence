@@ -32,6 +32,7 @@ import { CLOSE_STEPS, currentGaps, gapsOf, readAndRecord, readGapBaseline, struc
 import { flowOf } from "../readings/scope/structure-flow.ts";
 import { undeclaredOf } from "../structure/index.ts";
 import { changedSince } from "../observation/observed.ts";
+import { decisionsCoveringComponents, detectSpecCoverageDrift, formatSpecCoverageDrift, type SpecCoverageDriftItem } from "../spec/coverage-drift.ts";
 import { loadSpecModel, type SpecModel } from "../spec/model.ts";
 import { CI_USAGE, REPORT_MARKER } from "./ci.ts";
 import { mayHaveGaps } from "./hook.ts";
@@ -74,6 +75,8 @@ export interface CoherenceDelta {
   gravityWells?: MetricDelta;
   restatements?: MetricDelta;
   maxFanOutIncrease?: { file: string; before: number; after: number };
+  /** Components that added substantial runtime surface without a matching spec update (advisory). */
+  specCoverageDrift?: SpecCoverageDriftItem[];
   /** Advisory Markdown bullet lines contributed by `contributes: { ciDelta: true }` plugins. */
   pluginLines?: string[];
 }
@@ -351,6 +354,9 @@ function formatCoherenceDeltaLines(delta: CoherenceDelta): string[] {
   if (delta.maxFanOutIncrease !== undefined) {
     const f = delta.maxFanOutIncrease;
     out.push(`- Cross-component fan-out increased: ${code(f.file)} (${f.before} → ${f.after} components, +${f.after - f.before})`);
+  }
+  if (delta.specCoverageDrift !== undefined && delta.specCoverageDrift.length > 0) {
+    out.push(`- ${cell(formatSpecCoverageDrift(delta.specCoverageDrift))}`);
   }
   for (const line of delta.pluginLines ?? []) {
     const trimmed = line.trim();
@@ -706,6 +712,17 @@ export async function readCoherenceDelta(
     const reason = error instanceof Error ? error.message : String(error);
     delta.pluginLines = [...(delta.pluginLines ?? []), `Plugin ciDelta setup failed: ${cell(reason)}`];
     hasAny = true;
+  }
+
+  try {
+    const coveredComponents = decisionsCoveringComponents(root, { changedFiles: changed });
+    const drift = detectSpecCoverageDrift(root, { base: baseResolved, changedFiles: changed, model, coveredComponents });
+    if (drift.length > 0) {
+      delta.specCoverageDrift = drift;
+      hasAny = true;
+    }
+  } catch {
+    // Advisory only; never fail report on spec-coverage drift check.
   }
 
   return hasAny ? delta : undefined;
