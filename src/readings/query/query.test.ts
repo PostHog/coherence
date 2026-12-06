@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -339,6 +339,14 @@ test("a background Structure reading reads only while it holds its repository's 
   rmSync(`${turn}.1`);
   rmSync(`${turn}.0`);
   read = 0;
+  if (existsSync("/proc/self/stat")) {
+    writeFileSync(`${turn}.0`, JSON.stringify({ shape: 1, token: "killed", pid: process.pid, pidSpace: readlinkSync("/proc/self/ns/pid"), startedAt: "0", staleAfterMs: 2 * 60 * 1000, at: new Date().toISOString() }));
+    assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+    assert.equal(read, 1, "a holder whose pid a later process took is gone, so its turn is taken");
+    rmSync(`${turn}.1`);
+    rmSync(`${turn}.0`);
+    read = 0;
+  }
   const otherReading = await readingHolding(turn);
   try {
     mkdirSync(dirname(slot), { recursive: true });
