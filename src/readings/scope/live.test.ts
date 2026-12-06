@@ -773,6 +773,12 @@ test("agent activity reaches a connected page once per line, and the traces befo
 test("a close during the first load is final: no watcher is left open, and the state's worker and the relief's are stopped", async () => {
   const fixture = makeFixture();
   const watchers = (): number => process.getActiveResourcesInfo().filter((kind) => kind === "FSEventWrap").length;
+  const nextCheckPhase = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+  const untilWatchersEarlierTestsClosedAreGone = async (): Promise<void> => {
+    await nextCheckPhase();
+    await nextCheckPhase();
+  };
+  await untilWatchersEarlierTestsClosedAreGone();
   const before = watchers();
   const said: string[] = [];
   const app = scopeApp({ interfaces: false, debounceMs: 30 })({ root: fixture.root, adapter: {} as LanguageAdapter, log: (line) => said.push(line), keepAlive: () => {} });
@@ -780,10 +786,12 @@ test("a close during the first load is final: no watcher is left open, and the s
   const response = { writeHead: (status: number) => answered.push(status), end: () => {} } as unknown as ServerResponse;
   try {
     // The first load starts with the request, and the close comes while its state and relief are still being read.
-    const asked = app.handle({ method: "GET" } as IncomingMessage, response, new URL("http://127.0.0.1/api/state"));
-    await app.close();
     // The request in flight is refused with the stop, or answered had the state been read before it.
-    await Promise.resolve(asked).catch((error: unknown) => assert.match(String(error), /was stopped/));
+    const asked = Promise.resolve(app.handle({ method: "GET" } as IncomingMessage, response, new URL("http://127.0.0.1/api/state"))).catch((error: unknown) =>
+      assert.match(String(error), /was stopped/),
+    );
+    await app.close();
+    await asked;
     assert.equal(watchers(), before, "nothing the first load would have watched is open");
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(watchers(), before, "and nothing opens later");
