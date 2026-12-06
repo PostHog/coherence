@@ -40,7 +40,7 @@ Everything Coherence does as of branch `promo` (2026-09-24), grouped by what the
 1- **Totality oracle** — a named test that checks an invariant over a whole set, used where a chokepoint isn't practical. `coherence run --form totality-oracle`
 - **Batched test pass** _(unnamed)_ — runs every named test in one test-runner invocation and maps results back by exact test name. `testJson` in config
 - **Refute** — stages a real break and runs the test to prove it goes red, recording the refutation. `coherence refute <component>/<name> --broke "..."`
-- **Decomposition checklist** — a checklist of 36 invariant shapes that fires when a requirement is declared, so related invariants are declared or dismissed. `docs/checklist-seed.json`
+- **Decomposition checklist** — a checklist of 43 invariant shapes that fires when a requirement is declared, so related invariants are declared or dismissed. `docs/checklist-seed.json`
 - **Reliance** — computed from the code, never declared: which components reference a chokepoint and so rely on its invariant. `coherence query relies-on`
 - **Tree-wide invariants** _(unnamed)_ — project-wide rules like "typechecks" live in the entry spec, with the compiler as their enforcement. `Coherence.spec.md`
 
