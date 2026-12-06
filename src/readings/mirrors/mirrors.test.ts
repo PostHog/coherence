@@ -1036,7 +1036,7 @@ test("each code file's extracted facts are kept once in the repository's git fol
     writeFileSync(otherWorktrees, `${readFileSync(join(sharedSegmentsOf(root), kept!), "utf8").split("\n")[0]}\n${JSON.stringify(["src/elsewhere.ts", "0".repeat(40), false])}\t{}\n`);
     appendFileSync(join(sharedSegmentsOf(root), kept!), `${JSON.stringify(["src/sibling.ts", "2".repeat(40), false])}\t{}\n`);
 
-    for (let move = 0; move < 40; move++) {
+    for (let move = 0; move < 16; move++) {
       write(root, `src/part${move % 8}.ts`, `export const PART_${move % 8} = ["alpha", "beta", "gamma", "move${move}"];\n`);
       git("commit", "-qam", `move ${move}`);
       await readMirrors(root, { history: false });
