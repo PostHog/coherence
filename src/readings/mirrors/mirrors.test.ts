@@ -557,6 +557,20 @@ function notesRepo(prefix: string, commits: number): { root: string; git: (...ar
   return { root, git };
 }
 
+test("a history read removes the segment a killed read left behind", async () => {
+  const { root, git } = notesRepo("coherence-kept-orphan-", 3);
+  try {
+    await readCommits(root, "HEAD", []);
+    write(root, join(MIRRORS_DIR, "history.0123456789ab.log.gz"), "half written");
+    git("commit", "-q", "--allow-empty", "-m", "move HEAD");
+    await readCommits(root, "HEAD", []);
+    const { segmentsNewestFirst } = JSON.parse(readFileSync(join(root, MIRRORS_DIR, "history.json"), "utf8")) as { segmentsNewestFirst: string[] };
+    assert.deepEqual(readdirSync(join(root, MIRRORS_DIR)).filter((file) => file.startsWith("history.") && file.endsWith(".log.gz")).sort(), [...segmentsNewestFirst].sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a kept history manifest from the checkout cannot name files outside the mirrors folder or pass git an option", async () => {
   const { root, git } = notesRepo("coherence-kept-manifest-", 3);
   const outside = mkdtempSync(join(tmpdir(), "coherence-kept-outside-"));

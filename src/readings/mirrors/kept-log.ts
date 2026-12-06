@@ -1,4 +1,4 @@
-import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -96,12 +96,12 @@ function openSegment(dir: string, prefix: string): SegmentWriter {
   };
 }
 
-function keepSegments(dir: string, manifestPath: string, next: Manifest | undefined, known: readonly string[]): boolean {
+function keepSegments(dir: string, name: string, manifestPath: string, next: Manifest | undefined): boolean {
   try {
     if (next === undefined) rmSync(manifestPath, { force: true });
     if (next !== undefined) writeAtomically(manifestPath, JSON.stringify(next));
     const live = new Set(next?.segmentsNewestFirst ?? []);
-    for (const segment of known) if (!live.has(segment)) rmSync(join(dir, segment), { force: true });
+    for (const file of readdirSync(dir)) if (isSegmentOf(name, file) && !live.has(file)) rmSync(join(dir, file), { force: true });
     return true;
   } catch {
     return false;
@@ -173,7 +173,7 @@ export function keptLog(root: string, name: string, options: readonly string[], 
       const isWritten = writer === undefined || (await writer.close());
       const isFailed = error !== undefined || (code !== 0 && code !== null);
       const next = commit !== undefined && !isFailed && isWritten ? { commit, key: fullKey, segmentsNewestFirst: [...(writer === undefined ? [] : [writer.name]), ...(ranOut ? segments : reached)] } : undefined;
-      keepSegments(dir, manifestPath, next, [...(kept?.segmentsNewestFirst ?? []), ...(writer === undefined ? [] : [writer.name])]);
+      keepSegments(dir, name, manifestPath, next);
     }
   }
 
