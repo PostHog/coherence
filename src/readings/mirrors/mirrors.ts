@@ -1468,7 +1468,6 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
       if (isKept) kept.keep(file, blob, isTest(file), facts);
       factsByFile.set(file, facts);
     }
-    kept?.save();
     for (const [file, text] of texts) {
       const facts = factsByFile.get(file);
       if (facts !== undefined) mergeFileFacts(ctx, file, facts);
@@ -1597,6 +1596,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     const precedent = testNamed[0]?.test;
     const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform, rarity, ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(annotatedMigrations), restatements });
     phase("advice");
+    kept?.save();
     return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: codeFiles.size, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: rulesDigest(root, { register: false }), migrations: annotatedMigrations, ...(stackedMigrations.length === 0 ? {} : { stackedMigrations }), ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
   });
 }
