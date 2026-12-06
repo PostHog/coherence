@@ -557,6 +557,26 @@ function notesRepo(prefix: string, commits: number): { root: string; git: (...ar
   return { root, git };
 }
 
+test("keeping a large history read adds no listener per write it waits on", async () => {
+  const { root, git } = notesRepo("coherence-kept-drain-", 1);
+  const warnings: Error[] = [];
+  const onWarning = (warning: Error): void => {
+    warnings.push(warning);
+  };
+  process.on("warning", onWarning);
+  try {
+    write(root, "src/big.ts", Array.from({ length: 200_000 }, (_, lineIndex) => `export const line${lineIndex} = "${lineIndex.toString(36).repeat(8)}";`).join("\n"));
+    git("add", "-A");
+    git("commit", "-q", "-m", "big");
+    await readCommits(root, "HEAD", []);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(warnings.map((warning) => warning.name), []);
+  } finally {
+    process.off("warning", onWarning);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a history read removes the segment a killed read left behind", async () => {
   const { root, git } = notesRepo("coherence-kept-orphan-", 3);
   try {
