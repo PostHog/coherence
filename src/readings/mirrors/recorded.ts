@@ -265,11 +265,24 @@ function headCommit(root: string): string | undefined {
   }
 }
 
-export function mirrorsDue(root: string): boolean {
+interface StopState {
+  head: string;
+  rules: string;
+}
+
+function stopStateOf(root: string): StopState | undefined {
   const head = headCommit(root);
-  if (head === undefined) return false;
+  return head === undefined ? undefined : { head, rules: rulesDigest(root) };
+}
+
+function isDueAt(root: string, state: StopState): boolean {
   const scope = lastMirrorsScope(root);
-  return !(lastMirrors(root)?.commit === head && scope?.commit === head && scope.rules === rulesDigest(root));
+  return !(lastMirrors(root)?.commit === state.head && scope?.commit === state.head && scope.rules === state.rules);
+}
+
+export function mirrorsDue(root: string): boolean {
+  const state = stopStateOf(root);
+  return state !== undefined && isDueAt(root, state);
 }
 
 const ATTEMPT_RETRY_MS = 10 * 60 * 1000;
@@ -286,25 +299,33 @@ function configText(root: string): string {
   }
 }
 
-function attemptKey(root: string): string {
-  return createHash("sha256").update(`${headCommit(root) ?? ""}\0${rulesDigest(root)}\0${configText(root)}`).digest("hex");
+function attemptKey(root: string, state: StopState): string {
+  return createHash("sha256").update(`${state.head}\0${state.rules}\0${configText(root)}`).digest("hex");
 }
 
-export function mirrorsWorthStarting(root: string, now: () => number = Date.now): boolean {
-  if (!mirrorsDue(root)) return false;
+function isWorthStartingAt(root: string, state: StopState, key: string, now: () => number): boolean {
+  if (!isDueAt(root, state)) return false;
   try {
     const attempt = JSON.parse(readFileSync(attemptPath(root), "utf8")) as { key?: unknown; at?: unknown };
     const age = now() - Date.parse(String(attempt.at));
-    return !(attempt.key === attemptKey(root) && age >= 0 && age < ATTEMPT_RETRY_MS);
+    return !(attempt.key === key && age >= 0 && age < ATTEMPT_RETRY_MS);
   } catch {
     return true;
   }
 }
 
+export function mirrorsWorthStarting(root: string, now: () => number = Date.now): boolean {
+  const state = stopStateOf(root);
+  return state !== undefined && isWorthStartingAt(root, state, attemptKey(root, state), now);
+}
+
 export function startMirrorRefresh(root: string, command: readonly string[], now: () => number = Date.now): boolean {
-  if (!mirrorsWorthStarting(root, now)) return false;
+  const state = stopStateOf(root);
+  if (state === undefined) return false;
+  const key = attemptKey(root, state);
+  if (!isWorthStartingAt(root, state, key, now)) return false;
   try {
-    writeAtomically(attemptPath(root), JSON.stringify({ key: attemptKey(root), at: new Date(now()).toISOString() }));
+    writeAtomically(attemptPath(root), JSON.stringify({ key, at: new Date(now()).toISOString() }));
   } catch {
     return false;
   }
