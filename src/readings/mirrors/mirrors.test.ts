@@ -572,6 +572,22 @@ test("a history read after HEAD moves reads in full when the attributes that sha
   }
 });
 
+test("a history read in a shallow clone reads in full once the clone is deepened", async () => {
+  const { root: origin } = notesRepo("coherence-kept-origin-", 8);
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-shallow-"));
+  try {
+    execFileSync("git", ["clone", "-q", "--depth", "3", `file://${origin}`, root]);
+    await readCommits(root, "HEAD", []);
+    gitIn(root)("fetch", "-q", "--unshallow");
+    const afterDeepen = await readCommits(root, "HEAD", []);
+    rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+    assert.deepEqual(afterDeepen, await readCommits(root, "HEAD", []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(origin, { recursive: true, force: true });
+  }
+});
+
 test("a history read whose git dies from a signal keeps nothing", async () => {
   const { root } = notesRepo("coherence-kept-killed-", 6);
   const shim = mkdtempSync(join(tmpdir(), "coherence-kept-shim-"));

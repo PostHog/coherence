@@ -51,12 +51,13 @@ function readText(path: string): string {
   }
 }
 
-function diffShapeOf(root: string): string {
-  const [top, infoAttributes] = (gitText(root, ["rev-parse", "--show-toplevel", "--git-path", "info/attributes"]) ?? "").split("\n");
+function logShapeOf(root: string): string {
+  const [top, infoAttributes, shallow] = (gitText(root, ["rev-parse", "--show-toplevel", "--git-path", "info/attributes", "--git-path", "shallow"]) ?? "").split("\n");
   const attributeFiles = top === undefined || top === "" ? [] : (gitText(top, ["ls-files", "-z", "--", ":(glob)**/.gitattributes"]) ?? "").split("\0").filter((file) => file !== "").map((file) => resolve(top, file));
   const paths = infoAttributes === undefined ? attributeFiles : [...attributeFiles, resolve(root, infoAttributes)];
   const config = gitText(root, ["config", "-z", "--get-regexp", "^(diff\\.|core\\.attributesfile$)"]) ?? "";
-  return createHash("sha256").update([config, ...paths.map((path) => `${path}\0${readText(path)}`)].join("\0")).digest("hex");
+  const shallowEdge = shallow === undefined ? "" : readText(resolve(root, shallow));
+  return createHash("sha256").update([config, shallowEdge, ...paths.map((path) => `${path}\0${readText(path)}`)].join("\0")).digest("hex");
 }
 
 function isSingleParentChain(root: string, kept: string, commit: string): boolean {
@@ -143,7 +144,7 @@ export function keptLog(root: string, name: string, options: readonly string[], 
 
   async function* lines(): AsyncGenerator<string> {
     const commit = gitText(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
-    const fullKey = JSON.stringify({ options, paths, key, diffShape: diffShapeOf(root) });
+    const fullKey = JSON.stringify({ options, paths, key, logShape: logShapeOf(root) });
     const kept = commit === undefined ? undefined : readManifest(manifestPath, name);
     const isChained = kept !== undefined && kept.key === fullKey && kept.segmentsNewestFirst.length < MAX_SEGMENTS && (kept.commit === commit || isSingleParentChain(root, kept.commit, commit!));
     const fds = isChained ? openSegments(dir, kept.segmentsNewestFirst) : undefined;
