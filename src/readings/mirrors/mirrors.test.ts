@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readingTurnPath } from "../../adapters/project-config.ts";
 import { forProject } from "../../plugins/languages.ts";
 import { readEnforcementConfig } from "../../records/index.ts";
 import { mirrorsCommand } from "./cli.ts";
@@ -15,7 +17,7 @@ import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
 import { Counts, Rarity } from "./rarity.ts";
 import { NO_EXCLUSIONS, sourceOf, type RestatementInput } from "./restatements.ts";
-import { lastMirrors, MIRRORS_DIR, ORIENT_LINE_LIMIT, orientMirrorText, RECORDED_SURFACED_CAP, recordMirrors } from "./recorded.ts";
+import { lastMirrors, mirrorsWorthStarting, MIRRORS_DIR, startMirrorRefresh, ORIENT_LINE_LIMIT, orientMirrorText, RECORDED_SURFACED_CAP, recordMirrors } from "./recorded.ts";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -729,4 +731,39 @@ test("a kept history manifest from the checkout cannot name files outside the mi
     rmSync(root, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+test("a background mirror refresh reads only while it holds its repository's one reading turn, and leaves the commit to a later hook otherwise", async () => {
+  const { root, second } = driftedRepository();
+  const io = { out: () => {}, err: () => {} };
+  const turn = readingTurnPath(root);
+  const otherReading = spawn(process.execPath, ["--input-type=module", "-e", `import { takeReadingTurn } from ${JSON.stringify(new URL("../../core/reading-turn.ts", import.meta.url).href)}; console.log(takeReadingTurn(${JSON.stringify(turn)})); setTimeout(() => {}, 30_000);`], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    const [said] = (await once(otherReading.stdout!, "data")) as [Buffer];
+    assert.equal(said.toString().trim(), "true");
+    assert.equal(startMirrorRefresh(root, [process.execPath, "-e", ""]), true);
+    assert.equal(mirrorsWorthStarting(root), false, "a hook that started a reading starts no other at once");
+    assert.equal(await mirrorsCommand(root, ["--refresh", "--background"], io), 0);
+    assert.equal(lastMirrors(root), undefined, "a turn another reading holds leaves the commit unread");
+    assert.equal(mirrorsWorthStarting(root), true, "and leaves the commit to the next hook");
+  } finally {
+    otherReading.kill();
+  }
+  await once(otherReading, "exit");
+  assert.equal(await mirrorsCommand(root, ["--refresh", "--background"], io), 0);
+  assert.equal(lastMirrors(root)?.commit, second, "a turn whose holder was stopped is taken");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a mirror reading a hook started that ended without keeping a reading, however it ended, takes the hooks' Stops once per 10 minutes at most at the same commit", () => {
+  const { root } = driftedRepository();
+  const diesUnread = [process.execPath, "-e", "process.exit(134)"];
+  const start = Date.parse("2026-12-05T12:00:00Z");
+  assert.equal(startMirrorRefresh(root, diesUnread, () => start), true);
+  assert.equal(mirrorsWorthStarting(root, () => start + 60_000), false, "so the next stop starts its Structure reading instead");
+  assert.equal(startMirrorRefresh(root, diesUnread, () => start + 60_000), false);
+  assert.equal(mirrorsWorthStarting(root, () => start + 10 * 60_000), true, "ten minutes on, the reading is tried again");
+  gitIn(root)("commit", "-q", "--allow-empty", "-m", "another commit");
+  assert.equal(mirrorsWorthStarting(root, () => start + 60_000), true, "another commit is worth a reading at once");
+  rmSync(root, { recursive: true, force: true });
 });

@@ -15,8 +15,10 @@
  * a hook that loads this module loads neither.
  */
 
-import { spawn, writeAtomically } from "../../core/index.ts";
-import { readFileSync } from "node:fs";
+import { CONFIG_FILE, execFileSync, spawn, writeAtomically } from "../../core/index.ts";
+import { rulesDigest } from "./rules-digest.ts";
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement, StackedMigration } from "./model.ts";
 import { alarmsOf, alarmText, parsedLanguagesText, restatementCounts, surfaced, unfinishedCallerCount, unreadText, type RestatementCounts } from "./policy.ts";
@@ -253,6 +255,66 @@ function alive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function headCommit(root: string): string | undefined {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export function mirrorsDue(root: string): boolean {
+  const head = headCommit(root);
+  if (head === undefined) return false;
+  const scope = lastMirrorsScope(root);
+  return !(lastMirrors(root)?.commit === head && scope?.commit === head && scope.rules === rulesDigest(root));
+}
+
+const ATTEMPT_RETRY_MS = 10 * 60 * 1000;
+
+function attemptPath(root: string): string {
+  return join(root, MIRRORS_DIR, "attempt.json");
+}
+
+function configText(root: string): string {
+  try {
+    return readFileSync(join(root, CONFIG_FILE), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function attemptKey(root: string): string {
+  return createHash("sha256").update(`${headCommit(root) ?? ""}\0${rulesDigest(root)}\0${configText(root)}`).digest("hex");
+}
+
+export function mirrorsWorthStarting(root: string, now: () => number = Date.now): boolean {
+  if (!mirrorsDue(root)) return false;
+  try {
+    const attempt = JSON.parse(readFileSync(attemptPath(root), "utf8")) as { key?: unknown; at?: unknown };
+    const age = now() - Date.parse(String(attempt.at));
+    return !(attempt.key === attemptKey(root) && age >= 0 && age < ATTEMPT_RETRY_MS);
+  } catch {
+    return true;
+  }
+}
+
+export function startMirrorRefresh(root: string, command: readonly string[], now: () => number = Date.now): boolean {
+  if (!mirrorsWorthStarting(root, now)) return false;
+  try {
+    writeAtomically(attemptPath(root), JSON.stringify({ key: attemptKey(root), at: new Date(now()).toISOString() }));
+  } catch {
+    return false;
+  }
+  if (refreshMirrorsInBackground(root, command, now)) return true;
+  forgetMirrorAttempt(root);
+  return false;
+}
+
+export function forgetMirrorAttempt(root: string): void {
+  rmSync(attemptPath(root), { force: true });
 }
 
 /** The refresh under way, when one is alive and young enough to still count. */
