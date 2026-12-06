@@ -4,7 +4,9 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -12,6 +14,8 @@ import { connectAdapter, serve } from "../../enforcement/server.ts";
 import { predictClosure } from "../../economy/closure.ts";
 import { economyFor } from "../../economy/cli.ts";
 import type { Io } from "../../core/index.ts";
+import { readingTurnPath } from "../../adapters/project-config.ts";
+import { structureRefreshSlot } from "../../structure/refresh.ts";
 import type { InterfaceReading } from "../../structure/types.ts";
 import { COHERENCE_LEXICON, type Coverage } from "../../lexicon/index.ts";
 import { buildScopePage } from "../scope/build.ts";
@@ -286,4 +290,72 @@ test("a Structure refresh a hook starts in the background reads the interfaces a
   assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
   assert.equal(read, 1);
   assert.deepEqual(said, []);
+});
+
+async function readingHolding(turn: string): Promise<ReturnType<typeof spawn>> {
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", `import { takeReadingTurn } from ${JSON.stringify(new URL("../../core/reading-turn.ts", import.meta.url).href)}; console.log(takeReadingTurn(${JSON.stringify(turn)})); setTimeout(() => {}, 30_000);`], { stdio: ["ignore", "pipe", "ignore"] });
+  const [said] = (await once(holder.stdout!, "data")) as [Buffer];
+  assert.equal(said.toString().trim(), "true");
+  return holder;
+}
+
+test("a background Structure reading reads only while it holds its repository's one reading turn, and otherwise frees its slot for a later hook", async () => {
+  const repository = mkdtempSync(join(tmpdir(), "coherence-turn-"));
+  const sibling = `${repository}-sibling`;
+  const git = (...args: string[]): void => void execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: repository, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "start");
+  git("worktree", "add", "-q", "--detach", sibling);
+  let read = 0;
+  const reading = async (): Promise<InterfaceReading> => {
+    read++;
+    return { kind: "read", language: "typescript", declarations: 0, symbols: [], entrances: [], unowned: { files: 0, lines: 0 } };
+  };
+  const io: Io = { cwd: sibling, out: () => {}, err: () => {} };
+  const slot = structureRefreshSlot(sibling, () => []).path;
+  const turn = readingTurnPath(repository);
+  mkdirSync(dirname(turn), { recursive: true });
+  writeFileSync(`${turn}.0`, JSON.stringify({ shape: 2, holder: "a later release", staleAfterMs: 60_000, at: new Date().toISOString() }));
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 0, "a turn of another shape, another release's, is held for as long as its own mark says");
+  const laterReleaseGone = new Date(Date.now() - 2 * 60_000);
+  utimesSync(`${turn}.0`, laterReleaseGone, laterReleaseGone);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 1, "and taken once that runs out");
+  rmSync(`${turn}.1`);
+  rmSync(`${turn}.0`);
+  read = 0;
+  writeFileSync(`${turn}.0`, JSON.stringify({ shape: 1, token: "sandboxed", pid: 999_999, pidSpace: "pid:[1]", staleAfterMs: 5 * 60 * 1000, at: new Date().toISOString() }));
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 0, "a holder in another pid namespace is not judged by a pid this process cannot see");
+  const slowBeatsAgo = new Date(Date.now() - 3 * 60 * 1000);
+  utimesSync(`${turn}.0`, slowBeatsAgo, slowBeatsAgo);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 0, "a holder is given the time without a beat that its own mark names, whatever release this is");
+  const beatsAgo = new Date(Date.now() - 6 * 60 * 1000);
+  utimesSync(`${turn}.0`, beatsAgo, beatsAgo);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 1, "but by the beat it keeps on its turn, so one killed outright frees it");
+  rmSync(`${turn}.1`);
+  rmSync(`${turn}.0`);
+  read = 0;
+  const otherReading = await readingHolding(turn);
+  try {
+    mkdirSync(dirname(slot), { recursive: true });
+    writeFileSync(slot, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), fingerprint: "f" }));
+    assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+    assert.equal(read, 0, "a turn another worktree's reading holds leaves this one unread");
+    assert.equal(existsSync(slot), false, "and frees the slot, so a later hook starts the same tree again");
+  } finally {
+    otherReading.kill("SIGKILL");
+  }
+  await once(otherReading, "exit");
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 1, "a turn whose holder was killed is taken");
+  writeFileSync(`${turn}.9`, "{}");
+  chmodSync(`${turn}.9`, 0o000);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 2, "a turn this process cannot read leaves the reading uncoordinated, never undone");
+  rmSync(sibling, { recursive: true, force: true });
+  rmSync(repository, { recursive: true, force: true });
 });

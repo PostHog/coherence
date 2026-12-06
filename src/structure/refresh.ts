@@ -7,7 +7,7 @@
  */
 
 import { join } from "node:path";
-import { markRefreshDeferred, markUnderWay, readRefreshMark, refreshInBackgroundSlot, type RefreshMark, type RefreshSlot } from "../core/index.ts";
+import { markRefreshDeferred, markUnderWay, readRefreshMark, refreshInBackgroundSlot, releaseRefresh, type RefreshMark, type RefreshSlot } from "../core/index.ts";
 
 export type { RefreshMark, RefreshSlot };
 
@@ -46,6 +46,10 @@ export function structureRefreshSlot(root: string, recorded: () => readonly numb
       return recorded().some((pid) => !seen.includes(pid));
     },
   };
+}
+
+export function releaseStructureRefresh(root: string, pid: number): void {
+  releaseRefresh(pid, refreshPath(root));
 }
 
 /** The refresh under way, when one is alive and young enough to still count; undefined otherwise. */

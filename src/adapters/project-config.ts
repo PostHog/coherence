@@ -67,6 +67,11 @@ export function gitPlaceOf(root: string): GitPlace | undefined {
   return { common: resolve(root, common), prefix };
 }
 
+export function readingTurnPath(root: string): string {
+  const place = gitPlaceOf(root);
+  return place === undefined ? join(root, ".coherence", "reading-turn.json") : join(place.common, "coherence", "reading-turn.json");
+}
+
 /**
  * The top of the repository holding `root`: the nearest folder at or above
  * it with a `.git` (a folder, or a worktree's file); undefined outside one.

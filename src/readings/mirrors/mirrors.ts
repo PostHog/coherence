@@ -17,16 +17,15 @@
  */
 
 import { execFileSync } from "../../core/index.ts";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { basename, dirname, extname, join, posix } from "node:path";
 import { declaredLanguageOf, type DeclaredLanguage } from "../../adapters/declared-config.ts";
 import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
 import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../records/index.ts";
 import { invokePlugin } from "../../plugins/invoke.ts";
-import { activeLanguages, forProject, isBundledSlot, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
+import { rulesDigest } from "./rules-digest.ts";
+import { activeLanguages, forProject, isBundledSlot, languageOfFile, mirrorsExtenderPlugins, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
 import { MANIFEST, type LoadedPlugin } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords } from "./predicates.ts";
@@ -109,43 +108,6 @@ interface Context {
   extractorsByFile: ReadonlyMap<string, MirrorExtractor>;
   /** Distinct active language extractors used during this reading. */
   activeExtractors: readonly MirrorExtractor[];
-}
-
-const CORE_RULE_MODULES = ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs", "model", "advice", "import-scan"] as const;
-
-/**
- * The rules a mirror reading applies for `root`, as a digest of the core
- * modules plus every active language plugin's Mirrors extractor/advice modules
- * and active Mirrors provider/extender modules: changing an extractor or
- * swapping a provider changes the digest so `--base` compares like with like
- * and `--refresh` re-runs.
- */
-export function rulesDigest(root?: string, options?: { register?: boolean }): string {
-  if (root !== undefined && options?.register !== false) {
-    try {
-      readEnforcementConfig(root);
-    } catch {
-      // Unreadable config falls back to bundled defaults.
-    }
-  }
-  const here = fileURLToPath(import.meta.url);
-  const hash = createHash("sha256");
-  for (const name of CORE_RULE_MODULES) {
-    try {
-      hash.update(readFileSync(join(dirname(here), `${name}${extname(here)}`)));
-    } catch {
-      hash.update(name);
-    }
-  }
-  for (const file of mirrorsRuleFiles(root)) {
-    hash.update("\0");
-    try {
-      hash.update(readFileSync(file));
-    } catch {
-      hash.update(file);
-    }
-  }
-  return hash.digest("hex").slice(0, 12);
 }
 
 /** The default (bundled) Mirrors rules digest. */
@@ -1680,3 +1642,4 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     return provider.read(root, options);
   });
 }
+export { rulesDigest } from "./rules-digest.ts";

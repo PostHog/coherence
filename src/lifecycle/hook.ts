@@ -120,7 +120,7 @@ import { DURABLE_FOLDERS, hookProject, installedRoot, type HookProject } from ".
 import { keepStateFiles } from "./state-files.ts";
 
 import { cacheDir } from "../records/index.ts";
-import { mirrorBlock, refreshMirrorsInBackground } from "../readings/mirrors/recorded.ts";
+import { mirrorBlock, startMirrorRefresh } from "../readings/mirrors/recorded.ts";
 import type { GapState } from "../readings/scope/gaps.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
 import { applyWrittenEdit, namesWrittenFiles, writerNaming, writtenEditSpecs, writtenNames, writtenTexts } from "./host-tools.ts";
@@ -1343,8 +1343,8 @@ export interface HookOptions {
   adapter?: LanguageAdapter | undefined;
   /**
    * Start a Structure reading in the background when the recorded one is
-   * stale or absent. The command line passes STRUCTURE_REFRESH; absent (a
-   * test), nothing is started.
+   * stale or absent, resolving false when it started none. The command line
+   * passes STRUCTURE_REFRESH; absent (a test), nothing is started.
    */
   refresh?: ((root: string, fingerprint: string) => void | Promise<unknown>) | undefined;
   /** The door to the warm instrument; enforcement's own by default. */
@@ -1379,11 +1379,13 @@ export interface HookOptions {
    */
   updateCheck?: ((root: string, event: string) => void) | undefined;
   /**
-   * Start the detached mirror reading at a session start and a stop, once the
-   * answer is made, never waited on: the hook never takes one. The command
-   * line passes MIRROR_REFRESH; absent (a test), nothing is started.
+   * Start the detached mirror reading at a session start and a stop, never
+   * waited on: the hook never takes one. Returns whether one started, so a
+   * stop then starts no Structure reading to contend with it for the
+   * repository's one reading turn. The command line passes MIRROR_REFRESH;
+   * absent (a test), nothing is started.
    */
-  mirrors?: ((root: string) => void) | undefined;
+  mirrors?: ((root: string) => boolean | void) | undefined;
   /**
    * Start the session's read-trace snapshot detached at a stop, never waited
    * on: the stop reports the newest one already recorded. The command line
@@ -2058,23 +2060,60 @@ export interface EditVerdict {
   reason?: string;
 }
 
+function lastStopReadingPath(root: string): string {
+  return join(root, ".coherence", "last-stop-reading");
+}
+
+function lastStopReading(root: string): string {
+  try {
+    return readFileSync(lastStopReadingPath(root), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function keepStopReading(root: string, reading: "mirrors" | "structure"): true {
+  try {
+    writeAtomically(lastStopReadingPath(root), reading);
+  } catch {
+    return true;
+  }
+  return true;
+}
+
+function startMirrorsAtStop(root: string, options: HookOptions): boolean {
+  return options.mirrors?.(root) === true && keepStopReading(root, "mirrors");
+}
+
+async function startStructureAtStop(root: string, options: HookOptions): Promise<boolean> {
+  if (options.refresh === undefined || !mayHaveGaps(root)) return false;
+  try {
+    const { currentGaps, structureFingerprint } = await import("../readings/scope/gaps.ts");
+    const model = loadedSpecModel(root);
+    const fingerprint = structureFingerprint(root, model);
+    if (currentGaps(root, fingerprint, model) !== undefined) return false;
+    if ((await options.refresh(root, fingerprint)) === false) return false;
+    return keepStopReading(root, "structure");
+  } catch {
+    // A refresh that cannot start only means the next session reads the last reading, labeled.
+    return false;
+  }
+}
+
 /**
  * At a session's stop, start one reading of the tree it leaves when the
  * recorded one no longer describes it, so the next session starts on a fresh
  * one (df-84db9e4f). Detached and never waited on: the stop returns at once.
  * Only the session's own stop: a subagent stops while its session still
- * edits, and each stop would supersede the last one's reading.
+ * edits, and each stop would supersede the last one's reading. One reading,
+ * mirrors or Structure, since they take one reading turn; when both are due,
+ * stops take turns between them, so neither starves the other.
  */
 export async function refreshAtStop(root: string, options: HookOptions): Promise<void> {
-  if (options.refresh === undefined || !mayHaveGaps(root)) return;
-  try {
-    const { currentGaps, structureFingerprint } = await import("../readings/scope/gaps.ts");
-    const model = loadedSpecModel(root);
-    const fingerprint = structureFingerprint(root, model);
-    if (currentGaps(root, fingerprint, model) === undefined) await options.refresh(root, fingerprint);
-  } catch {
-    // A refresh that cannot start only means the next session reads the last reading, labeled.
-  }
+  const isMirrorsTurn = lastStopReading(root) !== "mirrors";
+  if (isMirrorsTurn && startMirrorsAtStop(root, options)) return;
+  if (await startStructureAtStop(root, options)) return;
+  if (!isMirrorsTurn) startMirrorsAtStop(root, options);
 }
 
 async function snapshotAtStop(root: string, session: string, patch: readonly string[], fingerprint: string, options: HookOptions): Promise<void> {
@@ -2135,7 +2174,7 @@ export const WARM_UP = (root: string, language?: string): boolean => {
 
 /** The refresh the command line starts: this checkout's query structure, warm-only so a refresh never starts a language server, which records the reading it takes. */
 // Settles once the refresh's mark is written, so the start that awaits it can say one is under way.
-export const STRUCTURE_REFRESH = (root: string, fingerprint: string): Promise<unknown> =>
+export const STRUCTURE_REFRESH = (root: string, fingerprint: string): Promise<boolean> =>
   Promise.all([import("../enforcement/server.ts"), import("../structure/refresh.ts")]).then(
     ([{ recordedServers }, { refreshInBackground, STRUCTURE_REFRESH_ARGS, structureRefreshSlot }]) =>
       refreshInBackground(root, [process.execPath, OWN_CLI, ...STRUCTURE_REFRESH_ARGS], fingerprint, Date.now, structureRefreshSlot(root, () => recordedServers(root))),
@@ -2153,10 +2192,8 @@ export const ECONOMY_SNAPSHOT = (root: string, session: string, fingerprint: str
   void snapshotInBackground(root, session, fingerprint, [process.execPath, ...cliArgs(OWN_CLI, "economy", "--snapshot", session)]).catch(() => false);
 };
 
-/** The mirror refresh the command line starts: this checkout's query mirrors --refresh, which reads only when the kept reading is of another commit. */
-export const MIRROR_REFRESH = (root: string): void => {
-  refreshMirrorsInBackground(root, [process.execPath, ...cliArgs(OWN_CLI, "query", "mirrors", "--refresh")]);
-};
+/** The mirror refresh the command line starts, only when HEAD's reading is due and did not fail as things stand: this checkout's query mirrors --refresh. Returns whether one started. */
+export const MIRROR_REFRESH = (root: string): boolean => startMirrorRefresh(root, [process.execPath, ...cliArgs(OWN_CLI, "query", "mirrors", "--refresh", "--background")]);
 
 /** Regulate's gap lines: the gaps this session touched, advisory, or nothing. */
 export async function gapStopText(root: string, input: HookInput, changed: readonly string[]): Promise<string> {
@@ -2379,7 +2416,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     // Last, once the answer is made: a detached flush started earlier would compete with the hook's own work.
     if (event === "SessionStart" || event === "Stop") options.telemetry?.(root, event, input);
     if (event === "SessionStart") options.updateCheck?.(root, event);
-    if (event === "SessionStart" || event === "Stop") options.mirrors?.(root);
+    if (event === "SessionStart") options.mirrors?.(root);
     const answered = overBudget(result, ms, root);
     // What reached the host is kept for a person to read (hook-said.ts), once the answer is whole; silence keeps nothing.
     if (session !== undefined && answered.exit === 0) {

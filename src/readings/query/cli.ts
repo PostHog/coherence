@@ -13,7 +13,8 @@
  */
 
 import { resolve } from "node:path";
-import type { Io } from "../../core/index.ts";
+import { takeReadingTurn, type Io } from "../../core/index.ts";
+import { readingTurnPath } from "../../adapters/project-config.ts";
 import { economyFor, queryEconomyCommand, type EconomyOf } from "../../economy/cli.ts";
 import { COHERENCE_LEXICON } from "../../lexicon/index.ts";
 import { lexiconCoverage } from "../../lexicon/work.ts";
@@ -28,7 +29,7 @@ import { RemoteAdapter, recordedServers } from "../../enforcement/server.ts";
 import type { InterfaceReading } from "../scope/model.ts";
 import { withWarmAdapters } from "../../enforcement/run.ts";
 import { currentGaps, gapBaselined, lastGaps, readAndRecord, readGapBaseline } from "../scope/gaps.ts";
-import { structureRefreshFoundNoServer } from "../../structure/refresh.ts";
+import { releaseStructureRefresh, structureRefreshFoundNoServer } from "../../structure/refresh.ts";
 import { keptLine } from "../../structure/index.ts";
 import { observedCommand } from "../../observation/observed.ts";
 import { answer, answerLexicon, QUERY_USAGE } from "./query.ts";
@@ -146,6 +147,10 @@ export async function queryCommand(argv: string[], io: Io, deps: QueryDependenci
     return 64;
   }
   if (question === "structure" && parsed.background) {
+    if (!takeReadingTurn(readingTurnPath(root))) {
+      releaseStructureRefresh(root, process.pid);
+      return 0;
+    }
     await (deps.interfaces !== undefined ? deps.interfaces(root, undefined, { budget }) : readStructure(root, budget, parsed.warmOnly));
     return 0;
   }
