@@ -1,0 +1,49 @@
+{
+  "coherence": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node \"$(dir=\"$PWD\"; while [ \"$dir\" != \"/\" ] && [ ! -f \"$dir/.agents/hooks.json\" ]; do dir=$(dirname \"$dir\"); done; if [ -f \"$dir/src/lifecycle/self-hook.ts\" ]; then printf \"%s/src/lifecycle/self-hook.ts\" \"$dir\"; else printf \"%s/src/cli.ts\" \"$dir\"; fi)\" hook-antigravity SessionStart",
+        "timeout": 60
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node \"$(dir=\"$PWD\"; while [ \"$dir\" != \"/\" ] && [ ! -f \"$dir/.agents/hooks.json\" ]; do dir=$(dirname \"$dir\"); done; if [ -f \"$dir/src/lifecycle/self-hook.ts\" ]; then printf \"%s/src/lifecycle/self-hook.ts\" \"$dir\"; else printf \"%s/src/cli.ts\" \"$dir\"; fi)\" hook-antigravity PreInvocation",
+        "timeout": 60
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:write_file|edit_file|create_file|run_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(dir=\"$PWD\"; while [ \"$dir\" != \"/\" ] && [ ! -f \"$dir/.agents/hooks.json\" ]; do dir=$(dirname \"$dir\"); done; if [ -f \"$dir/src/lifecycle/self-hook.ts\" ]; then printf \"%s/src/lifecycle/self-hook.ts\" \"$dir\"; else printf \"%s/src/cli.ts\" \"$dir\"; fi)\" hook-antigravity PreToolUse",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(?:write_file|edit_file|create_file|run_command|read_file)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(dir=\"$PWD\"; while [ \"$dir\" != \"/\" ] && [ ! -f \"$dir/.agents/hooks.json\" ]; do dir=$(dirname \"$dir\"); done; if [ -f \"$dir/src/lifecycle/self-hook.ts\" ]; then printf \"%s/src/lifecycle/self-hook.ts\" \"$dir\"; else printf \"%s/src/cli.ts\" \"$dir\"; fi)\" hook-antigravity PostToolUse",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node \"$(dir=\"$PWD\"; while [ \"$dir\" != \"/\" ] && [ ! -f \"$dir/.agents/hooks.json\" ]; do dir=$(dirname \"$dir\"); done; if [ -f \"$dir/src/lifecycle/self-hook.ts\" ]; then printf \"%s/src/lifecycle/self-hook.ts\" \"$dir\"; else printf \"%s/src/cli.ts\" \"$dir\"; fi)\" hook-antigravity Stop",
+        "timeout": 60
+      }
+    ]
+  }
+}
