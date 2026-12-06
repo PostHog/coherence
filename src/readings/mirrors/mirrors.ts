@@ -16,8 +16,7 @@
  * a detached process takes a new one).
  */
 
-import { execFileSync, spawn } from "../../core/index.ts";
-import { createInterface } from "node:readline";
+import { execFileSync } from "../../core/index.ts";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -34,6 +33,7 @@ import { regexWords } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
 import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
+import { keptLog } from "./kept-log.ts";
 import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
@@ -800,27 +800,14 @@ export const HISTORY_LINES = 3_000_000;
 export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<{ commits: Commit[]; truncated: boolean }> {
   const specs = [...new Set([...migrationPathspecs(), "*.md"])].map((g) => `:(glob)**/${g}`);
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const child = spawn("git", ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
-  let spawnErr: Error | undefined;
-  let exitCode: number | null = null;
-  const closed = new Promise<void>((resolve) => {
-    child.on("error", (err) => {
-      spawnErr = err;
-      resolve();
-    });
-    child.on("close", (code) => {
-      exitCode = code;
-      resolve();
-    });
-  });
-  const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity });
+  const log = keptLog(root, "history", ["-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], `lines=${bounds.lines}`);
   const commits: Commit[] = [];
   let commit: Commit | undefined;
   let file: FileDiff | undefined;
   let read = 0;
   let commitRead = 0;
   let truncated = false;
-  for await (const line of lines) {
+  for await (const line of log.lines) {
     if (line.startsWith("@@@")) {
       if (commits.length >= bounds.commits || read >= bounds.lines) {
         truncated = true;
@@ -849,9 +836,7 @@ export async function readCommits(root: string, rev: string, ignored: readonly s
       else file.removed.push(line.slice(1));
     }
   }
-  lines.close();
-  if (truncated) child.kill();
-  await closed;
+  const { error: spawnErr, code: exitCode } = log.ended();
   if (!truncated && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && commits.length === 0))) {
     throw new MirrorUnable(`git log failed at ${rev}: ${spawnErr?.message ?? `exit ${exitCode}`}`);
   }

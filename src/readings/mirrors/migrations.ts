@@ -15,8 +15,7 @@
  */
 
 import { posix } from "node:path";
-import { createInterface } from "node:readline";
-import { spawn } from "../../core/index.ts";
+import { keptLog } from "./kept-log.ts";
 import { adviceSyntaxForFile, canonicalFile, extractImports, fileDelegatesToTarget, formatMigrationImport, inScope, isIndexFile, isSameFolderFacadeCaller, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
 import type { MigrationArrow, StackedMigration } from "./model.ts";
 
@@ -544,24 +543,10 @@ export async function readMigrations(
   const maxCommits = options.maxCommits ?? DEFAULT_MIGRATION_COMMITS;
   const maxLines = options.maxLines ?? DEFAULT_MIGRATION_LINES;
   const isIgnored = options.isIgnored ?? (() => false);
-  const args = ["log", "-m", "--first-parent", "-p", "-n", String(maxCommits + 1), "--unified=0", "--no-renames", "--no-color", "--format=COHERENCE_COMMIT %H", rev, "--"];
-  if (options.subpath !== undefined && options.subpath !== "" && options.subpath !== ".") {
-    const clean = options.subpath.replace(/\/+$/, "");
-    for (const pat of pathspecs) args.push(`:(glob)${clean}/**/${pat}`);
-  } else {
-    args.push(...pathspecs);
-  }
-
-  let child: ReturnType<typeof spawn>;
-  try {
-    child = spawn("git", args, { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return { arrows: [], note: `git log unavailable at ${rev}; migration arrows skipped` };
-  }
+  const subpath = options.subpath;
+  const paths = subpath === undefined || subpath === "" || subpath === "." ? pathspecs : pathspecs.map((pat) => `:(glob)${subpath.replace(/\/+$/, "")}/**/${pat}`);
+  const log = keptLog(root, "migrations", ["-m", "--first-parent", "-p", "-n", String(maxCommits + 1), "--unified=0", "--no-renames", "--no-color", "--format=COHERENCE_COMMIT %H"], rev, paths, `lines=${maxLines}`);
   let spawnFailed = false;
-  child.on("error", () => {
-    spawnFailed = true;
-  });
 
   const commits: CommitImportDiff[] = [];
   let current: CommitImportDiff | undefined;
@@ -586,9 +571,8 @@ export async function readMigrations(
     if (removed.size > 0 || added.size > 0) current.files.push({ file, language, isNew, removed, added });
   };
 
-  const rl = createInterface({ input: child.stdout!, crlfDelay: Infinity });
   try {
-    for await (const line of rl) {
+    for await (const line of log.lines) {
       if (line.startsWith("COHERENCE_COMMIT ")) {
         flush();
         file = undefined;
@@ -635,10 +619,8 @@ export async function readMigrations(
     }
   } catch {
     spawnFailed = true;
-  } finally {
-    rl.close();
-    child.kill();
   }
+  if (log.ended().error !== undefined) spawnFailed = true;
 
   flush();
   if (spawnFailed && commits.length === 0) {
