@@ -12,6 +12,7 @@ import { connectAdapter, serve } from "../../enforcement/server.ts";
 import { predictClosure } from "../../economy/closure.ts";
 import { economyFor } from "../../economy/cli.ts";
 import type { Io } from "../../core/index.ts";
+import type { InterfaceReading } from "../../structure/types.ts";
 import { COHERENCE_LEXICON, type Coverage } from "../../lexicon/index.ts";
 import { buildScopePage } from "../scope/build.ts";
 import { makeFixture, type Fixture } from "../scope/check-fixture.ts";
@@ -272,4 +273,17 @@ test("a reading through a warm server measures the language server's process tre
     await serving.stop();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a Structure refresh a hook starts in the background reads the interfaces and answers nothing", async () => {
+  let read = 0;
+  const reading = async (): Promise<InterfaceReading> => {
+    read++;
+    return { kind: "read", language: "typescript", declarations: 0, symbols: [], entrances: [], unowned: { files: 0, lines: 0 } };
+  };
+  const said: string[] = [];
+  const io: Io = { cwd: fixture.root, out: (line) => void said.push(line), err: (line) => void said.push(line) };
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 1);
+  assert.deepEqual(said, []);
 });

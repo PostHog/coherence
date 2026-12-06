@@ -2137,8 +2137,8 @@ export const WARM_UP = (root: string, language?: string): boolean => {
 // Settles once the refresh's mark is written, so the start that awaits it can say one is under way.
 export const STRUCTURE_REFRESH = (root: string, fingerprint: string): Promise<unknown> =>
   Promise.all([import("../enforcement/server.ts"), import("../structure/refresh.ts")]).then(
-    ([{ recordedServers }, { refreshInBackground, structureRefreshSlot }]) =>
-      refreshInBackground(root, [process.execPath, OWN_CLI, "query", "structure", "--warm-only"], fingerprint, Date.now, structureRefreshSlot(root, () => recordedServers(root))),
+    ([{ recordedServers }, { refreshInBackground, STRUCTURE_REFRESH_ARGS, structureRefreshSlot }]) =>
+      refreshInBackground(root, [process.execPath, OWN_CLI, ...STRUCTURE_REFRESH_ARGS], fingerprint, Date.now, structureRefreshSlot(root, () => recordedServers(root))),
     () => false,
   );
 
