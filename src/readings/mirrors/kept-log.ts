@@ -10,7 +10,7 @@ import { MIRRORS_DIR } from "./recorded.ts";
 const MAX_SEGMENTS = 32;
 const ANCESTRY_WALK = 10_000;
 const PACK = "pack";
-const PACK_SHAPE = "kept-pack-2";
+const PACK_SHAPE = "kept-pack-3";
 const INDEX_LENGTH_BYTES = 4;
 const UNUSED_SEGMENT_MS = 3 * 24 * 60 * 60 * 1000;
 const UNFINISHED_WRITE_MS = 60 * 60 * 1000;
@@ -79,16 +79,22 @@ function segmentsByTop(dir: string, pattern: RegExp): Map<string, Segment[]> {
   return byTop;
 }
 
-function singleParentAncestry(root: string, commit: string): Map<string, number> {
-  const listed = gitText(root, ["rev-list", "--parents", `--max-count=${ANCESTRY_WALK}`, "--end-of-options", commit]) ?? "";
+interface Ancestry {
+  positions: Map<string, number>;
+  newestMerge: number;
+}
+
+function firstParentAncestry(root: string, commit: string): Ancestry {
+  const listed = gitText(root, ["rev-list", "--first-parent", "--parents", `--max-count=${ANCESTRY_WALK}`, "--end-of-options", commit]) ?? "";
   const positions = new Map<string, number>();
+  let newestMerge = Number.POSITIVE_INFINITY;
   for (const row of listed.split("\n")) {
     const shas = row.split(" ");
     if (shas[0] === undefined || shas[0] === "") break;
+    if (shas.length > 2) newestMerge = Math.min(newestMerge, positions.size);
     positions.set(shas[0], positions.size);
-    if (shas.length !== 2) break;
   }
-  return positions;
+  return { positions, newestMerge };
 }
 
 function chainFrom(top: string, byTop: ReadonlyMap<string, Segment[]>, positions: ReadonlyMap<string, number>, room: number): Segment[] | undefined {
@@ -104,11 +110,12 @@ function chainFrom(top: string, byTop: ReadonlyMap<string, Segment[]>, positions
   return undefined;
 }
 
-function adoptableChain(root: string, commit: string, byTop: ReadonlyMap<string, Segment[]>): Segment[] {
-  if (byTop.size === 0) return [];
-  const positions = singleParentAncestry(root, commit);
+function adoptableChain(root: string, commit: string, byTop: ReadonlyMap<string, Segment[]>): { chain: Segment[]; isLinear: boolean } {
+  if (byTop.size === 0) return { chain: [], isLinear: true };
+  const { positions, newestMerge } = firstParentAncestry(root, commit);
   const newestKept = [...positions.keys()].find((sha) => byTop.has(sha));
-  return newestKept === undefined ? [] : (chainFrom(newestKept, byTop, positions, MAX_SEGMENTS - 1) ?? []);
+  if (newestKept === undefined) return { chain: [], isLinear: true };
+  return { chain: chainFrom(newestKept, byTop, positions, MAX_SEGMENTS - 1) ?? [], isLinear: newestMerge >= positions.get(newestKept)! };
 }
 
 export function touch(path: string, now: Date): void {
@@ -149,6 +156,7 @@ function removeLegacy(root: string, name: string): void {
 export interface Pack<Row> {
   rows: readonly Row[];
   tail: number | undefined;
+  order: readonly string[] | undefined;
   groupNames(): string[];
   group(name: string): unknown[];
 }
@@ -156,12 +164,14 @@ export interface Pack<Row> {
 export interface PackContent<Row> {
   rows: readonly Row[];
   tail: number | undefined;
+  order?: readonly string[] | undefined;
   groups: ReadonlyMap<string, readonly unknown[]>;
 }
 
 export interface KeptPacks<Row> {
   fresh: LogRead | undefined;
   packs: readonly Pack<Row>[];
+  order: readonly string[] | undefined;
   keep(content: PackContent<Row>, packsReached: number, isCut: boolean): void;
 }
 
@@ -169,12 +179,27 @@ interface GitLog extends LogRead {
   isFailed(): boolean;
 }
 
-function gitLog(root: string, args: readonly string[]): GitLog {
+export interface Walk<Row> {
+  options: readonly string[];
+  shaOf(row: Row): string;
+}
+
+async function* noLines(): AsyncGenerator<string> {
+  yield* [];
+}
+
+const emptyLog = (): GitLog => ({ lines: noLines(), ended: () => ({ code: 0 }), isFailed: () => false });
+
+function gitLog(root: string, args: readonly string[], input?: string): GitLog {
   let error: Error | undefined;
   let code: number | null = 0;
   let hasLogEnded = false;
   async function* lines(): AsyncGenerator<string> {
-    const child = spawn("git", ["log", ...args], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn("git", ["log", ...args], { cwd: root, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"] });
+    child.stdin?.on("error", (err) => {
+      error ??= err;
+    });
+    child.stdin?.end(input);
     let exited = false;
     const closed = new Promise<void>((resolve) => {
       child.on("error", (err) => {
@@ -217,13 +242,16 @@ function readPack<Row>(path: string, header: PackHeader, isRow: (row: unknown) =
     const indexEnd = INDEX_LENGTH_BYTES + bytes.readUInt32BE(0);
     const index = JSON.parse(gunzipSync(bytes.subarray(INDEX_LENGTH_BYTES, indexEnd)).toString("utf8")) as Partial<PackHeader> & { rows?: unknown; tail?: unknown; groups?: unknown };
     if (index.key !== header.key || index.top !== header.top || index.base !== header.base) return undefined;
+    const order = (index as { order?: unknown }).order;
     if (!Array.isArray(index.rows) || !index.rows.every(isRow) || (index.tail !== null && !Number.isSafeInteger(index.tail)) || !Array.isArray(index.groups) || !index.groups.every(isGroupIndex)) return undefined;
+    if (order !== null && !(Array.isArray(order) && order.every((sha) => typeof sha === "string"))) return undefined;
     const blocks = bytes.subarray(indexEnd);
     if (index.groups.reduce((end, [, offset, length]) => (offset === end ? end + length : Number.NaN), 0) !== blocks.length) return undefined;
     const groups = new Map(index.groups.map(([name, offset, length]) => [name, blocks.subarray(offset, offset + length)]));
     return {
       rows: index.rows,
       tail: index.tail === null ? undefined : (index.tail as number),
+      order: order === null ? undefined : (order as string[]),
       groupNames: () => [...groups.keys()],
       group(name) {
         const block = groups.get(name);
@@ -255,7 +283,7 @@ function writePack<Row>(dir: string, file: string, header: PackHeader, content: 
       blocks.push(block);
       offset += block.length;
     }
-    const index = gzipSync(JSON.stringify({ ...header, rows: content.rows, tail: content.tail ?? null, groups }), { level: 1 });
+    const index = gzipSync(JSON.stringify({ ...header, rows: content.rows, tail: content.tail ?? null, order: content.order ?? null, groups }), { level: 1 });
     const indexLength = Buffer.alloc(INDEX_LENGTH_BYTES);
     indexLength.writeUInt32BE(index.length);
     mkdirSync(dir, { recursive: true });
@@ -268,23 +296,43 @@ function writePack<Row>(dir: string, file: string, header: PackHeader, content: 
   }
 }
 
-export function keptPacks<Row>(root: string, name: string, options: readonly string[], rev: string, paths: readonly string[], keyOf: () => string, isRow: (row: unknown) => row is Row): KeptPacks<Row> {
+function walkOrder(root: string, options: readonly string[], commit: string, paths: readonly string[]): string[] | undefined {
+  return gitText(root, ["log", ...options, "--format=@@@%H", "--end-of-options", commit, "--", ...paths])
+    ?.split("\n")
+    .filter((line) => line.startsWith("@@@"))
+    .map((line) => line.slice(3));
+}
+
+function adoptedReading<Row>(root: string, dir: string, commit: string, paths: readonly string[], chain: readonly Segment[], isLinear: boolean, header: (segment: Segment) => PackHeader, isRow: (row: unknown) => row is Row, walk: Walk<Row> | undefined): { adopted: readonly Segment[]; packs: Pack<Row>[]; order: string[] | undefined } {
+  const opened = chain.map((segment) => readPack(join(dir, segment.file), header(segment), isRow));
+  if (chain.length === 0 || !opened.every((pack) => pack !== undefined)) return { adopted: [], packs: [], order: undefined };
+  if (isLinear || walk === undefined) return { adopted: chain, packs: opened as Pack<Row>[], order: undefined };
+  const order = walkOrder(root, walk.options, commit, paths);
+  return order === undefined ? { adopted: [], packs: [], order: undefined } : { adopted: chain, packs: opened as Pack<Row>[], order };
+}
+
+function uncoveredLog<Row>(root: string, options: readonly string[], paths: readonly string[], order: readonly string[], packs: readonly Pack<Row>[], shaOf: (row: Row) => string): GitLog {
+  const covered = new Set(packs.flatMap((pack) => pack.rows.map(shaOf)));
+  const uncovered = order.filter((sha) => !covered.has(sha));
+  return uncovered.length === 0 ? emptyLog() : gitLog(root, [...options, "--no-walk=unsorted", "--stdin", "--", ...paths], `${uncovered.join("\n")}\n`);
+}
+
+export function keptPacks<Row>(root: string, name: string, options: readonly string[], rev: string, paths: readonly string[], keyOf: () => string, isRow: (row: unknown) => row is Row, walk?: Walk<Row>): KeptPacks<Row> {
   removeLegacy(root, name);
   const dir = sharedDir(root);
   const commit = gitText(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
-  if (dir === undefined || commit === undefined) return { fresh: gitLog(root, [...options, "--end-of-options", commit ?? rev, "--", ...paths]), packs: [], keep: () => undefined };
+  if (dir === undefined || commit === undefined) return { fresh: gitLog(root, [...options, "--end-of-options", commit ?? rev, "--", ...paths]), packs: [], order: undefined, keep: () => undefined };
   const fullKey = JSON.stringify({ options, paths, key: keyOf(), writer: storeVersion(root, PACK_SHAPE, ["readings/mirrors/kept-log.ts"]), logShape: logShapeOf(root) });
   const keyHash = createHash("sha256").update(fullKey).digest("hex").slice(0, 16);
-  const chain = adoptableChain(root, commit, segmentsByTop(dir, segmentPattern(name, keyHash)));
-  const opened = chain.map((segment) => readPack(join(dir, segment.file), { key: fullKey, top: segment.top, base: segment.base ?? null }, isRow));
-  const isUsable = chain.length > 0 && opened.every((pack) => pack !== undefined);
-  const adopted = isUsable ? chain : [];
-  const packs = isUsable ? (opened as Pack<Row>[]) : [];
+  const { chain, isLinear } = adoptableChain(root, commit, segmentsByTop(dir, segmentPattern(name, keyHash)));
+  const { adopted, packs, order } = adoptedReading(root, dir, commit, paths, chain, isLinear, (segment) => ({ key: fullKey, top: segment.top, base: segment.base ?? null }), isRow, walk);
   const adoptedTop = adopted[0]?.top;
-  const fresh = adoptedTop === commit ? undefined : gitLog(root, [...options, "--end-of-options", adoptedTop === undefined ? commit : `${adoptedTop}..${commit}`, "--", ...paths]);
+  const rangeLog = (): GitLog | undefined => (adoptedTop === commit ? undefined : gitLog(root, [...options, "--end-of-options", adoptedTop === undefined ? commit : `${adoptedTop}..${commit}`, "--", ...paths]));
+  const fresh = order !== undefined && walk !== undefined ? uncoveredLog(root, options, paths, order, packs, walk.shaOf) : rangeLog();
   return {
     fresh,
     packs,
+    order,
     keep(content, packsReached, isCut) {
       const now = new Date();
       for (const segment of adopted) touch(join(dir, segment.file), now);
