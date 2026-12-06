@@ -735,14 +735,14 @@ test("a pull that lands on a merge reads on from the merge's first parent and gi
   const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: `@${clock} +0000`, GIT_COMMITTER_DATE: `@${clock} +0000` } });
   const callers = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
   const tracked = ["src/lifecycle/work-meter.ts", ...callers];
-  const commitAll = (message: string): void => {
+  const commitAll = (message: string, isSigned = false): void => {
     git("add", "-A");
-    git("commit", "-q", "-S", "-m", message);
+    git("commit", "-q", ...(isSigned ? ["-S"] : []), "-m", message);
   };
-  const note = (path: string, text: string): void => {
+  const note = (path: string, text: string, isSigned = false): void => {
     clock += 60;
     write(root, path, `${existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : ""}- ${text}\n`);
-    commitAll(text);
+    commitAll(text, isSigned);
   };
   const migrate = (caller: string): void => {
     clock += 60;
@@ -775,9 +775,6 @@ test("a pull that lands on a merge reads on from the merge's first parent and gi
     await readAll();
     git("checkout", "-q", "-b", "topic", "HEAD~3");
     note("TOPIC.md", "topic 0");
-    clock += 60;
-    write(root, "BIG.md", Array.from({ length: 100000 }, (_, line) => `- line ${line}`).join("\n"));
-    commitAll("a commit past the window's line bound");
     git("checkout", "-q", "main");
     migrate("src/a.ts");
     git("checkout", "-q", "topic");
@@ -785,7 +782,7 @@ test("a pull that lands on a merge reads on from the merge's first parent and gi
     git("checkout", "-q", "main");
     note("NOTES.md", "main 4");
     git("checkout", "-q", "topic");
-    note("TOPIC.md", "topic 1");
+    note("TOPIC.md", "topic 1", true);
     git("checkout", "-q", "main");
     await readAll();
     const firstParent = head();
@@ -807,6 +804,35 @@ test("a pull that lands on a merge reads on from the merge's first parent and gi
     note("NOTES.md", "after the merges");
     await readAndCompare("a move past two merges");
     assert.equal(baseAt("history", head()), merge, "a move past a merge reads on from the merge");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a pull of a merge whose branch holds a commit past the window's line bound gives what a full read gives, the read cut short at the bound", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-merge-cut-"));
+  let clock = 1_700_000_000;
+  const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: `@${clock} +0000`, GIT_COMMITTER_DATE: `@${clock} +0000` } });
+  const commitWith = (path: string, text: string, message: string): void => {
+    clock += 60;
+    write(root, path, text);
+    git("add", "-A");
+    git("commit", "-q", "-m", message);
+  };
+  const readAll = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", []), window: await readCommits(root, "HEAD", [], { commits: 6, lines: 1000 }) });
+  try {
+    git("init", "-q", "-b", "main");
+    commitWith("NOTES.md", "- start\n", "start");
+    commitWith("NOTES.md", "- start\n- main 0\n", "main 0");
+    git("checkout", "-q", "-b", "topic");
+    commitWith("BIG.md", Array.from({ length: 100000 }, (_, line) => `- line ${line}`).join("\n"), "a commit past the window's line bound");
+    git("checkout", "-q", "main");
+    commitWith("NOTES.md", "- start\n- main 0\n- main 1\n", "main 1");
+    await readAll();
+    clock += 60;
+    git("merge", "-q", "--no-ff", "-m", "merge topic", "topic");
+    const kept = await readAll();
+    assert.deepEqual(kept, await readWithNothingKept(root, readAll));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
