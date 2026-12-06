@@ -140,8 +140,9 @@ the repository's git folder, under `coherence/mirrors`, shared by its worktrees
 commits since the newest kept commit on HEAD's single-parent line, so a move,
 an amend, a rebase or a new worktree reads only what is new. A merge commit at
 HEAD, a change to `.gitattributes` or the diff config, or a deepened shallow
-clone reads the history in full again. A segment no reading used for 3 days is
-removed.
+clone reads the history in full again. Each code file's extracted facts are
+kept there too, under its blob, so a new worktree extracts only the files that
+differ. A segment no reading used for 3 days is removed.
 
 ## Work orders
 

@@ -53,7 +53,7 @@ function logShapeOf(root: string): string {
   return createHash("sha256").update([prefix ?? "", config, shallowEdge, infoText, ...attributes].join("\0")).digest("hex");
 }
 
-function sharedDir(root: string): string | undefined {
+export function sharedDir(root: string): string | undefined {
   const common = gitText(root, ["rev-parse", "--git-common-dir"]);
   return common === undefined || common === "" ? undefined : join(resolve(root, common), "coherence", "mirrors");
 }
@@ -111,7 +111,7 @@ function adoptableChain(root: string, commit: string, byTop: ReadonlyMap<string,
   return newestKept === undefined ? [] : (chainFrom(newestKept, byTop, positions, MAX_SEGMENTS - 1) ?? []);
 }
 
-function touch(path: string, now: Date): void {
+export function touch(path: string, now: Date): void {
   try {
     utimesSync(path, now, now);
   } catch {
@@ -119,7 +119,7 @@ function touch(path: string, now: Date): void {
   }
 }
 
-function sweep(dir: string, name: string, now: number): void {
+export function sweep(dir: string, name: string, now: number): void {
   let files: string[];
   try {
     files = readdirSync(dir);
