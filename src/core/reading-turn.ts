@@ -75,8 +75,7 @@ function isFree(file: string, turn: Exclude<ReadTurn, { kind: "absent" }>): bool
   if (turn.kind === "corrupt") return ageOfFile(file) >= CORRUPT_GRACE_MS;
   if (turn.kind === "other") return turn.released || ageOfFile(file) >= turn.staleAfterMs;
   if (turn.mark.released === true) return true;
-  const age = Date.now() - Date.parse(turn.mark.at);
-  if (!(age >= 0 && age < TURN_STALE_MS)) return true;
+  if (ageOfFile(file) >= TURN_STALE_MS) return true;
   if (turn.mark.pidSpace !== ownPidSpace()) return ageOfFile(file) >= turn.mark.staleAfterMs;
   return !isProcessAlive(turn.mark.pid);
 }

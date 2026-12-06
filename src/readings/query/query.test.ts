@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -346,6 +346,10 @@ test("a background Structure reading reads only while it holds its repository's 
     assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
     assert.equal(read, 0, "a turn another worktree's reading holds leaves this one unread");
     assert.equal(existsSync(slot), false, "and frees the slot, so a later hook starts the same tree again");
+    const longReading = JSON.parse(readFileSync(`${turn}.0`, "utf8")) as { at: string };
+    writeFileSync(`${turn}.0`, JSON.stringify({ ...longReading, at: new Date(Date.now() - 40 * 60 * 1000).toISOString() }));
+    assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+    assert.equal(read, 0, "a holder still beating keeps its turn past 30 minutes, so two readings never write the same state at once");
   } finally {
     otherReading.kill("SIGKILL");
   }
