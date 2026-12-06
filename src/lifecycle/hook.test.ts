@@ -8,6 +8,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Readable } from "node:stream";
 import { journalVerbs } from "../journal/cli.ts";
+import { simpleCommands } from "./shell-writes.ts";
 import { openEscalations } from "../journal/read.ts";
 import { loadJournal } from "../journal/store.ts";
 import { FEED_CAP, FEED_DIR, readCursor } from "../journal/feed.ts";
@@ -80,11 +81,11 @@ test("the block after the lexicon is under 120 words: session, decide template, 
   const block = await sessionBlock(root, { session_id: "abc123", agent_type: "Explore" });
   assert.ok(block.split(/\s+/).filter((w) => w !== "").length < 120, block);
   assert.match(block, /^Session: abc123\n/);
-  assert.match(block, /Every journal write needs --session abc123 --agent Explore\./);
+  assert.match(block, /\nUse this session and agent for every journal write:\n/);
   const cli = await cliName(root);
   assert.match(cli, /^node \S*src\/cli\.ts$/, "an adopter is told the checkout the hook ran from, never a path into its node_modules");
   assert.ok(block.includes(`\n  ${cli} decide "<chose>" --over "<rejected>" --because "<why>" --session abc123 --agent Explore\n`), block);
-  assert.ok(block.includes(`Read the project journal from the project root:\n  ${cli} journal\n`), block);
+  assert.ok(block.includes(`Read from the project root:\n  ${cli} journal\n`), block);
   const rule = ADOPTER_INSTRUCTION;
   assert.ok(block.endsWith(`${rule}\n`), "an adopter is given the rule its check enforces");
   assert.match(rule, /restrict none of this project's\s+words/, "Coherence's names restrict none of an adopter's words");
@@ -112,10 +113,11 @@ test("SessionStart and SubagentStart inject the project's lexicon and the instru
     assert.equal(parsed.hookSpecificOutput.hookEventName, event);
     const context = parsed.hookSpecificOutput.additionalContext;
     assert.match(context, /^Widgetry vocabulary \(1 concept/, "no escalation: the project's lexicon comes first");
-    assert.match(context, /\n\nSession: s1\nEvery journal write needs --session s1 --agent main\./);
+    assert.match(context, /\n\nSession: s1\nUse this session and agent for every journal write:\n/);
+    assert.match(context, / decide [^\n]+ --session s1 --agent main\n/);
     assert.match(context, /- widget: A thing with a knob\. \(also: gadget\)/);
     assert.match(context, /- rejected names: doohickey/);
-    assert.ok(context.includes(`Read the project journal from the project root:\n  ${await cliName(root)} journal\n`));
+    assert.ok(context.includes(`Read from the project root:\n  ${await cliName(root)} journal\n`));
     assert.ok(context.endsWith(`${ADOPTER_INSTRUCTION}\n`));
     assert.doesNotMatch(context, /Coherence vocabulary|Named only here/, "an adopter is not delivered Coherence's own vocabulary, not even by name");
     assert.ok(context.length <= CONTEXT_BUDGET);
@@ -130,7 +132,7 @@ test("Coherence's own start hooks name its source-tree journal command", async (
       const result = await runHook(event, { cwd: dir, session_id: "s-journal" }, dir);
       assert.equal(result.exit, 0);
       const context = contextOf(result);
-      assert.match(context, /Read the project journal from the project root:\n  node src\/cli\.ts journal\n/);
+      assert.match(context, /Read from the project root:\n  node src\/cli\.ts journal\n/);
       assert.doesNotMatch(context, /node_modules\/\.bin\/coherence/);
       assert.ok(context.length <= CONTEXT_BUDGET);
     }
@@ -614,10 +616,25 @@ test("a subagent's start names its own session and its coordinator's, and says n
   try {
     const child = await runHook("SubagentStart", { cwd: dir, session_id: "coord", agent_id: "sub1", agent_type: "general-purpose", hook_event_name: "SubagentStart" }, dir);
     const context = contextOf(child);
-    assert.match(context, /Every journal write needs --session sub1 --agent general-purpose\./);
+    assert.match(context, / decide [^\n]+ --session sub1 --agent general-purpose\n/);
     assert.match(context, /This is your own session, not your coordinator's \(coord\): never write under that one/);
     const main = contextOf(await runHook("SessionStart", { cwd: dir, session_id: "coord" }, dir));
     assert.doesNotMatch(main, /your coordinator's/, "the main thread has no coordinator");
+    // Run each session's printed commands from the adopter's root and check who wrote the decision.
+    for (const [message, session, agent] of [[context, "sub1", "general-purpose"], [main, "coord", "main"]] as const) {
+      const write = message.split("\n").find((line) => line.startsWith("  node ") && line.includes(' decide "<chose>"'));
+      const read = message.split("\n").find((line) => line.startsWith("  node ") && line.endsWith(" journal"));
+      assert.ok(write && read, message);
+      const choice = `Keep the ${session} widget`;
+      const command = write.replace("<chose>", choice).replace("<rejected>", "renaming it").replace("<why>", "the name is in use");
+      const written = await cli(simpleCommands(command)[0]!.words.slice(2), { cwd: dir });
+      assert.equal(written.status, 0, written.stderr);
+      const record = loadJournal(dir).records.find((r) => r.kind === "decision" && r.chose === choice);
+      assert.ok(record && record.session === session && record.agent === agent);
+      const journal = await cli(simpleCommands(read)[0]!.words.slice(2), { cwd: dir });
+      assert.equal(journal.status, 0, journal.stderr);
+      assert.ok(journal.stdout.includes(record.id));
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
