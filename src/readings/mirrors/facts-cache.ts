@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { mirrorsRuleFiles } from "../../plugins/languages.ts";
 import { storeVersion } from "../../records/index.ts";
 import { sharedDir, sweep, touch } from "./kept-log.ts";
@@ -60,13 +61,32 @@ function segmentsNewestFirst(dir: string, prefix: string): string[] {
   }
 }
 
-function linesOf(path: string, header: string): string[] {
+const READ_CHUNK_BYTES = 1 << 20;
+
+function* fileLines(path: string): Generator<string> {
+  let descriptor: number | undefined;
   try {
-    const lines = readFileSync(path, "utf8").split("\n");
-    return lines[0] === header ? lines.slice(1) : [];
+    descriptor = openSync(path, "r");
+    const decoder = new StringDecoder("utf8");
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+    let pending = "";
+    for (let bytesRead = readSync(descriptor, chunk); bytesRead > 0; bytesRead = readSync(descriptor, chunk)) {
+      const lines = (pending + decoder.write(chunk.subarray(0, bytesRead))).split("\n");
+      pending = lines.pop() ?? "";
+      yield* lines;
+    }
+    yield pending + decoder.end();
   } catch {
-    return [];
+    return;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
+}
+
+function* linesOf(path: string, header: string): Generator<string> {
+  const lines = fileLines(path);
+  if (lines.next().value === header) yield* lines;
+  lines.return(undefined);
 }
 
 function factsWanted(dir: string, segments: readonly string[], header: string, wanted: ReadonlySet<string>): Map<string, KeptFacts> {
@@ -77,6 +97,7 @@ function factsWanted(dir: string, segments: readonly string[], header: string, w
       const key = line.slice(0, Math.max(0, line.indexOf("\t")));
       const facts = wanted.has(key) && !found.has(key) ? parsedFacts(line) : undefined;
       if (facts !== undefined) found.set(key, { segment, facts });
+      if (found.size === wanted.size) break;
     }
   }
   return found;
