@@ -1453,7 +1453,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
       activeExtractors,
     };
 
-    const kept = keptFactsFiles.size === 0 ? undefined : factsCache(root);
+    const kept = keptFactsFiles.size === 0 ? undefined : factsCache(root, [...texts.keys()].filter((file) => keptFactsFiles.has(file)).map((file) => ({ file, blob: blobOf.get(file)!, isTest: isTest(file) })));
     const factsByFile = new Map<string, FileMirrorFacts>();
     for (const [file, text] of texts) {
       const extractor = extractorsByFile.get(file);

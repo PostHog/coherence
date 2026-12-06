@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -50,6 +50,18 @@ function segmentsOf(root: string, name: string): { file: string; top: string; ba
     const match = new RegExp(`^${name}\\.[0-9a-f]{16}\\.([0-9a-f]{40})\\.([0-9a-f]{40}|root)\\.pack$`).exec(file);
     return match === null ? [] : [{ file, top: match[1]!, base: match[2]! }];
   });
+}
+
+const factsSegmentsOf = (root: string): string[] => (existsSync(sharedSegmentsOf(root)) ? readdirSync(sharedSegmentsOf(root)).filter((file) => /^facts\.[0-9a-f]{16}\.[0-9a-f]{16}\.jsonl$/.test(file)) : []);
+
+function factsKeptIn(root: string): [string, string, boolean][] {
+  return factsSegmentsOf(root).flatMap((file) =>
+    readFileSync(join(sharedSegmentsOf(root), file), "utf8")
+      .split("\n")
+      .slice(1)
+      .filter((line) => line.includes("\t"))
+      .map((line) => JSON.parse(line.slice(0, line.indexOf("\t"))) as [string, string, boolean]),
+  );
 }
 
 async function readWithNothingKept<T>(root: string, read: () => Promise<T>): Promise<T> {
@@ -567,7 +579,7 @@ test("the history read after HEAD moves reads only the commits since the kept re
     assert.ok(incremental.migrations.arrows.length > 0, "the fixture mines a migration");
     const ignoringA = { isIgnored: (file: string): boolean => file === "src/a.ts" };
     const keptIgnoringA = await readMigrations(root, "HEAD", tracked, ignoringA);
-    const keptBlobs = (): string[] => (JSON.parse(readFileSync(join(root, MIRRORS_DIR, "facts.json"), "utf8")) as { entries: { file: string; blob: string }[] }).entries.map((entry) => `${entry.file} ${entry.blob}`);
+    const keptBlobs = (): string[] => factsKeptIn(root).map(([file, blob]) => `${file} ${blob}`);
     const headBlobs = tracked.map((file) => `${file} ${git("rev-parse", `HEAD:${file}`).trim()}`);
     assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "each code file's facts are kept under its current blob");
     await readMirrors(root, { rev: "HEAD~3", history: false });
@@ -818,6 +830,62 @@ test("a history read removes kept segments nobody read for three days and unfini
     assert.equal(left.includes("history.unfinished.tmp"), false);
     assert.deepEqual(readdirSync(join(root, MIRRORS_DIR)).filter((file) => file.startsWith("history.")), []);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("each code file's extracted facts are kept once in the repository's git folder: a new worktree extracts none, a segment whose header names other code is passed over, a segment is kept while readings use it and removed only by one that read it, many moves leave few segments to read, and every reading gives what a reading with nothing kept gives", async () => {
+  const files: Record<string, string> = {};
+  for (let index = 0; index < 6; index++) files[`src/part${index}.ts`] = `export const PART_${index} = ["alpha", "beta", "gamma", "delta"];\nexport const LABEL_${index} = "part ${index}";\n`;
+  const root = repositoryOf(files);
+  const worktree = `${root}-worktree`;
+  const git = gitIn(root);
+  const withoutTimings = ({ ms: _ms, phases: _phases, ...reading }: MirrorReading): unknown => ({ ...reading, advice: reading.advice === undefined ? undefined : { ...reading.advice, at: "" } });
+  const readAndCompare = async (at: string, label: string): Promise<void> => {
+    const kept = withoutTimings(await readMirrors(at, { history: false }));
+    assert.deepEqual(kept, withoutTimings(await readWithNothingKept(at, () => readMirrors(at, { history: false }))), label);
+  };
+  try {
+    await readAndCompare(root, "first reading");
+    assert.equal(existsSync(join(root, MIRRORS_DIR, "facts.json")), false, "no facts kept under the checkout");
+    assert.deepEqual(factsKeptIn(root).map(([file]) => file).sort(), Object.keys(files).sort(), "each code file's facts are kept in the shared folder");
+
+    git("worktree", "add", "-q", "--detach", worktree, "HEAD");
+    const keptBefore = factsSegmentsOf(root);
+    await readAndCompare(worktree, "a new worktree");
+    assert.deepEqual(factsSegmentsOf(root), keptBefore, "a new worktree at a kept commit extracts nothing");
+
+    const [segment] = keptBefore;
+    const [, ...lines] = readFileSync(join(sharedSegmentsOf(root), segment!), "utf8").trimEnd().split("\n");
+    const swapped = lines.map((line, index) => `${line.slice(0, line.indexOf("\t"))}${lines[(index + 1) % lines.length]!.slice(lines[(index + 1) % lines.length]!.indexOf("\t"))}`);
+    const forged = join(sharedSegmentsOf(root), segment!.replace(/\.[0-9a-f]{16}\.jsonl$/, ".0000000000000000.jsonl"));
+    writeFileSync(forged, `${JSON.stringify({ shape: "other" })}\n${swapped.join("\n")}\n`);
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(forged, later, later);
+    await readAndCompare(root, "a forged segment");
+    rmSync(forged);
+
+    const [kept] = factsSegmentsOf(root);
+    const longAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
+    utimesSync(join(sharedSegmentsOf(root), kept!), longAgo, longAgo);
+    await readMirrors(root, { history: false });
+    assert.deepEqual(factsSegmentsOf(root), keptBefore, "a segment a reading used is kept, however long it sat unused before");
+    const otherWorktrees = join(sharedSegmentsOf(root), segment!.replace(/\.[0-9a-f]{16}\.jsonl$/, ".1111111111111111.jsonl"));
+    writeFileSync(otherWorktrees, `${readFileSync(join(sharedSegmentsOf(root), kept!), "utf8").split("\n")[0]}\n${JSON.stringify(["src/elsewhere.ts", "0".repeat(40), false])}\t{}\n`);
+
+    for (let move = 0; move < 12; move++) {
+      write(root, `src/part${move % 6}.ts`, `export const PART_${move % 6} = ["alpha", "beta", "gamma", "move${move}"];\n`);
+      git("commit", "-qam", `move ${move}`);
+      await readMirrors(root, { history: false });
+    }
+    const lastReadingAt = Date.now();
+    await readMirrors(root, { history: false });
+    const readLast = factsSegmentsOf(root).filter((file) => statSync(join(sharedSegmentsOf(root), file)).mtimeMs >= lastReadingAt);
+    assert.ok(readLast.length <= 8, `a reading after many moves reads few facts segments (${readLast.length})`);
+    assert.ok(existsSync(otherWorktrees), "a reading never removes a segment it did not read");
+    await readAndCompare(root, "after many moves");
+  } finally {
+    if (existsSync(worktree)) git("worktree", "remove", "--force", worktree);
     rmSync(root, { recursive: true, force: true });
   }
 });
