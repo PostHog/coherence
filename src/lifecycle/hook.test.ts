@@ -87,9 +87,11 @@ test("the block after the lexicon is under 120 words: session, decide template, 
   assert.ok(block.includes(`Read the project journal from the project root:\n  ${cli} journal\n`), block);
   const rule = ADOPTER_INSTRUCTION;
   assert.ok(block.endsWith(`${rule}\n`), "an adopter is given the rule its check enforces");
-  assert.match(rule, /restrict none of this project's\s+words/, "Coherence's names restrict none of an adopter's words");
+  assert.ok(Buffer.byteLength(rule) <= 235, "the adopter rule fits in 235 UTF-8 bytes");
+  assert.match(rule, /project's meaning when Coherence uses the same word/);
   for (const { name } of rejectedNames(await loadLexicon(COHERENCE_LEXICON))) assert.ok(!new RegExp(`\\b${name}\\b`, "i").test(rule), `the adopter rule names no word Coherence rejected (${name})`);
-  assert.match(rule, /project's rejected names are defects/);
+  assert.match(rule, /Replace the project's rejected names/);
+  assert.match(rule, /Before this session ends, declare new domain nouns or map them as aliases/);
   assert.match(rule, /adoption baseline/);
   const own = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
   assert.ok((await sessionBlock(own, { session_id: "abc123" })).endsWith(`${INSTRUCTION}\n`), "Coherence's own repository keeps the strict rule");
