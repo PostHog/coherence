@@ -1,8 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { writeAtomically } from "../../core/index.ts";
 import { mirrorsRuleFiles } from "../../plugins/languages.ts";
 import { storeVersion } from "../../records/index.ts";
 import { sharedDir, sweep, touch } from "./kept-log.ts";
@@ -118,10 +119,7 @@ function writeSegment(dir: string, prefix: string, header: string, lines: readon
   const content = `${header}\n${lines.join("\n")}\n`;
   const file = `${prefix}${hashOf(content)}.jsonl`;
   try {
-    mkdirSync(dir, { recursive: true });
-    const unfinished = join(dir, `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-    writeFileSync(unfinished, content);
-    renameSync(unfinished, join(dir, file));
+    writeAtomically(join(dir, file), content);
     return file;
   } catch {
     return undefined;

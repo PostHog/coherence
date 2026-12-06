@@ -1,9 +1,9 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { crc32, gunzipSync, gzipSync } from "node:zlib";
-import { execFileSync, spawn } from "../../core/index.ts";
+import { execFileSync, spawn, writeAtomically } from "../../core/index.ts";
 import { storeVersion } from "../../records/index.ts";
 import { MIRRORS_DIR } from "./recorded.ts";
 
@@ -287,10 +287,7 @@ function writePack<Row>(dir: string, file: string, header: PackHeader, content: 
     const index = gzipSync(JSON.stringify({ ...header, rows: content.rows, tail: content.tail ?? null, order: content.order ?? null, groups }), { level: 1 });
     const indexLength = Buffer.alloc(INDEX_LENGTH_BYTES);
     indexLength.writeUInt32BE(index.length);
-    mkdirSync(dir, { recursive: true });
-    const unfinished = join(dir, `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-    writeFileSync(unfinished, Buffer.concat([indexLength, index, ...blocks]));
-    renameSync(unfinished, join(dir, file));
+    writeAtomically(join(dir, file), Buffer.concat([indexLength, index, ...blocks]));
     return file;
   } catch {
     return undefined;
