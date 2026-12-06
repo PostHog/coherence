@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { mirrorsCommand } from "./cli.ts";
 import { readMigrations } from "./migrations.ts";
-import { readCommits, readMirrors } from "./mirrors.ts";
+import { readCommits, readHistory, readMirrors } from "./mirrors.ts";
 import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model.ts";
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
 import { Counts, Rarity } from "./rarity.ts";
@@ -537,7 +537,12 @@ test("the history read after HEAD moves reads only the commits since the kept re
     assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "each code file's facts are kept under its current blob");
     await readMirrors(root, { rev: "HEAD~3", history: false });
     assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "a reading at another commit keeps the facts of HEAD's files");
+    const keptHistory = await readHistory(root, "HEAD", ["node_modules", ".coherence"]);
+    const diffsByFile = (file: string, commits: readonly { sha: string; files: ReadonlyMap<string, unknown> }[]): unknown[] => commits.flatMap((commit) => (commit.files.has(file) ? [{ sha: commit.sha, diff: commit.files.get(file) }] : []));
+    const perFile = (history: Awaited<ReturnType<typeof readHistory>>): unknown[] => ["NOTES.md", ...tracked].map((file) => history.diffsOf(file).map(({ ordinal, diff }) => ({ sha: history.shaOf(ordinal), diff })));
     assert.deepEqual(incremental, await readFull());
+    const fullCommits = (await readCommits(root, "HEAD", ["node_modules", ".coherence"])).commits;
+    assert.deepEqual(perFile(keptHistory), ["NOTES.md", ...tracked].map((file) => diffsByFile(file, fullCommits)), "the kept history gives each file's diffs as a full read does");
 
     await readBoth();
     write(root, "src/d.ts", 'import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("rewritten");\n');
@@ -635,15 +640,31 @@ test("keeping a large history read adds no listener per write it waits on", asyn
   }
 });
 
+test("a history read after a kept pack was cut short reads in full and gives what a full read gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-torn-", 4);
+  try {
+    await readCommits(root, "HEAD", []);
+    const [pack] = (JSON.parse(readFileSync(join(root, MIRRORS_DIR, "history.json"), "utf8")) as { segmentsNewestFirst: string[] }).segmentsNewestFirst;
+    const packPath = join(root, MIRRORS_DIR, pack!);
+    writeFileSync(packPath, readFileSync(packPath).subarray(0, -3));
+    git("commit", "-q", "--allow-empty", "-m", "move HEAD");
+    const afterTear = await readCommits(root, "HEAD", []);
+    rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+    assert.deepEqual(afterTear, await readCommits(root, "HEAD", []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a history read removes the segment a killed read left behind", async () => {
   const { root, git } = notesRepo("coherence-kept-orphan-", 3);
   try {
     await readCommits(root, "HEAD", []);
-    write(root, join(MIRRORS_DIR, "history.0123456789ab.log.gz"), "half written");
+    write(root, join(MIRRORS_DIR, "history.0123456789ab.pack"), "half written");
     git("commit", "-q", "--allow-empty", "-m", "move HEAD");
     await readCommits(root, "HEAD", []);
     const { segmentsNewestFirst } = JSON.parse(readFileSync(join(root, MIRRORS_DIR, "history.json"), "utf8")) as { segmentsNewestFirst: string[] };
-    assert.deepEqual(readdirSync(join(root, MIRRORS_DIR)).filter((file) => file.startsWith("history.") && file.endsWith(".log.gz")).sort(), [...segmentsNewestFirst].sort());
+    assert.deepEqual(readdirSync(join(root, MIRRORS_DIR)).filter((file) => file.startsWith("history.") && file.endsWith(".pack")).sort(), [...segmentsNewestFirst].sort());
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
