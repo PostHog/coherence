@@ -134,6 +134,12 @@ counts. `--base` reads another revision under the same rules and says what the
 code changed apart from what config reclassified and what the rules changed. No
 hook takes the reading: the session start and the stop start one in the
 background, and orient names the last one kept, labeled with its commit.
+The history and migration passes keep the git log lines they read as gzipped
+segments in `.coherence/mirrors` (about 45 MB on a 5,000-commit repository).
+After HEAD moves, git is asked only for the commits since the kept one when
+every one of them has a single parent; a merge, a rewrite, a branch switch to
+other history, a new worktree, a change to `.gitattributes` or the diff config,
+a deepened shallow clone, or 32 kept segments reads the history in full again.
 
 ## Work orders
 
