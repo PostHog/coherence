@@ -1,57 +1,14 @@
-import { randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { writeAtomically } from "./atomic-write.ts";
+import { randomBytes } from "node:crypto";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
-const TURN_SHAPE = 1;
+const TURN_STALE_MS = 5 * 60 * 1000;
+const RECLAIM_STALE_MS = 10_000;
+const registeredCleanup = new Set<string>();
 
 interface TurnMark {
-  shape: typeof TURN_SHAPE;
-  token: string;
-  pid: number;
-  pidSpace: string;
-  startedAt?: string | undefined;
-  staleAfterMs: number;
-  at: string;
-  released?: true;
-}
-
-type ReadTurn = { kind: "absent" } | { kind: "mark"; mark: TurnMark } | { kind: "other"; staleAfterMs: number; released: boolean } | { kind: "corrupt" };
-
-const TURN_STALE_MS = 30 * 60 * 1000;
-const CORRUPT_GRACE_MS = 5000;
-const HEARTBEAT_MS = 5000;
-const UNSEEN_HOLDER_STALE_MS = 2 * 60 * 1000;
-const LISTINGS_BEFORE_GIVING_UP = 4;
-
-const ownToken = randomUUID();
-
-function ownPidSpace(): string {
-  try {
-    return readlinkSync("/proc/self/ns/pid");
-  } catch {
-    return "";
-  }
-}
-
-function readTurn(file: string): ReadTurn {
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
-    throw error;
-  }
-  let parsed: Partial<TurnMark> | null;
-  try {
-    parsed = JSON.parse(text) as Partial<TurnMark> | null;
-  } catch {
-    return { kind: "corrupt" };
-  }
-  if (parsed === null || typeof parsed !== "object") return { kind: "corrupt" };
-  const isOwnShape = parsed.shape === TURN_SHAPE && typeof parsed.token === "string" && Number.isInteger(parsed.pid) && typeof parsed.pidSpace === "string" && (parsed.startedAt === undefined || typeof parsed.startedAt === "string") && Number.isFinite(parsed.staleAfterMs) && typeof parsed.at === "string";
-  if (isOwnShape) return { kind: "mark", mark: parsed as TurnMark };
-  return Number.isFinite(parsed.staleAfterMs) ? { kind: "other", staleAfterMs: Number(parsed.staleAfterMs), released: parsed.released === true } : { kind: "corrupt" };
+  pid?: unknown;
+  staleAfterMs?: unknown;
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -63,120 +20,96 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-function startOf(pid: number): string | undefined {
+function readMark(path: string): TurnMark | undefined {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return typeof parsed === "object" && parsed !== null ? (parsed as TurnMark) : undefined;
   } catch {
     return undefined;
   }
 }
 
-function isPidReused(mark: TurnMark): boolean {
-  const started = mark.startedAt === undefined ? undefined : startOf(mark.pid);
-  return started !== undefined && started !== mark.startedAt;
+function isHeldBySelf(path: string): boolean {
+  return readMark(path)?.pid === process.pid;
 }
 
-function ageOfFile(file: string): number {
+function isLockStale(path: string): boolean {
+  let ageMs: number;
   try {
-    return Date.now() - statSync(file).mtimeMs;
+    ageMs = Date.now() - statSync(path).mtimeMs;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return Number.POSITIVE_INFINITY;
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+  const mark = readMark(path);
+  const staleLimitMs = typeof mark?.staleAfterMs === "number" && Number.isFinite(mark.staleAfterMs) && mark.staleAfterMs > 0 ? mark.staleAfterMs : TURN_STALE_MS;
+  if (ageMs >= staleLimitMs) return true;
+  if (mark === undefined || typeof mark.pid !== "number" || !Number.isInteger(mark.pid) || mark.pid <= 0) return false;
+  return !isProcessAlive(mark.pid);
+}
+
+function tryLinkLock(tempPath: string, path: string): boolean {
+  try {
+    linkSync(tempPath, path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
     throw error;
   }
 }
 
-function isFree(file: string, turn: Exclude<ReadTurn, { kind: "absent" }>): boolean {
-  if (turn.kind === "corrupt") return ageOfFile(file) >= CORRUPT_GRACE_MS;
-  if (turn.kind === "other") return turn.released || ageOfFile(file) >= turn.staleAfterMs;
-  if (turn.mark.released === true) return true;
-  if (ageOfFile(file) >= TURN_STALE_MS) return true;
-  if (turn.mark.pidSpace !== ownPidSpace()) return ageOfFile(file) >= turn.mark.staleAfterMs;
-  return !isProcessAlive(turn.mark.pid) || isPidReused(turn.mark);
-}
-
-function generationFile(path: string, generation: number): string {
-  return `${path}.${generation}`;
-}
-
-function generations(path: string): { generation: number; file: string }[] {
-  const prefix = `${basename(path)}.`;
-  return readdirSync(dirname(path))
-    .filter((name) => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))
-    .map((name) => ({ generation: Number(name.slice(prefix.length)), file: join(dirname(path), name) }))
-    .sort((newer, older) => older.generation - newer.generation);
-}
-
-function placeGeneration(path: string, generation: number): boolean {
-  const written = `${path}.${ownToken}`;
-  writeFileSync(written, JSON.stringify({ shape: TURN_SHAPE, token: ownToken, pid: process.pid, pidSpace: ownPidSpace(), startedAt: startOf(process.pid), staleAfterMs: UNSEEN_HOLDER_STALE_MS, at: new Date().toISOString() } satisfies TurnMark));
+function tryAcquireReclaim(reclaimPath: string): boolean {
+  let descriptor: number | undefined;
   try {
-    linkSync(written, generationFile(path, generation));
+    descriptor = openSync(reclaimPath, "wx");
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    return false;
-  } finally {
-    rmSync(written, { force: true });
-  }
-}
-
-function removeOldGenerations(path: string, taken: number): void {
-  for (const { generation, file } of generations(path)) if (generation < taken && ageOfFile(file) >= TURN_STALE_MS) rmSync(file, { force: true });
-}
-
-function heldFile(path: string): string | undefined {
-  const latest = generations(path)[0];
-  if (latest === undefined) return undefined;
-  const turn = readTurn(latest.file);
-  return turn.kind === "mark" && turn.mark.token === ownToken && turn.mark.released !== true ? latest.file : undefined;
-}
-
-function isOwnTurn(file: string): TurnMark | undefined {
-  try {
-    const turn = readTurn(file);
-    return turn.kind === "mark" && turn.mark.token === ownToken ? turn.mark : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function holdUntilExit(file: string): void {
-  const beat = setInterval(() => {
-    if (isOwnTurn(file) !== undefined) utimesSync(file, new Date(), new Date());
-  }, HEARTBEAT_MS);
-  beat.unref();
-  process.once("exit", () => {
-    const mark = isOwnTurn(file);
-    if (mark !== undefined) writeAtomically(file, JSON.stringify({ ...mark, released: true } satisfies TurnMark));
-  });
-}
-
-function contend(path: string): string | false {
-  for (let listing = 0; listing < LISTINGS_BEFORE_GIVING_UP; listing++) {
-    const latest = generations(path)[0];
-    const next = latest === undefined ? 0 : latest.generation + 1;
-    if (latest !== undefined) {
-      const turn = readTurn(latest.file);
-      if (turn.kind === "absent") continue;
-      if (!isFree(latest.file, turn)) return false;
+    try {
+      if (Date.now() - statSync(reclaimPath).mtimeMs < RECLAIM_STALE_MS) return false;
+      rmSync(reclaimPath, { force: true });
+      descriptor = openSync(reclaimPath, "wx");
+      return true;
+    } catch {
+      return false;
     }
-    if (!placeGeneration(path, next)) return false;
-    removeOldGenerations(path, next);
-    return generationFile(path, next);
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
-  return false;
+}
+
+function releaseTurn(path: string): void {
+  if (isHeldBySelf(path)) rmSync(path, { force: true });
 }
 
 export function takeReadingTurn(path: string): boolean {
+  if (isHeldBySelf(path)) return true;
+  const tempPath = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true });
-    if (heldFile(path) !== undefined) return true;
-    const taken = contend(path);
-    if (taken === false) return false;
-    holdUntilExit(taken);
+    writeFileSync(tempPath, JSON.stringify({ pid: process.pid, staleAfterMs: TURN_STALE_MS }));
+    let acquired = tryLinkLock(tempPath, path);
+    if (!acquired && isLockStale(path)) {
+      const reclaimPath = `${path}.reclaim`;
+      if (tryAcquireReclaim(reclaimPath)) {
+        try {
+          if (isLockStale(path)) {
+            rmSync(path, { force: true });
+            acquired = tryLinkLock(tempPath, path);
+          }
+        } finally {
+          rmSync(reclaimPath, { force: true });
+        }
+      }
+    }
+    if (!acquired) return false;
+    if (!registeredCleanup.has(path)) {
+      registeredCleanup.add(path);
+      process.once("exit", () => releaseTurn(path));
+    }
     return true;
   } catch {
     return true;
+  } finally {
+    rmSync(tempPath, { force: true });
   }
 }

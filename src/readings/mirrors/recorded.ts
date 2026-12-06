@@ -15,10 +15,9 @@
  * a hook that loads this module loads neither.
  */
 
-import { CONFIG_FILE, execFileSync, spawn, writeAtomically } from "../../core/index.ts";
+import { execFileSync, spawn, writeAtomically } from "../../core/index.ts";
 import { rulesDigest } from "./rules-digest.ts";
-import { createHash } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement, StackedMigration } from "./model.ts";
 import { alarmsOf, alarmText, parsedLanguagesText, restatementCounts, surfaced, unfinishedCallerCount, unreadText, type RestatementCounts } from "./policy.ts";
@@ -265,77 +264,16 @@ function headCommit(root: string): string | undefined {
   }
 }
 
-interface StopState {
-  head: string;
-  rules: string;
-}
-
-function stopStateOf(root: string): StopState | undefined {
-  const head = headCommit(root);
-  return head === undefined ? undefined : { head, rules: rulesDigest(root) };
-}
-
-function isDueAt(root: string, state: StopState): boolean {
-  const scope = lastMirrorsScope(root);
-  return !(lastMirrors(root)?.commit === state.head && scope?.commit === state.head && scope.rules === state.rules);
-}
-
 export function mirrorsDue(root: string): boolean {
-  const state = stopStateOf(root);
-  return state !== undefined && isDueAt(root, state);
-}
-
-const ATTEMPT_RETRY_MS = 10 * 60 * 1000;
-
-function attemptPath(root: string): string {
-  return join(root, MIRRORS_DIR, "attempt.json");
-}
-
-function configText(root: string): string {
-  try {
-    return readFileSync(join(root, CONFIG_FILE), "utf8");
-  } catch {
-    return "";
-  }
-}
-
-function attemptKey(root: string, state: StopState): string {
-  return createHash("sha256").update(`${state.head}\0${state.rules}\0${configText(root)}`).digest("hex");
-}
-
-function isWorthStartingAt(root: string, state: StopState, key: string, now: () => number): boolean {
-  if (!isDueAt(root, state)) return false;
-  try {
-    const attempt = JSON.parse(readFileSync(attemptPath(root), "utf8")) as { key?: unknown; at?: unknown };
-    const age = now() - Date.parse(String(attempt.at));
-    return !(attempt.key === key && age >= 0 && age < ATTEMPT_RETRY_MS);
-  } catch {
-    return true;
-  }
-}
-
-export function mirrorsWorthStarting(root: string, now: () => number = Date.now): boolean {
-  const state = stopStateOf(root);
-  return state !== undefined && isWorthStartingAt(root, state, attemptKey(root, state), now);
+  const head = headCommit(root);
+  if (head === undefined) return false;
+  const scope = lastMirrorsScope(root);
+  return !(lastMirrors(root)?.commit === head && scope?.commit === head && scope.rules === rulesDigest(root));
 }
 
 export function startMirrorRefresh(root: string, command: readonly string[], now: () => number = Date.now): boolean {
-  const state = stopStateOf(root);
-  if (state === undefined) return false;
-  const key = attemptKey(root, state);
-  if (!isWorthStartingAt(root, state, key, now)) return false;
-  try {
-    writeAtomically(attemptPath(root), JSON.stringify({ key, at: new Date(now()).toISOString() }));
-  } catch {
-    return false;
-  }
-  if (refreshMirrorsInBackground(root, command, now)) return true;
-  forgetMirrorAttempt(root);
-  return false;
-}
-
-export function forgetMirrorAttempt(root: string): void {
-  rmSync(attemptPath(root), { force: true });
+  if (!mirrorsDue(root)) return false;
+  return refreshMirrorsInBackground(root, command, now);
 }
 
 /** The refresh under way, when one is alive and young enough to still count. */
