@@ -26,13 +26,14 @@ import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
 import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../records/index.ts";
 import { invokePlugin } from "../../plugins/invoke.ts";
-import { activeLanguages, forProject, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
+import { activeLanguages, forProject, isBundledSlot, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
 import { MANIFEST, type LoadedPlugin } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
 import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
+import { factsCache } from "./facts-cache.ts";
 import { keptLog } from "./kept-log.ts";
 import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
@@ -1341,11 +1342,14 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     const exclusions = exclusionsOf(config);
     const isIgnored = (p: string): boolean => underIgnored(p, ignored);
     const paths: string[] = [];
+    const blobOf = new Map<string, string>();
     for (const entry of git(root, ["ls-tree", "-r", "-z", commit]).toString("utf8").split("\0")) {
       const tab = entry.indexOf("\t");
       if (tab < 0) continue;
       const path = entry.slice(tab + 1);
-      if (!isIgnored(path)) paths.push(path);
+      if (isIgnored(path)) continue;
+      paths.push(path);
+      blobOf.set(path, entry.slice(0, tab).split(" ")[2]!);
     }
 
     const isTest = (file: string): boolean => FIXTURE.test(file) || isTestPath(file, testFolders);
@@ -1353,6 +1357,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
 
     const codeFiles = new Set<string>();
     const extractorsByFile = new Map<string, MirrorExtractor>();
+    const keptFactsFiles = new Set<string>();
     const activeExtractorSet = new Set<MirrorExtractor>();
     const unread: Record<string, number> = {};
 
@@ -1365,6 +1370,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
           codeFiles.add(p);
           extractorsByFile.set(p, extractor);
           activeExtractorSet.add(extractor);
+          if (isBundledSlot(lang, "mirrors")) keptFactsFiles.add(p);
         } else {
           unread[extname(p)] = (unread[extname(p)] ?? 0) + 1;
         }
@@ -1399,12 +1405,27 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
       activeExtractors,
     };
 
+    const kept = keptFactsFiles.size === 0 ? undefined : factsCache(root);
+    const factsByFile = new Map<string, FileMirrorFacts>();
     for (const [file, text] of texts) {
       const extractor = extractorsByFile.get(file);
-      if (extractor !== undefined) {
-        const facts = await extractor.extract({ root, file, text, isTest: isTest(file) });
-        mergeFileFacts(ctx, file, facts);
-      } else if (basename(file) === MANIFEST) readManifest(ctx, file, text);
+      if (extractor === undefined) continue;
+      const blob = blobOf.get(file)!;
+      const isKept = kept !== undefined && keptFactsFiles.has(file);
+      const keptFacts = isKept ? kept.factsOf(file, blob, isTest(file)) : undefined;
+      if (keptFacts !== undefined && fileMirrorFactsProblems(file, keptFacts).length === 0) {
+        factsByFile.set(file, keptFacts);
+        continue;
+      }
+      const facts = await extractor.extract({ root, file, text, isTest: isTest(file) });
+      if (isKept) kept.keep(file, blob, isTest(file), facts);
+      factsByFile.set(file, facts);
+    }
+    kept?.save();
+    for (const [file, text] of texts) {
+      const facts = factsByFile.get(file);
+      if (facts !== undefined) mergeFileFacts(ctx, file, facts);
+      else if (basename(file) === MANIFEST) readManifest(ctx, file, text);
       else readDoc(ctx, file, text);
     }
     phase("candidates");

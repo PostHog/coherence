@@ -516,7 +516,8 @@ test("the history read after HEAD moves reads only the commits since the kept re
       git("commit", "-q", "-m", `migrate ${caller}`);
     };
     const kept = (name: string): string[] => (JSON.parse(readFileSync(join(root, MIRRORS_DIR, `${name}.json`), "utf8")) as { segmentsNewestFirst: string[] }).segmentsNewestFirst;
-    const readBoth = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", []), migrations: await readMigrations(root, "HEAD", tracked) });
+    const withoutTimings = ({ ms: _ms, phases: _phases, ...reading }: MirrorReading): unknown => ({ ...reading, advice: reading.advice === undefined ? undefined : { ...reading.advice, at: "" } });
+    const readBoth = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", ["node_modules", ".coherence"]), migrations: await readMigrations(root, "HEAD", tracked), reading: withoutTimings(await readMirrors(root)) });
     const readFull = async (): Promise<unknown> => {
       rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
       return readBoth();
@@ -531,6 +532,11 @@ test("the history read after HEAD moves reads only the commits since the kept re
     assert.equal(kept("history").length, 2, "the history read joined the kept lines below the new ones");
     assert.equal(kept("migrations").length, 2, "the migration read joined the kept lines below the new ones");
     assert.ok(incremental.migrations.arrows.length > 0, "the fixture mines a migration");
+    const keptBlobs = (): string[] => (JSON.parse(readFileSync(join(root, MIRRORS_DIR, "facts.json"), "utf8")) as { entries: { file: string; blob: string }[] }).entries.map((entry) => `${entry.file} ${entry.blob}`);
+    const headBlobs = tracked.map((file) => `${file} ${git("rev-parse", `HEAD:${file}`).trim()}`);
+    assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "each code file's facts are kept under its current blob");
+    await readMirrors(root, { rev: "HEAD~3", history: false });
+    assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "a reading at another commit keeps the facts of HEAD's files");
     assert.deepEqual(incremental, await readFull());
 
     await readBoth();
