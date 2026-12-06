@@ -34,7 +34,7 @@ import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
 import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
 import { factsCache } from "./facts-cache.ts";
-import { keptLog } from "./kept-log.ts";
+import { keptPacks, type Pack } from "./kept-log.ts";
 import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
@@ -798,50 +798,138 @@ interface Commit {
 export const HISTORY_COMMITS = 5000;
 export const HISTORY_LINES = 3_000_000;
 
-export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<{ commits: Commit[]; truncated: boolean }> {
+type HistoryRow = [sha: string, subject: string, lines: number];
+type PathEntry = [row: number, created: 0 | 1, added: string[], removed: string[]];
+
+export interface CommitHistory {
+  size: number;
+  truncated: boolean;
+  shaOf(ordinal: number): string;
+  subjectOf(ordinal: number): string;
+  paths(): string[];
+  diffsOf(path: string): readonly { ordinal: number; diff: FileDiff }[];
+}
+
+function isHistoryRow(row: unknown): row is HistoryRow {
+  return Array.isArray(row) && row.length === 3 && typeof row[0] === "string" && typeof row[1] === "string" && Number.isSafeInteger(row[2]);
+}
+
+function isPathEntry(entry: unknown): entry is PathEntry {
+  return Array.isArray(entry) && entry.length === 4 && Number.isSafeInteger(entry[0]) && (entry[1] === 0 || entry[1] === 1) && Array.isArray(entry[2]) && Array.isArray(entry[3]);
+}
+
+export async function readHistory(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<CommitHistory> {
   const specs = [...new Set([...migrationPathspecs(), "*.md"])].map((g) => `:(glob)**/${g}`);
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const log = keptLog(root, "history", ["-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], `lines=${bounds.lines}`);
-  const commits: Commit[] = [];
-  let commit: Commit | undefined;
-  let file: FileDiff | undefined;
-  let read = 0;
-  let commitRead = 0;
-  let truncated = false;
-  for await (const line of log.lines) {
-    if (line.startsWith("@@@")) {
-      if (commits.length >= bounds.commits || read >= bounds.lines) {
-        truncated = true;
+  const chain = keptPacks(root, "history", ["-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], `lines=${bounds.lines}`, isHistoryRow);
+  const rows: HistoryRow[] = [];
+  const groups = new Map<string, PathEntry[]>();
+  let tail: number | undefined;
+  let commitsTaken = 0;
+  let linesRead = 0;
+  const isPastBounds = (): boolean => commitsTaken >= bounds.commits || linesRead >= bounds.lines;
+  if (chain.fresh !== undefined) {
+    let row: HistoryRow | undefined;
+    let entry: PathEntry | undefined;
+    for await (const line of chain.fresh.lines) {
+      if (line.startsWith("@@@")) {
+        if (isPastBounds()) {
+          tail = 0;
+          break;
+        }
+        const [sha, subject] = line.slice(3).split("\t");
+        row = [sha!, subject ?? "", 0];
+        rows.push(row);
+        commitsTaken++;
+        entry = undefined;
+        continue;
+      }
+      if (row === undefined) continue;
+      if (line.startsWith("diff --git ")) {
+        const path = line.slice(line.lastIndexOf(" b/") + 3);
+        entry = [rows.length - 1, 0, [], []];
+        const list = groups.get(path) ?? [];
+        if (list[list.length - 1]?.[0] === entry[0]) list.pop();
+        list.push(entry);
+        groups.set(path, list);
+        continue;
+      }
+      if (entry === undefined) continue;
+      if (line.startsWith("new file mode")) {
+        entry[1] = 1;
+        continue;
+      }
+      if (line.startsWith("+++") || line.startsWith("---") || (!line.startsWith("+") && !line.startsWith("-"))) continue;
+      linesRead++;
+      row[2]++;
+      if (row[2] > bounds.lines) {
+        rows.pop();
+        commitsTaken--;
+        for (const list of groups.values()) if (list[list.length - 1]?.[0] === rows.length) list.pop();
+        tail = row[2];
         break;
       }
-      const [sha, subject] = line.slice(3).split("\t");
-      commit = { sha: sha!, subject: subject ?? "", files: new Map() };
-      commits.push(commit);
-      commitRead = 0;
-      file = undefined;
-    } else if (line.startsWith("diff --git ") && commit !== undefined) {
-      file = { added: [], removed: [], created: false };
-      commit.files.set(line.slice(line.lastIndexOf(" b/") + 3), file);
-    } else if (file === undefined) continue;
-    else if (line.startsWith("new file mode")) file.created = true;
-    else if (line.startsWith("+++") || line.startsWith("---")) continue;
-    else if (line.startsWith("+") || line.startsWith("-")) {
-      read++;
-      commitRead++;
-      if (commitRead > bounds.lines) {
-        commits.pop();
-        truncated = true;
-        break;
-      }
-      if (line.startsWith("+")) file.added.push(line.slice(1));
-      else file.removed.push(line.slice(1));
+      (line.startsWith("+") ? entry[2] : entry[3]).push(line.slice(1));
     }
   }
-  const { error: spawnErr, code: exitCode } = log.ended();
-  if (!truncated && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && commits.length === 0))) {
+  const { error: spawnErr, code: exitCode } = chain.fresh?.ended() ?? { code: 0 };
+  const isFreshCut = tail !== undefined;
+  const isFreshFailed = spawnErr !== undefined || exitCode !== 0;
+  const visible: { pack: Pack<HistoryRow>; offset: number; count: number }[] = [];
+  let isCut = isFreshCut;
+  let packsReached = 0;
+  if (!isFreshCut && !isFreshFailed) {
+    for (const pack of chain.packs) {
+      packsReached++;
+      let count = 0;
+      for (const [, , lines] of pack.rows) {
+        if (isPastBounds() || lines > bounds.lines) break;
+        commitsTaken++;
+        linesRead += lines;
+        count++;
+      }
+      visible.push({ pack, offset: commitsTaken - count, count });
+      if (count < pack.rows.length || pack.tail !== undefined) {
+        isCut = true;
+        break;
+      }
+    }
+  }
+  chain.keep({ rows, tail, groups }, packsReached, isCut);
+  if (!isCut && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && rows.length === 0))) {
     throw new MirrorUnable(`git log failed at ${rev}: ${spawnErr?.message ?? `exit ${exitCode}`}`);
   }
-  return { commits, truncated };
+  const rowAt = (ordinal: number): HistoryRow => {
+    if (ordinal < rows.length) return rows[ordinal]!;
+    const at = visible.find(({ offset, count }) => ordinal >= offset && ordinal < offset + count)!;
+    return at.pack.rows[ordinal - at.offset]!;
+  };
+  const toDiff = ([, created, added, removed]: PathEntry): FileDiff => ({ added, removed, created: created === 1 });
+  const diffsByPath = new Map<string, { ordinal: number; diff: FileDiff }[]>();
+  return {
+    size: commitsTaken,
+    truncated: isCut,
+    shaOf: (ordinal) => rowAt(ordinal)[0],
+    subjectOf: (ordinal) => rowAt(ordinal)[1],
+    paths: () => [...new Set([...groups.keys(), ...visible.flatMap(({ pack }) => pack.groupNames())])],
+    diffsOf(path) {
+      const known = diffsByPath.get(path);
+      if (known !== undefined) return known;
+      const diffs = (groups.get(path) ?? []).map((entry) => ({ ordinal: entry[0], diff: toDiff(entry) }));
+      for (const { pack, offset, count } of visible) {
+        for (const entry of pack.group(path)) if (isPathEntry(entry) && entry[0] < count) diffs.push({ ordinal: offset + entry[0], diff: toDiff(entry) });
+      }
+      diffsByPath.set(path, diffs);
+      return diffs;
+    },
+  };
+}
+
+export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds?: { commits: number; lines: number }): Promise<{ commits: Commit[]; truncated: boolean }> {
+  const history = await readHistory(root, rev, ignored, bounds);
+  const commits: Commit[] = Array.from({ length: history.size }, (_, ordinal) => ({ sha: history.shaOf(ordinal), subject: history.subjectOf(ordinal), files: new Map() }));
+  for (const path of history.paths()) for (const { ordinal, diff } of history.diffsOf(path)) commits[ordinal]!.files.set(path, diff);
+  return { commits, truncated: history.truncated };
 }
 
 const STORY_OR_MOCK = /\.(?:stories|mocks?)\.[^./]+$/i;
@@ -1144,17 +1232,12 @@ function derivedClasses(root: string, rev: string, paths: readonly string[], tex
   return { derived, packages };
 }
 
-function standingBy(commits: readonly Commit[]): (needles: readonly string[], files: readonly string[]) => number {
-  const ordered = [...commits].reverse();
-  const index = new Map(ordered.map((c, i) => [c.sha, i]));
+function standingBy(commits: CommitHistory): (needles: readonly string[], files: readonly string[]) => number {
   return (needles, files) => {
     const want = Math.min(2, needles.length);
     if (want === 0) return 4;
     const names = (l: string): boolean => needles.filter((n) => l.includes(n)).length >= want;
-    const touches = files.map((f) => ordered.filter((c) => {
-      const d = c.files.get(f);
-      return d !== undefined && (d.added.some(names) || d.removed.some(names));
-    }).map((c) => index.get(c.sha)!));
+    const touches = files.map((f) => commits.diffsOf(f).filter(({ diff }) => diff.added.some(names) || diff.removed.some(names)).map(({ ordinal }) => commits.size - 1 - ordinal).reverse());
     if (touches.some((t) => t.length === 0)) return 4;
     const born = Math.max(...touches.map((t) => t[0]!));
     const later = touches.map((t) => new Set(t.filter((i) => i > born)));
@@ -1164,8 +1247,17 @@ function standingBy(commits: readonly Commit[]): (needles: readonly string[], fi
   };
 }
 
-function history(findings: Working[], commits: readonly Commit[], u: Universes): void {
-  const bySha = new Map(commits.map((c) => [c.sha, c]));
+function history(findings: Working[], commits: CommitHistory, u: Universes): void {
+  const ordinalBySha = new Map(Array.from({ length: commits.size }, (_, ordinal) => [commits.shaOf(ordinal), ordinal]));
+  const touchingByFile = new Map<string, Set<number>>();
+  const ordinalsTouching = (file: string): Set<number> => {
+    let ordinals = touchingByFile.get(file);
+    if (ordinals === undefined) {
+      ordinals = new Set(commits.diffsOf(file).map(({ ordinal }) => ordinal));
+      touchingByFile.set(file, ordinals);
+    }
+    return ordinals;
+  };
   const mentionCache = new Map<string, RegExp>();
   const mention = (member: string, quoted: boolean): RegExp => {
     const key = `${quoted}:${member}`;
@@ -1178,38 +1270,31 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     return re;
   };
 
+  const shasOf = (ordinals: Iterable<number>): string[] => [...ordinals].sort((x, y) => x - y).map((ordinal) => commits.shaOf(ordinal));
   const growth = (s: NameSet, member: string): string[] => {
-    const out: string[] = [];
-    for (const c of commits) {
-      if (s.form === "folder") {
-        if (c.files.get(`${s.file}/${member}`)?.created === true) out.push(c.sha);
-      } else if (s.form === "closure") {
-        const files = u.closureFiles.get(s.id);
-        const target = files?.get(member);
-        if (files === undefined || target === undefined) continue;
-        const within = new Set(files.values());
-        for (const [path, d] of c.files) {
-          if (!within.has(path) || path === target) continue;
-          if (d.added.some((l) => /^\s*(import|export|from|use)\b/.test(l) && !/^\s*(import|export)\s+type\b/.test(l) && (l.includes(`/${basename(target)}"`) || l.includes(basename(target, extname(target)))))) {
-            out.push(c.sha);
-            break;
-          }
+    if (s.form === "folder") return shasOf(commits.diffsOf(`${s.file}/${member}`).filter(({ diff }) => diff.created).map(({ ordinal }) => ordinal));
+    if (s.form === "closure") {
+      const files = u.closureFiles.get(s.id);
+      const target = files?.get(member);
+      if (files === undefined || target === undefined) return [];
+      const importing = new Set<number>();
+      for (const path of new Set(files.values())) {
+        if (path === target) continue;
+        for (const { ordinal, diff } of commits.diffsOf(path)) {
+          if (diff.added.some((l) => /^\s*(import|export|from|use)\b/.test(l) && !/^\s*(import|export)\s+type\b/.test(l) && (l.includes(`/${basename(target)}"`) || l.includes(basename(target, extname(target)))))) importing.add(ordinal);
         }
-      } else {
-        const d = c.files.get(s.file);
-        if (d === undefined) continue;
-        const quoted = !["doc-alternation", "doc-table", "prose", "exports", "alternation"].includes(s.form);
-        const re = mention(member, quoted);
-        if (d.added.some((l) => re.test(l)) && !d.removed.some((l) => re.test(l))) out.push(c.sha);
       }
+      return shasOf(importing);
     }
-    return out;
+    const quoted = !["doc-alternation", "doc-table", "prose", "exports", "alternation"].includes(s.form);
+    const re = mention(member, quoted);
+    return shasOf(commits.diffsOf(s.file).filter(({ diff }) => diff.added.some((l) => re.test(l)) && !diff.removed.some((l) => re.test(l))).map(({ ordinal }) => ordinal));
   };
 
   const touches = (s: NameSet, sha: string): boolean => {
-    const c = bySha.get(sha);
-    if (c === undefined) return false;
-    return DERIVED.has(s.form) || c.files.has(s.file);
+    const ordinal = ordinalBySha.get(sha);
+    if (ordinal === undefined) return false;
+    return DERIVED.has(s.form) || ordinalsTouching(s.file).has(ordinal);
   };
 
   const cache = new Map<string, string[]>();
@@ -1246,7 +1331,7 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     for (const [side, only, s, other] of [["b", f.onlyB, f.b, f.a], ["a", f.onlyA, f.a, f.b]] as const) {
       for (const m of only) {
         for (const sha of grown(s, m, view(s, m))) {
-          if (!touches(other, sha)) h.missed.push({ commit: sha.slice(0, 7), subject: bySha.get(sha)!.subject.slice(0, 70), member: m, side });
+          if (!touches(other, sha)) h.missed.push({ commit: sha.slice(0, 7), subject: commits.subjectOf(ordinalBySha.get(sha)!).slice(0, 70), member: m, side });
         }
       }
     }
@@ -1451,7 +1536,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     phase("universes");
     const { findings, find } = match(ctx, u, options.all === true);
     phase("matching");
-    const commits = options.history === false ? undefined : (await readCommits(root, commit, [...ignored])).commits;
+    const commits = options.history === false ? undefined : await readHistory(root, commit, [...ignored]);
     if (commits !== undefined) {
       history(findings, commits, u);
       phase("history");
