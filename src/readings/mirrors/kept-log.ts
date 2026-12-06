@@ -86,7 +86,18 @@ function openSegment(dir: string, prefix: string): SegmentWriter {
     name,
     async write(line) {
       if (failed) return;
-      if (!gzip.write(`${line}\n`)) await Promise.race([once(gzip, "drain"), once(file, "close")]);
+      if (gzip.write(`${line}\n`)) return;
+      await new Promise<void>((resolve) => {
+        const settle = (): void => {
+          gzip.off("drain", settle);
+          gzip.off("error", settle);
+          file.off("close", settle);
+          resolve();
+        };
+        gzip.on("drain", settle);
+        gzip.on("error", settle);
+        file.on("close", settle);
+      });
     },
     async close() {
       gzip.end();
