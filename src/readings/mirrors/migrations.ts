@@ -559,7 +559,7 @@ export async function readMigrations(
   const isIgnored = options.isIgnored ?? (() => false);
   const subpath = options.subpath;
   const paths = subpath === undefined || subpath === "" || subpath === "." ? pathspecs : pathspecs.map((pat) => `:(glob)${subpath.replace(/\/+$/, "")}/**/${pat}`);
-  const chain = keptPacks(root, "migrations", ["-m", "--first-parent", "-p", "-n", String(maxCommits + 1), "--unified=0", "--no-renames", "--no-color", "--format=COHERENCE_COMMIT %H"], rev, paths, `lines=${maxLines}+${storeVersion(root, MIGRATION_RECORDS_SHAPE, ["readings/mirrors/migrations.ts", ...mirrorsRuleFiles(root)])}+${languageFileRules()}`, isMigrationRow);
+  const chain = keptPacks(root, "migrations", ["-m", "--first-parent", "-p", "-n", String(maxCommits + 1), "--unified=0", "--no-renames", "--no-color", "--format=COHERENCE_COMMIT %H"], rev, paths, () => `lines=${maxLines}+${storeVersion(root, MIGRATION_RECORDS_SHAPE, ["readings/mirrors/migrations.ts", ...mirrorsRuleFiles(root)])}+${languageFileRules()}`, isMigrationRow);
   let spawnFailed = false;
   const rows: MigrationRow[] = [];
   let tail: number | undefined;

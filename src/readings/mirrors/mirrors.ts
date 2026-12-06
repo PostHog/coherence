@@ -22,7 +22,7 @@ import { basename, dirname, extname, join, posix } from "node:path";
 import { declaredLanguageOf, type DeclaredLanguage } from "../../adapters/declared-config.ts";
 import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
-import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../records/index.ts";
+import { DEFAULT_TEST_FOLDERS, readEnforcementConfig, storeVersion } from "../../records/index.ts";
 import { invokePlugin } from "../../plugins/invoke.ts";
 import { rulesDigest } from "./rules-digest.ts";
 import { activeLanguages, forProject, isBundledSlot, languageOfFile, mirrorsExtenderPlugins, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
@@ -758,6 +758,7 @@ interface Commit {
 }
 
 export const HISTORY_COMMITS = 5000;
+const HISTORY_PACK_SHAPE = "history-pack-1";
 export const HISTORY_LINES = 3_000_000;
 
 type HistoryRow = [sha: string, subject: string, lines: number];
@@ -783,7 +784,7 @@ function isPathEntry(entry: unknown): entry is PathEntry {
 export async function readHistory(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<CommitHistory> {
   const specs = [...new Set([...migrationPathspecs(), "*.md"])].map((g) => `:(glob)**/${g}`);
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const chain = keptPacks(root, "history", ["-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], `lines=${bounds.lines}`, isHistoryRow);
+  const chain = keptPacks(root, "history", ["-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], () => `lines=${bounds.lines}+${storeVersion(root, HISTORY_PACK_SHAPE, ["readings/mirrors/mirrors.ts"])}`, isHistoryRow);
   const rows: HistoryRow[] = [];
   const groups = new Map<string, PathEntry[]>();
   let tail: number | undefined;
