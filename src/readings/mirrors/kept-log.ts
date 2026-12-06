@@ -28,19 +28,23 @@ function gitText(root: string, args: readonly string[]): string | undefined {
   }
 }
 
-function readManifest(path: string): Manifest | undefined {
+function isSegmentOf(name: string, segment: unknown): segment is string {
+  return typeof segment === "string" && segment.startsWith(`${name}.`) && /^\.[0-9a-f]{12}\.log\.gz$/.test(segment.slice(name.length));
+}
+
+function readManifest(path: string, name: string): Manifest | undefined {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Manifest>;
-    if (typeof parsed.commit !== "string" || typeof parsed.key !== "string" || !Array.isArray(parsed.segmentsNewestFirst)) return undefined;
-    const segmentsNewestFirst = parsed.segmentsNewestFirst.filter((segment): segment is string => typeof segment === "string");
-    return { commit: parsed.commit, key: parsed.key, segmentsNewestFirst };
+    if (typeof parsed.commit !== "string" || !/^[0-9a-f]{40,64}$/.test(parsed.commit) || typeof parsed.key !== "string" || !Array.isArray(parsed.segmentsNewestFirst)) return undefined;
+    if (!parsed.segmentsNewestFirst.every((segment) => isSegmentOf(name, segment))) return undefined;
+    return { commit: parsed.commit, key: parsed.key, segmentsNewestFirst: parsed.segmentsNewestFirst };
   } catch {
     return undefined;
   }
 }
 
 function isSingleParentChain(root: string, kept: string, commit: string): boolean {
-  const listed = gitText(root, ["rev-list", "--parents", `${kept}..${commit}`]);
+  const listed = gitText(root, ["rev-list", "--parents", "--end-of-options", `${kept}..${commit}`]);
   if (listed === undefined || listed === "") return false;
   const rows = listed.split("\n").map((row) => row.split(" "));
   if (rows.some((row) => row.length !== 2)) return false;
@@ -113,7 +117,7 @@ export function keptLog(root: string, name: string, options: readonly string[], 
 
   async function* lines(): AsyncGenerator<string> {
     const commit = gitText(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
-    const kept = commit === undefined ? undefined : readManifest(manifestPath);
+    const kept = commit === undefined ? undefined : readManifest(manifestPath, name);
     const isChained = kept !== undefined && kept.key === fullKey && kept.segmentsNewestFirst.length < MAX_SEGMENTS && (kept.commit === commit || isSingleParentChain(root, kept.commit, commit!));
     const fds = isChained ? openSegments(dir, kept.segmentsNewestFirst) : undefined;
     const segments = fds === undefined ? [] : kept!.segmentsNewestFirst;
@@ -125,7 +129,7 @@ export function keptLog(root: string, name: string, options: readonly string[], 
       if (!isUpToDate) {
         writer = commit === undefined ? undefined : openSegment(dir, name);
         const from = fds === undefined ? (commit ?? rev) : `${kept!.commit}..${commit}`;
-        const child = spawn("git", ["log", ...options, from, "--", ...paths], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
+        const child = spawn("git", ["log", ...options, "--end-of-options", from, "--", ...paths], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
         let exited = false;
         const closed = new Promise<void>((resolve) => {
           child.on("error", (err) => {

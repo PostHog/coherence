@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -542,5 +542,39 @@ test("the history read after HEAD moves reads only the commits since the kept re
     assert.deepEqual(afterRewrite, await readFull());
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function notesRepo(prefix: string, commits: number): { root: string; git: (...args: string[]) => string } {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const git = gitIn(root);
+  git("init", "-q", "-b", "main");
+  for (let commitIndex = 0; commitIndex < commits; commitIndex++) {
+    write(root, "NOTES.md", `${existsSync(join(root, "NOTES.md")) ? readFileSync(join(root, "NOTES.md"), "utf8") : ""}- note ${commitIndex}\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", `note ${commitIndex}`);
+  }
+  return { root, git };
+}
+
+test("a kept history manifest from the checkout cannot name files outside the mirrors folder or pass git an option", async () => {
+  const { root, git } = notesRepo("coherence-kept-manifest-", 3);
+  const outside = mkdtempSync(join(tmpdir(), "coherence-kept-outside-"));
+  try {
+    write(outside, "precious.txt", "keep me\n");
+    await readCommits(root, "HEAD", []);
+    const manifestPath = join(root, MIRRORS_DIR, "history.json");
+    const { key } = JSON.parse(readFileSync(manifestPath, "utf8")) as { key: string };
+    writeFileSync(manifestPath, JSON.stringify({ commit: "0".repeat(40), key: "planted", segmentsNewestFirst: [relative(join(root, MIRRORS_DIR), join(outside, "precious.txt"))] }));
+    await readCommits(root, "HEAD", []);
+    assert.ok(existsSync(join(outside, "precious.txt")), "a segment name that leaves the mirrors folder is never removed");
+
+    writeFileSync(manifestPath, JSON.stringify({ commit: `--output=${join(outside, "planted")}`, key, segmentsNewestFirst: [] }));
+    git("commit", "-q", "--allow-empty", "-m", "move HEAD");
+    await readCommits(root, "HEAD", []);
+    assert.deepEqual(readdirSync(outside), ["precious.txt"], "a kept commit never reaches git as an option");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
