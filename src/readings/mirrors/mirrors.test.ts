@@ -790,6 +790,32 @@ test("kept history segments live in the repository's git folder, shared by its w
   }
 });
 
+test("two Coherence installs reading one checkout each keep their own code identity, so a new worktree reads on from its install's segments", async () => {
+  const { root, git } = notesRepo("coherence-kept-installs-", 3);
+  const otherInstall = mkdtempSync(join(tmpdir(), "coherence-other-install-"));
+  const worktree = `${root}-worktree`;
+  const ownInstall = resolve(SRC, "..");
+  try {
+    for (const folder of ["src", "plugins"]) execFileSync("cp", ["-r", join(ownInstall, folder), join(otherInstall, folder)]);
+    execFileSync("cp", [join(ownInstall, "package.json"), join(otherInstall, "package.json")]);
+    execFileSync("ln", ["-s", join(ownInstall, "node_modules"), join(otherInstall, "node_modules")]);
+    write(otherInstall, "src/readings/mirrors/kept-log.ts", `${readFileSync(join(otherInstall, "src/readings/mirrors/kept-log.ts"), "utf8")}export const OTHER_RELEASE = true;\n`);
+    const readWith = (install: string, at: string): void => {
+      execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", `const { readCommits } = await import(${JSON.stringify(join(install, "src/readings/mirrors/mirrors.ts"))}); await readCommits(${JSON.stringify(at)}, "HEAD", []);`]);
+    };
+    readWith(otherInstall, root);
+    readWith(ownInstall, root);
+    const keptBefore = segmentsOf(root, "history").length;
+    git("worktree", "add", "-q", "--detach", worktree, "HEAD");
+    readWith(ownInstall, worktree);
+    assert.equal(segmentsOf(root, "history").length, keptBefore, "the new worktree reads on from its install's own segment");
+  } finally {
+    if (existsSync(worktree)) git("worktree", "remove", "--force", worktree);
+    rmSync(root, { recursive: true, force: true });
+    rmSync(otherInstall, { recursive: true, force: true });
+  }
+});
+
 test("a kept segment is admitted only when its own header names the key, top and base its file name claims", async () => {
   const { root, git } = notesRepo("coherence-kept-forged-", 3);
   try {
