@@ -915,6 +915,22 @@ test("a kept segment is admitted only when its own header names the key, top and
   }
 });
 
+test("a kept segment whose diff block was damaged on disk is passed over, so the reading gives what a reading with nothing kept gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-damaged-", 3);
+  try {
+    await readCommits(root, "HEAD", []);
+    const [segment] = segmentsOf(root, "history");
+    const path = join(sharedSegmentsOf(root), segment!.file);
+    const bytes = readFileSync(path);
+    bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 0xff;
+    writeFileSync(path, bytes);
+    git("commit", "-q", "--allow-empty", "-m", "move HEAD");
+    assert.deepEqual(await readCommits(root, "HEAD", []), await readWithNothingKept(root, () => readCommits(root, "HEAD", [])));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a history read removes kept segments nobody read for three days and unfinished writes an hour old, and the per-checkout files of the old layout", async () => {
   const { root, git } = notesRepo("coherence-kept-aged-", 3);
   try {
