@@ -10,6 +10,7 @@ interface TurnMark {
   token: string;
   pid: number;
   pidSpace: string;
+  startedAt?: string | undefined;
   staleAfterMs: number;
   at: string;
   released?: true;
@@ -48,7 +49,7 @@ function readTurn(file: string): ReadTurn {
     return { kind: "corrupt" };
   }
   if (parsed === null || typeof parsed !== "object") return { kind: "corrupt" };
-  const isOwnShape = parsed.shape === TURN_SHAPE && typeof parsed.token === "string" && Number.isInteger(parsed.pid) && typeof parsed.pidSpace === "string" && Number.isFinite(parsed.staleAfterMs) && typeof parsed.at === "string";
+  const isOwnShape = parsed.shape === TURN_SHAPE && typeof parsed.token === "string" && Number.isInteger(parsed.pid) && typeof parsed.pidSpace === "string" && (parsed.startedAt === undefined || typeof parsed.startedAt === "string") && Number.isFinite(parsed.staleAfterMs) && typeof parsed.at === "string";
   if (isOwnShape) return { kind: "mark", mark: parsed as TurnMark };
   return Number.isFinite(parsed.staleAfterMs) ? { kind: "other", staleAfterMs: Number(parsed.staleAfterMs), released: parsed.released === true } : { kind: "corrupt" };
 }
@@ -60,6 +61,20 @@ function isProcessAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+function startOf(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  } catch {
+    return undefined;
+  }
+}
+
+function isPidReused(mark: TurnMark): boolean {
+  const started = mark.startedAt === undefined ? undefined : startOf(mark.pid);
+  return started !== undefined && started !== mark.startedAt;
 }
 
 function ageOfFile(file: string): number {
@@ -77,7 +92,7 @@ function isFree(file: string, turn: Exclude<ReadTurn, { kind: "absent" }>): bool
   if (turn.mark.released === true) return true;
   if (ageOfFile(file) >= TURN_STALE_MS) return true;
   if (turn.mark.pidSpace !== ownPidSpace()) return ageOfFile(file) >= turn.mark.staleAfterMs;
-  return !isProcessAlive(turn.mark.pid);
+  return !isProcessAlive(turn.mark.pid) || isPidReused(turn.mark);
 }
 
 function generationFile(path: string, generation: number): string {
@@ -94,7 +109,7 @@ function generations(path: string): { generation: number; file: string }[] {
 
 function placeGeneration(path: string, generation: number): boolean {
   const written = `${path}.${ownToken}`;
-  writeFileSync(written, JSON.stringify({ shape: TURN_SHAPE, token: ownToken, pid: process.pid, pidSpace: ownPidSpace(), staleAfterMs: UNSEEN_HOLDER_STALE_MS, at: new Date().toISOString() } satisfies TurnMark));
+  writeFileSync(written, JSON.stringify({ shape: TURN_SHAPE, token: ownToken, pid: process.pid, pidSpace: ownPidSpace(), startedAt: startOf(process.pid), staleAfterMs: UNSEEN_HOLDER_STALE_MS, at: new Date().toISOString() } satisfies TurnMark));
   try {
     linkSync(written, generationFile(path, generation));
     return true;
