@@ -1,20 +1,25 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { execFileSync, spawn, writeAtomically } from "../../core/index.ts";
+import { execFileSync, spawn } from "../../core/index.ts";
+import { storeVersion } from "../../records/index.ts";
 import { MIRRORS_DIR } from "./recorded.ts";
 
 const MAX_SEGMENTS = 32;
-const LINES = "log.gz";
+const ANCESTRY_WALK = 10_000;
 const PACK = "pack";
+const PACK_SHAPE = "kept-pack-2";
 const INDEX_LENGTH_BYTES = 4;
+const UNUSED_SEGMENT_MS = 3 * 24 * 60 * 60 * 1000;
+const UNFINISHED_WRITE_MS = 60 * 60 * 1000;
+const LEGACY_SEGMENT = /^\.[0-9a-f]{12}\.(pack|log\.gz)$/;
 
-interface Manifest {
-  commit: string;
-  key: string;
-  segmentsNewestFirst: string[];
+interface Segment {
+  file: string;
+  top: string;
+  base: string | undefined;
 }
 
 export interface LogRead {
@@ -30,21 +35,6 @@ function gitText(root: string, args: readonly string[]): string | undefined {
   }
 }
 
-function isSegmentOf(name: string, extension: string, segment: unknown): segment is string {
-  return typeof segment === "string" && segment.startsWith(`${name}.`) && segment.endsWith(`.${extension}`) && /^\.[0-9a-f]{12}$/.test(segment.slice(name.length, -extension.length - 1));
-}
-
-function readManifest(path: string, name: string, extension: string): Manifest | undefined {
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Manifest>;
-    if (typeof parsed.commit !== "string" || !/^[0-9a-f]{40,64}$/.test(parsed.commit) || typeof parsed.key !== "string" || !Array.isArray(parsed.segmentsNewestFirst)) return undefined;
-    if (!parsed.segmentsNewestFirst.every((segment) => isSegmentOf(name, extension, segment))) return undefined;
-    return { commit: parsed.commit, key: parsed.key, segmentsNewestFirst: parsed.segmentsNewestFirst };
-  } catch {
-    return undefined;
-  }
-}
-
 function readText(path: string): string {
   try {
     return readFileSync(path, "utf8");
@@ -54,31 +44,105 @@ function readText(path: string): string {
 }
 
 function logShapeOf(root: string): string {
-  const [top, infoAttributes, shallow] = (gitText(root, ["rev-parse", "--show-toplevel", "--git-path", "info/attributes", "--git-path", "shallow"]) ?? "").split("\n");
-  const attributeFiles = top === undefined || top === "" ? [] : (gitText(top, ["ls-files", "-z", "--", ":(glob)**/.gitattributes"]) ?? "").split("\0").filter((file) => file !== "").map((file) => resolve(top, file));
-  const paths = infoAttributes === undefined ? attributeFiles : [...attributeFiles, resolve(root, infoAttributes)];
+  const [top, prefix, infoAttributes, shallow] = (gitText(root, ["rev-parse", "--show-toplevel", "--show-prefix", "--git-path", "info/attributes", "--git-path", "shallow"]) ?? "").split("\n");
+  const attributeFiles = top === undefined || top === "" ? [] : (gitText(top, ["ls-files", "-z", "--", ":(glob)**/.gitattributes"]) ?? "").split("\0").filter((file) => file !== "");
+  const attributes = attributeFiles.map((file) => `${file}\0${readText(resolve(top!, file))}`);
+  const infoText = infoAttributes === undefined ? "" : readText(resolve(root, infoAttributes));
   const config = gitText(root, ["config", "-z", "--get-regexp", "^(diff\\.|core\\.attributesfile$)"]) ?? "";
   const shallowEdge = shallow === undefined ? "" : readText(resolve(root, shallow));
-  return createHash("sha256").update([config, shallowEdge, ...paths.map((path) => `${path}\0${readText(path)}`)].join("\0")).digest("hex");
+  return createHash("sha256").update([prefix ?? "", config, shallowEdge, infoText, ...attributes].join("\0")).digest("hex");
 }
 
-function isSingleParentChain(root: string, kept: string, commit: string): boolean {
-  const listed = gitText(root, ["rev-list", "--parents", "--end-of-options", `${kept}..${commit}`]);
-  if (listed === undefined || listed === "") return false;
-  const rows = listed.split("\n").map((row) => row.split(" "));
-  if (rows.some((row) => row.length !== 2)) return false;
-  return rows[rows.length - 1]![1] === kept;
+function sharedDir(root: string): string | undefined {
+  const common = gitText(root, ["rev-parse", "--git-common-dir"]);
+  return common === undefined || common === "" ? undefined : join(resolve(root, common), "coherence", "mirrors");
 }
 
-function keepSegments(dir: string, name: string, manifestPath: string, next: Manifest | undefined): boolean {
+function segmentPattern(name: string, keyHash: string): RegExp {
+  return new RegExp(`^${name}\\.${keyHash}\\.([0-9a-f]{40,64})\\.([0-9a-f]{40,64}|root)\\.${PACK}$`);
+}
+
+function segmentsByTop(dir: string, pattern: RegExp): Map<string, Segment[]> {
+  const byTop = new Map<string, Segment[]>();
+  let files: string[];
   try {
-    if (next === undefined) rmSync(manifestPath, { force: true });
-    if (next !== undefined) writeAtomically(manifestPath, JSON.stringify(next));
-    const live = new Set(next?.segmentsNewestFirst ?? []);
-    for (const file of readdirSync(dir)) if ((isSegmentOf(name, LINES, file) || isSegmentOf(name, PACK, file)) && !live.has(file)) rmSync(join(dir, file), { force: true });
-    return true;
+    files = readdirSync(dir);
   } catch {
-    return false;
+    return byTop;
+  }
+  for (const file of files) {
+    const match = pattern.exec(file);
+    if (match === null) continue;
+    const segment = { file, top: match[1]!, base: match[2] === "root" ? undefined : match[2] };
+    byTop.set(segment.top, [...(byTop.get(segment.top) ?? []), segment]);
+  }
+  return byTop;
+}
+
+function singleParentAncestry(root: string, commit: string): Map<string, number> {
+  const listed = gitText(root, ["rev-list", "--parents", `--max-count=${ANCESTRY_WALK}`, "--end-of-options", commit]) ?? "";
+  const positions = new Map<string, number>();
+  for (const row of listed.split("\n")) {
+    const shas = row.split(" ");
+    if (shas[0] === undefined || shas[0] === "") break;
+    positions.set(shas[0], positions.size);
+    if (shas.length !== 2) break;
+  }
+  return positions;
+}
+
+function chainFrom(top: string, byTop: ReadonlyMap<string, Segment[]>, positions: ReadonlyMap<string, number>, room: number): Segment[] | undefined {
+  if (room === 0) return undefined;
+  const segments = byTop.get(top) ?? [];
+  const candidates = [...segments.filter((segment) => segment.base === undefined), ...segments.filter((segment) => segment.base !== undefined)];
+  for (const segment of candidates) {
+    if (segment.base === undefined) return [segment];
+    if ((positions.get(segment.base) ?? -1) <= positions.get(top)!) continue;
+    const older = chainFrom(segment.base, byTop, positions, room - 1);
+    if (older !== undefined) return [segment, ...older];
+  }
+  return undefined;
+}
+
+function adoptableChain(root: string, commit: string, byTop: ReadonlyMap<string, Segment[]>): Segment[] {
+  if (byTop.size === 0) return [];
+  const positions = singleParentAncestry(root, commit);
+  const newestKept = [...positions.keys()].find((sha) => byTop.has(sha));
+  return newestKept === undefined ? [] : (chainFrom(newestKept, byTop, positions, MAX_SEGMENTS - 1) ?? []);
+}
+
+function touch(path: string, now: Date): void {
+  try {
+    utimesSync(path, now, now);
+  } catch {
+    return;
+  }
+}
+
+function sweep(dir: string, name: string, now: number): void {
+  let files: string[];
+  try {
+    files = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const file of files) if (file.startsWith(`${name}.`)) removeOlderThan(join(dir, file), file.endsWith(".tmp") ? UNFINISHED_WRITE_MS : UNUSED_SEGMENT_MS, now);
+}
+
+function removeOlderThan(path: string, ageMs: number, now: number): void {
+  try {
+    if (now - statSync(path).mtimeMs >= ageMs) rmSync(path, { force: true });
+  } catch {
+    return;
+  }
+}
+
+function removeLegacy(root: string, name: string): void {
+  const dir = join(root, MIRRORS_DIR);
+  try {
+    for (const file of readdirSync(dir)) if (file === `${name}.json` || (file.startsWith(`${name}.`) && LEGACY_SEGMENT.test(file.slice(name.length)))) rmSync(join(dir, file), { force: true });
+  } catch {
+    return;
   }
 }
 
@@ -141,11 +205,18 @@ function isGroupIndex(entry: unknown): entry is [string, number, number] {
   return Array.isArray(entry) && entry.length === 3 && typeof entry[0] === "string" && Number.isSafeInteger(entry[1]) && Number.isSafeInteger(entry[2]);
 }
 
-function readPack<Row>(path: string, isRow: (row: unknown) => row is Row, onBrokenBlock: () => void): Pack<Row> | undefined {
+interface PackHeader {
+  key: string;
+  top: string;
+  base: string | null;
+}
+
+function readPack<Row>(path: string, header: PackHeader, isRow: (row: unknown) => row is Row): Pack<Row> | undefined {
   try {
     const bytes = readFileSync(path);
     const indexEnd = INDEX_LENGTH_BYTES + bytes.readUInt32BE(0);
-    const index = JSON.parse(gunzipSync(bytes.subarray(INDEX_LENGTH_BYTES, indexEnd)).toString("utf8")) as { rows?: unknown; tail?: unknown; groups?: unknown };
+    const index = JSON.parse(gunzipSync(bytes.subarray(INDEX_LENGTH_BYTES, indexEnd)).toString("utf8")) as Partial<PackHeader> & { rows?: unknown; tail?: unknown; groups?: unknown };
+    if (index.key !== header.key || index.top !== header.top || index.base !== header.base) return undefined;
     if (!Array.isArray(index.rows) || !index.rows.every(isRow) || (index.tail !== null && !Number.isSafeInteger(index.tail)) || !Array.isArray(index.groups) || !index.groups.every(isGroupIndex)) return undefined;
     const blocks = bytes.subarray(indexEnd);
     if (index.groups.reduce((end, [, offset, length]) => (offset === end ? end + length : Number.NaN), 0) !== blocks.length) return undefined;
@@ -161,10 +232,10 @@ function readPack<Row>(path: string, isRow: (row: unknown) => row is Row, onBrok
           const entries = JSON.parse(gunzipSync(block).toString("utf8")) as unknown;
           if (Array.isArray(entries)) return entries;
         } catch (error) {
-          onBrokenBlock();
+          rmSync(path, { force: true });
           throw error;
         }
-        onBrokenBlock();
+        rmSync(path, { force: true });
         throw new Error(`kept pack ${path} holds a block that is not a list`);
       },
     };
@@ -173,7 +244,7 @@ function readPack<Row>(path: string, isRow: (row: unknown) => row is Row, onBrok
   }
 }
 
-function writePack<Row>(dir: string, name: string, content: PackContent<Row>): string | undefined {
+function writePack<Row>(dir: string, file: string, header: PackHeader, content: PackContent<Row>): string | undefined {
   try {
     const blocks: Buffer[] = [];
     const groups: [string, number, number][] = [];
@@ -184,43 +255,44 @@ function writePack<Row>(dir: string, name: string, content: PackContent<Row>): s
       blocks.push(block);
       offset += block.length;
     }
-    const index = gzipSync(JSON.stringify({ rows: content.rows, tail: content.tail ?? null, groups }), { level: 1 });
+    const index = gzipSync(JSON.stringify({ ...header, rows: content.rows, tail: content.tail ?? null, groups }), { level: 1 });
     const indexLength = Buffer.alloc(INDEX_LENGTH_BYTES);
     indexLength.writeUInt32BE(index.length);
     mkdirSync(dir, { recursive: true });
-    const bytes = Buffer.concat([indexLength, index, ...blocks]);
-    const segment = `${name}.${createHash("sha256").update(bytes).digest("hex").slice(0, 12)}.${PACK}`;
-    const unfinished = join(dir, `${name}.${randomBytes(6).toString("hex")}.${PACK}`);
-    writeFileSync(unfinished, bytes);
-    renameSync(unfinished, join(dir, segment));
-    return segment;
+    const unfinished = join(dir, `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+    writeFileSync(unfinished, Buffer.concat([indexLength, index, ...blocks]));
+    renameSync(unfinished, join(dir, file));
+    return file;
   } catch {
     return undefined;
   }
 }
 
-export function keptPacks<Row>(root: string, name: string, options: readonly string[], rev: string, paths: readonly string[], key: string, isRow: (row: unknown) => row is Row): KeptPacks<Row> {
-  const dir = join(root, MIRRORS_DIR);
-  const manifestPath = join(dir, `${name}.json`);
+export function keptPacks<Row>(root: string, name: string, options: readonly string[], rev: string, paths: readonly string[], keyOf: () => string, isRow: (row: unknown) => row is Row): KeptPacks<Row> {
+  removeLegacy(root, name);
+  const dir = sharedDir(root);
   const commit = gitText(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
-  const fullKey = JSON.stringify({ options, paths, key, logShape: logShapeOf(root) });
-  const kept = commit === undefined ? undefined : readManifest(manifestPath, name, PACK);
-  const isChained = kept !== undefined && kept.key === fullKey && kept.segmentsNewestFirst.length < MAX_SEGMENTS && (kept.commit === commit || isSingleParentChain(root, kept.commit, commit!));
-  const opened = isChained ? kept.segmentsNewestFirst.map((segment) => readPack(join(dir, segment), isRow, () => rmSync(manifestPath, { force: true }))) : [];
-  const isUsable = isChained && opened.every((pack) => pack !== undefined);
-  const names = isUsable ? kept.segmentsNewestFirst : [];
+  if (dir === undefined || commit === undefined) return { fresh: gitLog(root, [...options, "--end-of-options", commit ?? rev, "--", ...paths]), packs: [], keep: () => undefined };
+  const fullKey = JSON.stringify({ options, paths, key: keyOf(), writer: storeVersion(root, PACK_SHAPE, ["readings/mirrors/kept-log.ts"]), logShape: logShapeOf(root) });
+  const keyHash = createHash("sha256").update(fullKey).digest("hex").slice(0, 16);
+  const chain = adoptableChain(root, commit, segmentsByTop(dir, segmentPattern(name, keyHash)));
+  const opened = chain.map((segment) => readPack(join(dir, segment.file), { key: fullKey, top: segment.top, base: segment.base ?? null }, isRow));
+  const isUsable = chain.length > 0 && opened.every((pack) => pack !== undefined);
+  const adopted = isUsable ? chain : [];
   const packs = isUsable ? (opened as Pack<Row>[]) : [];
-  const fresh = isUsable && kept.commit === commit ? undefined : gitLog(root, [...options, "--end-of-options", isUsable ? `${kept.commit}..${commit}` : (commit ?? rev), "--", ...paths]);
+  const adoptedTop = adopted[0]?.top;
+  const fresh = adoptedTop === commit ? undefined : gitLog(root, [...options, "--end-of-options", adoptedTop === undefined ? commit : `${adoptedTop}..${commit}`, "--", ...paths]);
   return {
     fresh,
     packs,
     keep(content, packsReached, isCut) {
-      const isFailed = fresh?.isFailed() === true;
-      const isEmpty = content.rows.length === 0 && content.tail === undefined;
-      const written = commit === undefined || isFailed || isEmpty ? undefined : writePack(dir, name, content);
-      const live = isCut ? names.slice(0, packsReached) : names;
-      const next = commit !== undefined && !isFailed && (isEmpty || written !== undefined) ? { commit, key: fullKey, segmentsNewestFirst: [...(written === undefined ? [] : [written]), ...live] } : undefined;
-      keepSegments(dir, name, manifestPath, next);
+      const now = new Date();
+      for (const segment of adopted) touch(join(dir, segment.file), now);
+      if (fresh !== undefined && !fresh.isFailed()) {
+        const base = adoptedTop === undefined || (isCut && packsReached === 0) ? null : adoptedTop;
+        writePack(dir, `${name}.${keyHash}.${commit}.${base ?? "root"}.${PACK}`, { key: fullKey, top: commit, base }, content);
+      }
+      sweep(dir, name, now.getTime());
     },
   };
 }
