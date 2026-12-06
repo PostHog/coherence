@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { forProject } from "../../plugins/languages.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { mirrorsCommand } from "./cli.ts";
 import { readMigrations } from "./migrations.ts";
 import { readCommits, readHistory, readMirrors } from "./mirrors.ts";
@@ -532,6 +534,9 @@ test("the history read after HEAD moves reads only the commits since the kept re
     assert.equal(kept("history").length, 2, "the history read joined the kept lines below the new ones");
     assert.equal(kept("migrations").length, 2, "the migration read joined the kept lines below the new ones");
     assert.ok(incremental.migrations.arrows.length > 0, "the fixture mines a migration");
+    assert.ok(kept("migrations").every((segment) => segment.endsWith(".pack")), "the migration read keeps each commit's import changes, not its log lines");
+    const ignoringA = { isIgnored: (file: string): boolean => file === "src/a.ts" };
+    const keptIgnoringA = await readMigrations(root, "HEAD", tracked, ignoringA);
     const keptBlobs = (): string[] => (JSON.parse(readFileSync(join(root, MIRRORS_DIR, "facts.json"), "utf8")) as { entries: { file: string; blob: string }[] }).entries.map((entry) => `${entry.file} ${entry.blob}`);
     const headBlobs = tracked.map((file) => `${file} ${git("rev-parse", `HEAD:${file}`).trim()}`);
     assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "each code file's facts are kept under its current blob");
@@ -541,6 +546,8 @@ test("the history read after HEAD moves reads only the commits since the kept re
     const diffsByFile = (file: string, commits: readonly { sha: string; files: ReadonlyMap<string, unknown> }[]): unknown[] => commits.flatMap((commit) => (commit.files.has(file) ? [{ sha: commit.sha, diff: commit.files.get(file) }] : []));
     const perFile = (history: Awaited<ReturnType<typeof readHistory>>): unknown[] => ["NOTES.md", ...tracked].map((file) => history.diffsOf(file).map(({ ordinal, diff }) => ({ sha: history.shaOf(ordinal), diff })));
     assert.deepEqual(incremental, await readFull());
+    rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+    assert.deepEqual(keptIgnoringA, await readMigrations(root, "HEAD", tracked, ignoringA), "a kept migration read applies the ignore rule it is given");
     const fullCommits = (await readCommits(root, "HEAD", ["node_modules", ".coherence"])).commits;
     assert.deepEqual(perFile(keptHistory), ["NOTES.md", ...tracked].map((file) => diffsByFile(file, fullCommits)), "the kept history gives each file's diffs as a full read does");
 
@@ -636,6 +643,38 @@ test("keeping a large history read adds no listener per write it waits on", asyn
     assert.deepEqual(warnings.map((warning) => warning.name), []);
   } finally {
     process.off("warning", onWarning);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a kept migration read reads in full when a project plugin changes which files a language takes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-file-rule-"));
+  try {
+    const git = gitIn(root);
+    git("init", "-q", "-b", "main");
+    const callers = ["src/a.ts", "src/b.ts", "src/c.ts"];
+    const tracked = ["src/lifecycle/work-meter.ts", ...callers];
+    write(root, ".gitignore", ".coherence\nplugins\ncoherence.config.json\n");
+    write(root, "src/lifecycle/work-meter.ts", 'import { spawnSync as raw } from "node:child_process";\nexport const spawnSync = raw;\n');
+    for (const caller of callers) write(root, caller, `import { spawnSync } from "node:child_process";\nexport const run = () => spawnSync("${caller}");\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", "spawn everywhere");
+    for (const caller of callers) {
+      write(root, caller, `import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("${caller}");\n`);
+      git("add", "-A");
+      git("commit", "-q", "-m", `migrate ${caller}`);
+    }
+    write(root, "coherence.config.json", JSON.stringify({ language: "typescript" }));
+    readEnforcementConfig(root);
+    await forProject(root, () => readMigrations(root, "HEAD", tracked));
+    write(root, "coherence.config.json", JSON.stringify({ language: "typescript", plugins: { svelte: "./plugins/svelte" } }));
+    write(root, "plugins/svelte/plugin.json", JSON.stringify({ name: "svelte", version: "0.1.0", pluginApi: 1, provides: { language: "typescript" }, module: "./index.ts", extensions: [".svelte"] }));
+    write(root, "plugins/svelte/index.ts", 'export default { adapter: ({ language }) => ({ language, ladder: { top: "reference-choked", because: "x", rungs: [] }, ready: async () => ({ ok: true }), resolve: async () => ({ ok: false, reason: "x" }), references: async () => [], visibility: async () => ({ enforced: false, visible: true, evidence: "x" }), testFilter: (v) => v, refute: async () => ({ seen: false, staged: [], account: "x" }), forget: async () => {}, close: async () => {} }) };\n');
+    readEnforcementConfig(root);
+    const kept = await forProject(root, () => readMigrations(root, "HEAD", tracked));
+    rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+    assert.deepEqual(kept, await forProject(root, () => readMigrations(root, "HEAD", tracked)));
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
