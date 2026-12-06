@@ -17,7 +17,7 @@ export interface AtomicWriteOptions {
 }
 
 /** Write `text` to `path` whole or not at all: a reader never sees half a file, and two writers never share a temporary file. */
-export function writeAtomically(path: string, text: string, options?: AtomicWriteOptions): void {
+export function writeAtomically(path: string, text: string | Uint8Array, options?: AtomicWriteOptions): void {
   mkdirSync(dirname(path), options?.dirMode === undefined ? { recursive: true } : { recursive: true, mode: options.dirMode });
   const temporary = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
