@@ -1,7 +1,7 @@
 import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
-import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createGunzip, createGzip } from "node:zlib";
 import { execFileSync, spawn, writeAtomically } from "../../core/index.ts";
@@ -41,6 +41,22 @@ function readManifest(path: string, name: string): Manifest | undefined {
   } catch {
     return undefined;
   }
+}
+
+function readText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function diffShapeOf(root: string): string {
+  const [top, infoAttributes] = (gitText(root, ["rev-parse", "--show-toplevel", "--git-path", "info/attributes"]) ?? "").split("\n");
+  const attributeFiles = top === undefined || top === "" ? [] : (gitText(top, ["ls-files", "-z", "--", ":(glob)**/.gitattributes"]) ?? "").split("\0").filter((file) => file !== "").map((file) => resolve(top, file));
+  const paths = infoAttributes === undefined ? attributeFiles : [...attributeFiles, resolve(root, infoAttributes)];
+  const config = gitText(root, ["config", "-z", "--get-regexp", "^(diff\\.|core\\.attributesfile$)"]) ?? "";
+  return createHash("sha256").update([config, ...paths.map((path) => `${path}\0${readText(path)}`)].join("\0")).digest("hex");
 }
 
 function isSingleParentChain(root: string, kept: string, commit: string): boolean {
@@ -122,12 +138,12 @@ function keepSegments(dir: string, name: string, manifestPath: string, next: Man
 export function keptLog(root: string, name: string, options: readonly string[], rev: string, paths: readonly string[], key: string): LogRead {
   const dir = join(root, MIRRORS_DIR);
   const manifestPath = join(dir, `${name}.json`);
-  const fullKey = JSON.stringify({ options, paths, key });
   let error: Error | undefined;
   let code: number | null = 0;
 
   async function* lines(): AsyncGenerator<string> {
     const commit = gitText(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
+    const fullKey = JSON.stringify({ options, paths, key, diffShape: diffShapeOf(root) });
     const kept = commit === undefined ? undefined : readManifest(manifestPath, name);
     const isChained = kept !== undefined && kept.key === fullKey && kept.segmentsNewestFirst.length < MAX_SEGMENTS && (kept.commit === commit || isSingleParentChain(root, kept.commit, commit!));
     const fds = isChained ? openSegments(dir, kept.segmentsNewestFirst) : undefined;

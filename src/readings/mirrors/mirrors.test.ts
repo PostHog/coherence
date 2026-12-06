@@ -557,6 +557,21 @@ function notesRepo(prefix: string, commits: number): { root: string; git: (...ar
   return { root, git };
 }
 
+test("a history read after HEAD moves reads in full when the attributes that shape git diffs change", async () => {
+  const { root, git } = notesRepo("coherence-kept-attributes-", 3);
+  try {
+    await readCommits(root, "HEAD", []);
+    write(root, ".gitattributes", "*.md -diff\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "md is binary");
+    const afterAttributes = await readCommits(root, "HEAD", []);
+    rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+    assert.deepEqual(afterAttributes, await readCommits(root, "HEAD", []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a history read whose git dies from a signal keeps nothing", async () => {
   const { root } = notesRepo("coherence-kept-killed-", 6);
   const shim = mkdtempSync(join(tmpdir(), "coherence-kept-shim-"));
