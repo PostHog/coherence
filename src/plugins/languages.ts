@@ -646,6 +646,12 @@ export function syntaxOf<S extends SyntaxSlot>(language: string, slot: S): Synta
   );
 }
 
+export function isBundledSlot(language: string, slot: SyntaxSlot): boolean {
+  if (fills(swapsNow().get(language), slot)) return false;
+  if (extendersOf(language).some((plugin) => fills(plugin, slot))) return false;
+  return fills(bundledProvider(language), slot);
+}
+
 /** Whether a plugin fills a slot: its manifest names an export for it. */
 function fills(plugin: LoadedPlugin | undefined, slot: SyntaxSlot): boolean {
   return plugin?.manifest.syntax?.[slot] !== undefined;
