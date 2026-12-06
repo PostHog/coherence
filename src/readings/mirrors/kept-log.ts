@@ -2,7 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, uti
 import { createHash, randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { crc32, gunzipSync, gzipSync } from "node:zlib";
 import { execFileSync, spawn } from "../../core/index.ts";
 import { storeVersion } from "../../records/index.ts";
 import { MIRRORS_DIR } from "./recorded.ts";
@@ -10,7 +10,7 @@ import { MIRRORS_DIR } from "./recorded.ts";
 const MAX_SEGMENTS = 32;
 const ANCESTRY_WALK = 10_000;
 const PACK = "pack";
-const PACK_SHAPE = "kept-pack-3";
+const PACK_SHAPE = "kept-pack-4";
 const INDEX_LENGTH_BYTES = 4;
 const UNUSED_SEGMENT_MS = 3 * 24 * 60 * 60 * 1000;
 const UNFINISHED_WRITE_MS = 60 * 60 * 1000;
@@ -226,8 +226,8 @@ function gitLog(root: string, args: readonly string[], input?: string): GitLog {
   return { lines: lines(), ended: () => (error === undefined ? { code } : { error, code }), isFailed: () => error !== undefined || (hasLogEnded && code !== 0) };
 }
 
-function isGroupIndex(entry: unknown): entry is [string, number, number] {
-  return Array.isArray(entry) && entry.length === 3 && typeof entry[0] === "string" && Number.isSafeInteger(entry[1]) && Number.isSafeInteger(entry[2]);
+function isGroupIndex(entry: unknown): entry is [string, number, number, number] {
+  return Array.isArray(entry) && entry.length === 4 && typeof entry[0] === "string" && Number.isSafeInteger(entry[1]) && Number.isSafeInteger(entry[2]) && Number.isSafeInteger(entry[3]);
 }
 
 interface PackHeader {
@@ -247,6 +247,7 @@ function readPack<Row>(path: string, header: PackHeader, isRow: (row: unknown) =
     if (order !== null && !(Array.isArray(order) && order.every((sha) => typeof sha === "string"))) return undefined;
     const blocks = bytes.subarray(indexEnd);
     if (index.groups.reduce((end, [, offset, length]) => (offset === end ? end + length : Number.NaN), 0) !== blocks.length) return undefined;
+    if (!index.groups.every(([, offset, length, checksum]) => crc32(blocks.subarray(offset, offset + length)) === checksum)) return undefined;
     const groups = new Map(index.groups.map(([name, offset, length]) => [name, blocks.subarray(offset, offset + length)]));
     return {
       rows: index.rows,
@@ -275,11 +276,11 @@ function readPack<Row>(path: string, header: PackHeader, isRow: (row: unknown) =
 function writePack<Row>(dir: string, file: string, header: PackHeader, content: PackContent<Row>): string | undefined {
   try {
     const blocks: Buffer[] = [];
-    const groups: [string, number, number][] = [];
+    const groups: [string, number, number, number][] = [];
     let offset = 0;
     for (const [group, entries] of content.groups) {
       const block = gzipSync(JSON.stringify(entries), { level: 1 });
-      groups.push([group, offset, block.length]);
+      groups.push([group, offset, block.length, crc32(block)]);
       blocks.push(block);
       offset += block.length;
     }
