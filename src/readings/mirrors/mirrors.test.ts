@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -556,6 +556,27 @@ function notesRepo(prefix: string, commits: number): { root: string; git: (...ar
   }
   return { root, git };
 }
+
+test("a history read whose git dies from a signal keeps nothing", async () => {
+  const { root } = notesRepo("coherence-kept-killed-", 6);
+  const shim = mkdtempSync(join(tmpdir(), "coherence-kept-shim-"));
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const path = process.env.PATH;
+  try {
+    write(shim, "git", `#!/bin/sh\nif [ "$1" = log ]; then "${realGit}" "$@" | head -n 5; kill -9 $$; fi\nexec "${realGit}" "$@"\n`);
+    chmodSync(join(shim, "git"), 0o755);
+    process.env.PATH = `${shim}:${path}`;
+    await readCommits(root, "HEAD", []);
+    process.env.PATH = path;
+    const afterKill = await readCommits(root, "HEAD", []);
+    rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+    assert.deepEqual(afterKill, await readCommits(root, "HEAD", []));
+  } finally {
+    process.env.PATH = path;
+    rmSync(root, { recursive: true, force: true });
+    rmSync(shim, { recursive: true, force: true });
+  }
+});
 
 test("keeping a large history read adds no listener per write it waits on", async () => {
   const { root, git } = notesRepo("coherence-kept-drain-", 1);

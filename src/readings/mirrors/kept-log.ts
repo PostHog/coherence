@@ -136,6 +136,7 @@ export function keptLog(root: string, name: string, options: readonly string[], 
     const isUpToDate = fds !== undefined && kept!.commit === commit;
     let writer: SegmentWriter | undefined;
     let ranOut = false;
+    let hasLogEnded = false;
     try {
       if (!isUpToDate) {
         writer = commit === undefined ? undefined : openSegment(dir, name);
@@ -160,6 +161,7 @@ export function keptLog(root: string, name: string, options: readonly string[], 
             await writer?.write(line);
             yield line;
           }
+          hasLogEnded = true;
         } finally {
           stream.close();
           if (!exited) child.kill();
@@ -182,7 +184,7 @@ export function keptLog(root: string, name: string, options: readonly string[], 
     } finally {
       for (const fd of (fds ?? []).slice(reached.length)) closeSync(fd);
       const isWritten = writer === undefined || (await writer.close());
-      const isFailed = error !== undefined || (code !== 0 && code !== null);
+      const isFailed = error !== undefined || (hasLogEnded && code !== 0);
       const next = commit !== undefined && !isFailed && isWritten ? { commit, key: fullKey, segmentsNewestFirst: [...(writer === undefined ? [] : [writer.name]), ...(ranOut ? segments : reached)] } : undefined;
       keepSegments(dir, name, manifestPath, next);
     }
