@@ -7,6 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { mirrorsCommand } from "./cli.ts";
+import { readMigrations } from "./migrations.ts";
 import { readCommits, readMirrors } from "./mirrors.ts";
 import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model.ts";
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
@@ -491,6 +492,54 @@ test("the history is read as a stream within bounds: newest first, stopping at a
     const giant = await readCommits(root, "HEAD", [], { commits: 1000, lines: 10 });
     assert.equal(giant.commits.length, 0, "a single commit exceeding the line bound alone is dropped mid-stream");
     assert.equal(giant.truncated, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the history read after HEAD moves reads only the commits since the kept reading and gives what a full read gives", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-history-"));
+  try {
+    const git = gitIn(root);
+    git("init", "-q", "-b", "main");
+    const callers = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+    const tracked = ["src/lifecycle/work-meter.ts", ...callers];
+    write(root, "src/lifecycle/work-meter.ts", 'import { spawnSync as raw } from "node:child_process";\nexport const spawnSync = raw;\n');
+    for (const caller of callers) write(root, caller, `import { spawnSync } from "node:child_process";\nexport const run = () => spawnSync("${caller}");\n`);
+    write(root, "NOTES.md", "- start\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "spawn everywhere");
+    const migrate = (caller: string): void => {
+      write(root, caller, `import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("${caller}");\n`);
+      write(root, "NOTES.md", `${readFileSync(join(root, "NOTES.md"), "utf8")}- ${caller}\n`);
+      git("add", "-A");
+      git("commit", "-q", "-m", `migrate ${caller}`);
+    };
+    const kept = (name: string): string[] => (JSON.parse(readFileSync(join(root, MIRRORS_DIR, `${name}.json`), "utf8")) as { segmentsNewestFirst: string[] }).segmentsNewestFirst;
+    const readBoth = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", []), migrations: await readMigrations(root, "HEAD", tracked) });
+    const readFull = async (): Promise<unknown> => {
+      rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+      return readBoth();
+    };
+
+    migrate("src/a.ts");
+    migrate("src/b.ts");
+    await readBoth();
+    migrate("src/c.ts");
+    migrate("src/d.ts");
+    const incremental = (await readBoth()) as { migrations: { arrows: unknown[] } };
+    assert.equal(kept("history").length, 2, "the history read joined the kept lines below the new ones");
+    assert.equal(kept("migrations").length, 2, "the migration read joined the kept lines below the new ones");
+    assert.ok(incremental.migrations.arrows.length > 0, "the fixture mines a migration");
+    assert.deepEqual(incremental, await readFull());
+
+    await readBoth();
+    write(root, "src/d.ts", 'import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("rewritten");\n');
+    git("add", "-A");
+    git("commit", "-q", "--amend", "-m", "migrate src/d.ts again");
+    const afterRewrite = await readBoth();
+    assert.equal(kept("history").length, 1, "a kept commit no longer below HEAD is read in full");
+    assert.deepEqual(afterRewrite, await readFull());
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
