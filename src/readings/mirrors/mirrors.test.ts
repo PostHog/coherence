@@ -838,7 +838,7 @@ test("a pull of a merge whose branch holds a commit past the window's line bound
   }
 });
 
-test("kept history segments live in the repository's git folder, shared by its worktrees, and every reading after a rebase, an amend, a merge, a new worktree or many moves gives what a full read gives", async () => {
+test("kept history segments live in the repository's git folder, shared by its worktrees, and every reading after a rebase, an amend, a merge or a new worktree gives what a full read gives", async () => {
   const { root, git } = notesRepo("coherence-kept-shared-", 3);
   const worktree = `${root}-worktree`;
   try {
@@ -883,18 +883,29 @@ test("kept history segments live in the repository's git folder, shared by its w
     await readAndCompare(worktree, "a new worktree");
     assert.equal(segmentsOf(root, "history").length, keptBefore, "a new worktree at a kept commit reads nothing new");
 
+  } finally {
+    rmSync(worktree, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("each of many moves reads only its own commit until the chain of kept history segments is full, then reads in full, so a reading opens at most 32 segments and gives what a full read gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-moves-", 3);
+  try {
+    const head = (): string => git("rev-parse", "HEAD").trim();
+    const baseAt = (sha: string): string | undefined => segmentsOf(root, "history").find((segment) => segment.top === sha)?.base;
+    await readCommits(root, "HEAD", []);
     for (let move = 0; move < 40; move++) {
       const previous = head();
       git("commit", "-q", "--allow-empty", "-m", `move ${move}`);
       await readCommits(root, "HEAD", []);
       assert.ok([previous, "root"].includes(baseAt(head())!), `move ${move} reads only its own commit, or in full once the chain is full`);
     }
-    await readAndCompare(root, "the 41st move");
+    assert.deepEqual(await readCommits(root, "HEAD", []), await readWithNothingKept(root, () => readCommits(root, "HEAD", [])), "the 41st move");
     let hops = 0;
     for (let top: string | undefined = head(); top !== undefined && top !== "root"; top = baseAt(top)) hops++;
     assert.ok(hops <= 32, `a reading opens at most 32 segments, not ${hops}`);
   } finally {
-    rmSync(worktree, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
 });
