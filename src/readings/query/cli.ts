@@ -58,14 +58,19 @@ interface Parsed {
   /** The interface reading's budget flags (structure), by BUDGET_FLAG_NAMES. */
   budget: Map<string, string>;
   warmOnly: boolean;
+  background: boolean;
 }
 
 
 function parse(argv: string[]): Parsed {
-  const parsed: Parsed = { positionals: [], session: undefined, root: undefined, budget: new Map(), warmOnly: false };
+  const parsed: Parsed = { positionals: [], session: undefined, root: undefined, budget: new Map(), warmOnly: false, background: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     const flag = arg.startsWith("--") ? arg.slice(2).split("=")[0]! : "";
+    if (arg === "--background") {
+      parsed.background = true;
+      continue;
+    }
     if (arg === "--session" || arg === "--root") {
       const value = argv[i + 1];
       if (value === undefined) throw new Error(`${arg} needs a value`);
@@ -139,6 +144,10 @@ export async function queryCommand(argv: string[], io: Io, deps: QueryDependenci
   if (typeof budget === "string") {
     io.err(`query: ${budget}\n${QUERY_USAGE}`);
     return 64;
+  }
+  if (question === "structure" && parsed.background) {
+    await (deps.interfaces !== undefined ? deps.interfaces(root, undefined, { budget }) : readStructure(root, budget, parsed.warmOnly));
+    return 0;
   }
   // The page embeds a bounded window of runs and journal records; an answer reads every one.
   const { state } = await buildScopePage({
