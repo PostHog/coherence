@@ -103,6 +103,17 @@ function factsWanted(dir: string, segments: readonly string[], header: string, w
   return found;
 }
 
+function linesOutside(dir: string, segments: readonly string[], header: string, keys: ReadonlySet<string>): string[] {
+  const lineByKey = new Map<string, string>();
+  for (const segment of segments) {
+    for (const line of linesOf(join(dir, segment), header)) {
+      const key = line.slice(0, Math.max(0, line.indexOf("\t")));
+      if (key !== "" && !keys.has(key) && !lineByKey.has(key)) lineByKey.set(key, line);
+    }
+  }
+  return [...lineByKey.values()];
+}
+
 function writeSegment(dir: string, prefix: string, header: string, lines: readonly string[]): string | undefined {
   const content = `${header}\n${lines.join("\n")}\n`;
   const file = `${prefix}${hashOf(content)}.jsonl`;
@@ -160,7 +171,11 @@ export function factsCache(root: string, wanted: readonly FactsKey[]): FactsCach
       }
       const merged = writeSegment(dir, prefix, header, [...fresh.values(), ...[...used].map(([key, entry]) => `${key}\t${JSON.stringify(entry.facts)}`)]);
       if (merged === undefined) return;
-      for (const segment of supplying) if (segment !== merged) rmSync(join(dir, segment), { force: true });
+      const mergedKeys = new Set([...fresh.keys(), ...used.keys()]);
+      const replaced = [...supplying].filter((segment) => segment !== merged);
+      const leftover = linesOutside(dir, replaced, header, mergedKeys);
+      if (leftover.length > 0 && writeSegment(dir, prefix, header, leftover) === undefined) return;
+      for (const segment of replaced) rmSync(join(dir, segment), { force: true });
     },
   };
 }

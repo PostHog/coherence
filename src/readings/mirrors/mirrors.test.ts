@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -943,9 +943,9 @@ test("a history read removes kept segments nobody read for three days and unfini
   }
 });
 
-test("each code file's extracted facts are kept once in the repository's git folder: a new worktree extracts none, a segment whose header names other code is passed over, a segment is kept while readings use it and removed only by one that read it, many moves leave few segments to read, and every reading gives what a reading with nothing kept gives", async () => {
+test("each code file's extracted facts are kept once in the repository's git folder: a new worktree extracts none, a segment whose header names other code is passed over, a segment is kept while readings use it and removed only by one that read it, many moves leave few segments to read without losing rows other worktrees read, and every reading gives what a reading with nothing kept gives", async () => {
   const files: Record<string, string> = {};
-  for (let index = 0; index < 6; index++) files[`src/part${index}.ts`] = `export const PART_${index} = ["alpha", "beta", "gamma", "delta"];\nexport const LABEL_${index} = "part ${index}";\n`;
+  for (let index = 0; index < 12; index++) files[`src/part${index}.ts`] = `export const PART_${index} = ["alpha", "beta", "gamma", "delta"];\nexport const LABEL_${index} = "part ${index}";\n`;
   const root = repositoryOf(files);
   const worktree = `${root}-worktree`;
   const git = gitIn(root);
@@ -981,9 +981,10 @@ test("each code file's extracted facts are kept once in the repository's git fol
     assert.deepEqual(factsSegmentsOf(root), keptBefore, "a segment a reading used is kept, however long it sat unused before");
     const otherWorktrees = join(sharedSegmentsOf(root), segment!.replace(/\.[0-9a-f]{16}\.jsonl$/, ".1111111111111111.jsonl"));
     writeFileSync(otherWorktrees, `${readFileSync(join(sharedSegmentsOf(root), kept!), "utf8").split("\n")[0]}\n${JSON.stringify(["src/elsewhere.ts", "0".repeat(40), false])}\t{}\n`);
+    appendFileSync(join(sharedSegmentsOf(root), kept!), `${JSON.stringify(["src/sibling.ts", "2".repeat(40), false])}\t{}\n`);
 
-    for (let move = 0; move < 12; move++) {
-      write(root, `src/part${move % 6}.ts`, `export const PART_${move % 6} = ["alpha", "beta", "gamma", "move${move}"];\n`);
+    for (let move = 0; move < 40; move++) {
+      write(root, `src/part${move % 8}.ts`, `export const PART_${move % 8} = ["alpha", "beta", "gamma", "move${move}"];\n`);
       git("commit", "-qam", `move ${move}`);
       await readMirrors(root, { history: false });
     }
@@ -991,7 +992,9 @@ test("each code file's extracted facts are kept once in the repository's git fol
     await readMirrors(root, { history: false });
     const readLast = factsSegmentsOf(root).filter((file) => statSync(join(sharedSegmentsOf(root), file)).mtimeMs >= lastReadingAt);
     assert.ok(readLast.length <= 8, `a reading after many moves reads few facts segments (${readLast.length})`);
+    assert.ok(factsSegmentsOf(root).length <= 8, `many moves leave few facts segments to scan (${factsSegmentsOf(root).length})`);
     assert.ok(existsSync(otherWorktrees), "a reading never removes a segment it did not read");
+    assert.ok(factsKeptIn(root).some(([file]) => file === "src/sibling.ts"), "a reading that merges segments keeps the rows other worktrees read from them");
     await readAndCompare(root, "after many moves");
   } finally {
     if (existsSync(worktree)) git("worktree", "remove", "--force", worktree);
