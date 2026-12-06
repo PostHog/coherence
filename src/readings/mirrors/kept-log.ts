@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -188,8 +188,11 @@ function writePack<Row>(dir: string, name: string, content: PackContent<Row>): s
     const indexLength = Buffer.alloc(INDEX_LENGTH_BYTES);
     indexLength.writeUInt32BE(index.length);
     mkdirSync(dir, { recursive: true });
-    const segment = `${name}.${randomBytes(6).toString("hex")}.${PACK}`;
-    writeFileSync(join(dir, segment), Buffer.concat([indexLength, index, ...blocks]));
+    const bytes = Buffer.concat([indexLength, index, ...blocks]);
+    const segment = `${name}.${createHash("sha256").update(bytes).digest("hex").slice(0, 12)}.${PACK}`;
+    const unfinished = join(dir, `${name}.${randomBytes(6).toString("hex")}.${PACK}`);
+    writeFileSync(unfinished, bytes);
+    renameSync(unfinished, join(dir, segment));
     return segment;
   } catch {
     return undefined;
