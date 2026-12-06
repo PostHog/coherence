@@ -1,16 +1,14 @@
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import { writeAtomically } from "../../core/index.ts";
 import { mirrorsRuleFiles } from "../../plugins/languages.ts";
 import { storeVersion } from "../../records/index.ts";
 import { sharedDir, sweep, touch } from "./kept-log.ts";
 import type { FileMirrorFacts } from "./plugin-types.ts";
-import { MIRRORS_DIR } from "./recorded.ts";
 
-const FACTS_SHAPE = "mirror-facts-3";
+const FACTS_SHAPE = "mirror-facts-4";
 const FACTS = "facts";
 const MAX_FACTS_SEGMENTS = 8;
 
@@ -62,67 +60,11 @@ function segmentsNewestFirst(dir: string, prefix: string): string[] {
   }
 }
 
-const READ_CHUNK_BYTES = 1 << 20;
-
-function* fileLines(path: string): Generator<string> {
-  let descriptor: number | undefined;
+function segmentLines(path: string): string[] {
   try {
-    descriptor = openSync(path, "r");
-    const decoder = new StringDecoder("utf8");
-    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
-    let pending = "";
-    for (let bytesRead = readSync(descriptor, chunk); bytesRead > 0; bytesRead = readSync(descriptor, chunk)) {
-      const lines = (pending + decoder.write(chunk.subarray(0, bytesRead))).split("\n");
-      pending = lines.pop() ?? "";
-      yield* lines;
-    }
-    yield pending + decoder.end();
+    return readFileSync(path, "utf8").split("\n");
   } catch {
-    return;
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-  }
-}
-
-function* linesOf(path: string, header: string): Generator<string> {
-  const lines = fileLines(path);
-  if (lines.next().value === header) yield* lines;
-  lines.return(undefined);
-}
-
-function factsWanted(dir: string, segments: readonly string[], header: string, wanted: ReadonlySet<string>): Map<string, KeptFacts> {
-  const found = new Map<string, KeptFacts>();
-  for (const segment of segments) {
-    if (found.size === wanted.size) break;
-    for (const line of linesOf(join(dir, segment), header)) {
-      const key = line.slice(0, Math.max(0, line.indexOf("\t")));
-      const facts = wanted.has(key) && !found.has(key) ? parsedFacts(line) : undefined;
-      if (facts !== undefined) found.set(key, { segment, facts });
-      if (found.size === wanted.size) break;
-    }
-  }
-  return found;
-}
-
-function linesOutside(dir: string, segments: readonly string[], header: string, keys: ReadonlySet<string>): string[] {
-  const lineByKey = new Map<string, string>();
-  for (const segment of segments) {
-    for (const line of linesOf(join(dir, segment), header)) {
-      const key = line.slice(0, Math.max(0, line.indexOf("\t")));
-      if (key !== "" && !keys.has(key) && !lineByKey.has(key)) lineByKey.set(key, line);
-    }
-  }
-  return [...lineByKey.values()];
-}
-
-function writeSegment(dir: string, prefix: string, header: string, lines: readonly string[]): string | undefined {
-  const content = `${header}\n${lines.join("\n")}\n`;
-  const file = `${prefix}${hashOf(content)}.jsonl`;
-  try {
-    writeAtomically(join(dir, file), content);
-    return file;
-  } catch {
-    return undefined;
+    return [];
   }
 }
 
@@ -135,13 +77,53 @@ function parsedFacts(line: string): FileMirrorFacts | undefined {
   }
 }
 
+function factsWanted(dir: string, segments: readonly string[], wanted: ReadonlySet<string>): Map<string, KeptFacts> {
+  const found = new Map<string, KeptFacts>();
+  for (const segment of segments) {
+    if (found.size === wanted.size) break;
+    for (const line of segmentLines(join(dir, segment))) {
+      const tab = line.indexOf("\t");
+      if (tab <= 0) continue;
+      const key = line.slice(0, tab);
+      if (!wanted.has(key) || found.has(key)) continue;
+      const facts = parsedFacts(line);
+      if (facts !== undefined) found.set(key, { segment, facts });
+      if (found.size === wanted.size) break;
+    }
+  }
+  return found;
+}
+
+function linesOutside(dir: string, segments: readonly string[], keys: ReadonlySet<string>): string[] {
+  const lineByKey = new Map<string, string>();
+  for (const segment of segments) {
+    for (const line of segmentLines(join(dir, segment))) {
+      const tab = line.indexOf("\t");
+      if (tab <= 0) continue;
+      const key = line.slice(0, tab);
+      if (!keys.has(key) && !lineByKey.has(key)) lineByKey.set(key, line);
+    }
+  }
+  return [...lineByKey.values()];
+}
+
+function writeSegment(dir: string, prefix: string, lines: readonly string[]): string | undefined {
+  const content = `${lines.join("\n")}\n`;
+  const file = `${prefix}${hashOf(content)}.jsonl`;
+  try {
+    writeAtomically(join(dir, file), content);
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
 export function factsCache(root: string, wanted: readonly FactsKey[]): FactsCache {
   const dir = sharedDir(root);
   const version = `${storeVersion(root, FACTS_SHAPE, mirrorsRuleFiles(root))}+typescript@${compilerVersion()}`;
-  const header = JSON.stringify({ shape: FACTS_SHAPE, version });
   const prefix = `${FACTS}.${hashOf(version)}.`;
   const segments = dir === undefined ? [] : segmentsNewestFirst(dir, prefix);
-  const kept = dir === undefined ? new Map<string, KeptFacts>() : factsWanted(dir, segments, header, new Set(wanted.map(({ file, blob, isTest }) => keyOf(file, blob, isTest))));
+  const kept = dir === undefined ? new Map<string, KeptFacts>() : factsWanted(dir, segments, new Set(wanted.map(({ file, blob, isTest }) => keyOf(file, blob, isTest))));
   const used = new Map<string, KeptFacts>();
   const fresh = new Map<string, string>();
   return {
@@ -157,22 +139,21 @@ export function factsCache(root: string, wanted: readonly FactsKey[]): FactsCach
       fresh.set(key, `${key}\t${JSON.stringify(facts)}`);
     },
     save() {
-      rmSync(join(root, MIRRORS_DIR, "facts.json"), { force: true });
       if (dir === undefined) return;
       const supplying = new Set([...used.values()].map((entry) => entry.segment));
       const now = new Date();
       for (const segment of supplying) touch(join(dir, segment), now);
       sweep(dir, FACTS, now.getTime());
       if (supplying.size + (fresh.size > 0 ? 1 : 0) <= MAX_FACTS_SEGMENTS) {
-        if (fresh.size > 0) writeSegment(dir, prefix, header, [...fresh.values()]);
+        if (fresh.size > 0) writeSegment(dir, prefix, [...fresh.values()]);
         return;
       }
-      const merged = writeSegment(dir, prefix, header, [...fresh.values(), ...[...used].map(([key, entry]) => `${key}\t${JSON.stringify(entry.facts)}`)]);
+      const merged = writeSegment(dir, prefix, [...fresh.values(), ...[...used].map(([key, entry]) => `${key}\t${JSON.stringify(entry.facts)}`)]);
       if (merged === undefined) return;
       const mergedKeys = new Set([...fresh.keys(), ...used.keys()]);
       const replaced = [...supplying].filter((segment) => segment !== merged);
-      const leftover = linesOutside(dir, replaced, header, mergedKeys);
-      if (leftover.length > 0 && writeSegment(dir, prefix, header, leftover) === undefined) return;
+      const leftover = linesOutside(dir, replaced, mergedKeys);
+      if (leftover.length > 0 && writeSegment(dir, prefix, leftover) === undefined) return;
       for (const segment of replaced) rmSync(join(dir, segment), { force: true });
     },
   };

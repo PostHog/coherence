@@ -134,16 +134,6 @@ counts. `--base` reads another revision under the same rules and says what the
 code changed apart from what config reclassified and what the rules changed. No
 hook takes the reading: the session start and the stop start one in the
 background, and orient names the last one kept, labeled with its commit.
-The history and migration passes keep what they read as gzipped segments in
-the repository's git folder, under `coherence/mirrors`, shared by its worktrees
-(about 45 MB on a 5,000-commit repository). A reading asks git only for the
-commits since the newest kept commit on HEAD's first-parent line, so a move,
-an amend, a rebase, a merge or a new worktree reads only what is new; past a
-merge it takes the history's order from one git walk without patches. A change
-to `.gitattributes` or the diff config, or a deepened shallow clone, reads the
-history in full again. Each code file's extracted facts are
-kept there too, under its blob, so a new worktree extracts only the files that
-differ. A segment no reading used for 3 days is removed.
 
 ## Work orders
 

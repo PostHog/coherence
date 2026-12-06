@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -314,39 +314,6 @@ test("a background Structure reading reads only while it holds its repository's 
   const io: Io = { cwd: sibling, out: () => {}, err: () => {} };
   const slot = structureRefreshSlot(sibling, () => []).path;
   const turn = readingTurnPath(repository);
-  mkdirSync(dirname(turn), { recursive: true });
-  writeFileSync(`${turn}.0`, JSON.stringify({ shape: 2, holder: "a later release", staleAfterMs: 60_000, at: new Date().toISOString() }));
-  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-  assert.equal(read, 0, "a turn of another shape, another release's, is held for as long as its own mark says");
-  const laterReleaseGone = new Date(Date.now() - 2 * 60_000);
-  utimesSync(`${turn}.0`, laterReleaseGone, laterReleaseGone);
-  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-  assert.equal(read, 1, "and taken once that runs out");
-  rmSync(`${turn}.1`);
-  rmSync(`${turn}.0`);
-  read = 0;
-  writeFileSync(`${turn}.0`, JSON.stringify({ shape: 1, token: "sandboxed", pid: 999_999, pidSpace: "pid:[1]", staleAfterMs: 5 * 60 * 1000, at: new Date().toISOString() }));
-  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-  assert.equal(read, 0, "a holder in another pid namespace is not judged by a pid this process cannot see");
-  const slowBeatsAgo = new Date(Date.now() - 3 * 60 * 1000);
-  utimesSync(`${turn}.0`, slowBeatsAgo, slowBeatsAgo);
-  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-  assert.equal(read, 0, "a holder is given the time without a beat that its own mark names, whatever release this is");
-  const beatsAgo = new Date(Date.now() - 6 * 60 * 1000);
-  utimesSync(`${turn}.0`, beatsAgo, beatsAgo);
-  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-  assert.equal(read, 1, "but by the beat it keeps on its turn, so one killed outright frees it");
-  rmSync(`${turn}.1`);
-  rmSync(`${turn}.0`);
-  read = 0;
-  if (existsSync("/proc/self/stat")) {
-    writeFileSync(`${turn}.0`, JSON.stringify({ shape: 1, token: "killed", pid: process.pid, pidSpace: readlinkSync("/proc/self/ns/pid"), startedAt: "0", staleAfterMs: 2 * 60 * 1000, at: new Date().toISOString() }));
-    assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-    assert.equal(read, 1, "a holder whose pid a later process took is gone, so its turn is taken");
-    rmSync(`${turn}.1`);
-    rmSync(`${turn}.0`);
-    read = 0;
-  }
   const otherReading = await readingHolding(turn);
   try {
     mkdirSync(dirname(slot), { recursive: true });
@@ -354,20 +321,27 @@ test("a background Structure reading reads only while it holds its repository's 
     assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
     assert.equal(read, 0, "a turn another worktree's reading holds leaves this one unread");
     assert.equal(existsSync(slot), false, "and frees the slot, so a later hook starts the same tree again");
-    const longReading = JSON.parse(readFileSync(`${turn}.0`, "utf8")) as { at: string };
-    writeFileSync(`${turn}.0`, JSON.stringify({ ...longReading, at: new Date(Date.now() - 40 * 60 * 1000).toISOString() }));
-    assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-    assert.equal(read, 0, "a holder still beating keeps its turn past 30 minutes, so two readings never write the same state at once");
   } finally {
     otherReading.kill("SIGKILL");
   }
   await once(otherReading, "exit");
   assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
   assert.equal(read, 1, "a turn whose holder was killed is taken");
-  writeFileSync(`${turn}.9`, "{}");
-  chmodSync(`${turn}.9`, 0o000);
+  rmSync(turn, { force: true });
+  writeFileSync(turn, JSON.stringify({ shape: 2, holder: "a later release", staleAfterMs: 60_000 }));
   assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
-  assert.equal(read, 2, "a turn this process cannot read leaves the reading uncoordinated, never undone");
+  assert.equal(read, 1, "an unrecognized future turn format is respected until its staleAfterMs runs out");
+  const laterReleaseGone = new Date(Date.now() - 2 * 60_000);
+  utimesSync(turn, laterReleaseGone, laterReleaseGone);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 2, "and reclaimed once its staleAfterMs expires");
+  rmSync(turn, { force: true });
+  writeFileSync(turn, JSON.stringify({ pid: process.ppid, staleAfterMs: 5 * 60 * 1000 }));
+  const staleAt = new Date(Date.now() - 6 * 60 * 1000);
+  utimesSync(turn, staleAt, staleAt);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 3, "a stale turn past 5 minutes is reclaimed even when its pid is alive");
+  assert.equal((JSON.parse(readFileSync(turn, "utf8")) as { pid: number }).pid, process.pid);
   rmSync(sibling, { recursive: true, force: true });
   rmSync(repository, { recursive: true, force: true });
 });

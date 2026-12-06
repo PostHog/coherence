@@ -14,10 +14,14 @@
  * suggestion formatter automatically.
  */
 
-import { posix } from "node:path";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join, posix } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { writeAtomically } from "../../core/index.ts";
 import { languageFileRules, mirrorsRuleFiles } from "../../plugins/languages.ts";
 import { storeVersion } from "../../records/index.ts";
-import { keptPacks } from "./kept-log.ts";
+import { gitLog, gitText, logShapeOf, sharedDir, sweep, touch } from "./kept-log.ts";
 import { adviceSyntaxForFile, canonicalFile, extractImports, fileDelegatesToTarget, formatMigrationImport, inScope, isIndexFile, isSameFolderFacadeCaller, isSameLogicalSymbol, lcaFolder, migrationPathspecs, splitImport } from "./import-scan.ts";
 import type { MigrationArrow, StackedMigration } from "./model.ts";
 
@@ -534,16 +538,38 @@ export interface MigrationRead {
  * Streams `git log` newest first line by line, bounded by `maxCommits` and `maxLines`
  * at a commit's start so no commit is half read and memory stays small regardless of repo size.
  */
-const MIGRATION_RECORDS_SHAPE = "migration-records-1";
+const MIGRATION_RECORDS_SHAPE = "migration-records-2";
 
 type MigrationFile = [file: string, language: string, isNew: 0 | 1, removed: string[], added: string[]];
 type MigrationRow = [sha: string, lines: number, files: MigrationFile[]];
 
-const isStrings = (list: unknown): list is string[] => Array.isArray(list) && list.every((item) => typeof item === "string");
+interface KeptMigrations {
+  top: string;
+  rows: MigrationRow[];
+  tail: number | undefined;
+}
 
-function isMigrationRow(row: unknown): row is MigrationRow {
-  if (!Array.isArray(row) || row.length !== 3 || typeof row[0] !== "string" || !Number.isSafeInteger(row[1]) || !Array.isArray(row[2])) return false;
-  return row[2].every((file: unknown) => Array.isArray(file) && file.length === 5 && typeof file[0] === "string" && typeof file[1] === "string" && (file[2] === 0 || file[2] === 1) && isStrings(file[3]) && isStrings(file[4]));
+function readKeptMigrations(path: string): KeptMigrations | undefined {
+  try {
+    const parsed = JSON.parse(gunzipSync(readFileSync(path)).toString("utf8")) as Partial<KeptMigrations>;
+    if (typeof parsed.top !== "string" || !Array.isArray(parsed.rows)) return undefined;
+    return { top: parsed.top, rows: parsed.rows, tail: typeof parsed.tail === "number" ? parsed.tail : undefined };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeKeptMigrations(path: string, kept: KeptMigrations): void {
+  try {
+    writeAtomically(path, gzipSync(JSON.stringify(kept), { level: 1 }));
+  } catch {
+    return;
+  }
+}
+
+function isFirstParentAncestor(root: string, commit: string, ancestor: string, maxCommits: number): boolean {
+  const listed = gitText(root, ["rev-list", "--first-parent", `--max-count=${maxCommits + 1}`, "--end-of-options", commit]);
+  return listed !== undefined && listed.split("\n").includes(ancestor);
 }
 
 export async function readMigrations(
@@ -559,7 +585,21 @@ export async function readMigrations(
   const isIgnored = options.isIgnored ?? (() => false);
   const subpath = options.subpath;
   const paths = subpath === undefined || subpath === "" || subpath === "." ? pathspecs : pathspecs.map((pat) => `:(glob)${subpath.replace(/\/+$/, "")}/**/${pat}`);
-  const chain = keptPacks(root, "migrations", ["-m", "--first-parent", "-p", "-n", String(maxCommits + 1), "--unified=0", "--no-renames", "--no-color", "--format=COHERENCE_COMMIT %H"], rev, paths, () => `lines=${maxLines}+${storeVersion(root, MIGRATION_RECORDS_SHAPE, ["readings/mirrors/migrations.ts", ...mirrorsRuleFiles(root)])}+${languageFileRules()}`, isMigrationRow);
+  const dir = sharedDir(root);
+  const commit = gitText(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
+  const key = JSON.stringify({
+    paths,
+    maxCommits,
+    maxLines,
+    writer: storeVersion(root, MIGRATION_RECORDS_SHAPE, ["readings/mirrors/migrations.ts", ...mirrorsRuleFiles(root)]),
+    rules: languageFileRules(),
+    logShape: logShapeOf(root),
+  });
+  const cachePath = dir === undefined ? undefined : join(dir, `migrations.${createHash("sha256").update(key).digest("hex").slice(0, 16)}.json.gz`);
+  const stored = cachePath === undefined || commit === undefined ? undefined : readKeptMigrations(cachePath);
+  const kept = stored !== undefined && commit !== undefined && (stored.top === commit || isFirstParentAncestor(root, commit, stored.top, maxCommits)) ? stored : undefined;
+  const logRange = kept === undefined ? (commit ?? rev) : kept.top === commit ? undefined : `${kept.top}..${commit}`;
+  const fresh = logRange === undefined ? undefined : gitLog(root, ["-m", "--first-parent", "-p", "-n", String(maxCommits + 1), "--unified=0", "--no-renames", "--no-color", "--format=COHERENCE_COMMIT %H", "--end-of-options", logRange, "--", ...paths]);
   let spawnFailed = false;
   const rows: MigrationRow[] = [];
   let tail: number | undefined;
@@ -594,9 +634,9 @@ export async function readMigrations(
     plus = [];
   };
 
-  if (chain.fresh !== undefined) {
+  if (fresh !== undefined) {
     try {
-      for await (const line of chain.fresh.lines) {
+      for await (const line of fresh.lines) {
         if (line.startsWith("COHERENCE_COMMIT ")) {
           startFile();
           stop = stopBefore(0);
@@ -607,56 +647,62 @@ export async function readMigrations(
           current = [line.slice("COHERENCE_COMMIT ".length, "COHERENCE_COMMIT ".length + 7), 0, []];
           rows.push(current);
           commitsTaken++;
-        } else if (line.startsWith("diff --git ")) {
+          continue;
+        }
+        if (line.startsWith("diff --git ")) {
           startFile();
-        } else if (line.startsWith("new file mode")) {
+          continue;
+        }
+        if (line.startsWith("new file mode")) {
           isNew = true;
-        } else if (line.startsWith("+++ b/")) {
+          continue;
+        }
+        if (line.startsWith("+++ b/")) {
           file = line.slice(6);
           keepFile = isMigrationProdFile(file);
-        } else if (file !== undefined && current !== undefined) {
-          if ((line.startsWith("-") && !line.startsWith("---")) || (line.startsWith("+") && !line.startsWith("+++"))) {
-            linesRead++;
-            current[1]++;
-            if (current[1] > maxLines) {
-              rows.pop();
-              commitsTaken--;
-              tail = current[1];
-              current = undefined;
-              stop = "lines";
-              break;
-            }
-            if (keepFile) {
-              if (line.startsWith("-")) minus.push(line.slice(1));
-              else plus.push(line.slice(1));
-            }
-          }
+          continue;
         }
+        if (file === undefined || current === undefined) continue;
+        const isRemoved = line.startsWith("-") && !line.startsWith("---");
+        const isAdded = line.startsWith("+") && !line.startsWith("+++");
+        if (!isRemoved && !isAdded) continue;
+        linesRead++;
+        current[1]++;
+        if (current[1] > maxLines) {
+          rows.pop();
+          commitsTaken--;
+          tail = current[1];
+          current = undefined;
+          stop = "lines";
+          break;
+        }
+        if (keepFile) (isRemoved ? minus : plus).push(line.slice(1));
       }
     } catch {
       spawnFailed = true;
     }
     flush();
   }
-  const ended = chain.fresh?.ended() ?? { code: 0 };
+  const ended = fresh?.ended() ?? { code: 0 };
   if (ended.error !== undefined) spawnFailed = true;
   const taken: MigrationRow[] = [...rows];
-  let packsReached = 0;
-  if (stop === undefined && !spawnFailed && ended.code === 0) {
-    for (const pack of chain.packs) {
-      packsReached++;
-      for (const row of pack.rows) {
-        stop = stopBefore(row[1]);
-        if (stop !== undefined) break;
-        commitsTaken++;
-        linesRead += row[1];
-        taken.push(row);
-      }
-      if (stop === undefined && pack.tail !== undefined) stop = stopBefore(pack.tail) ?? "lines";
+  if (kept !== undefined && stop === undefined && !spawnFailed && ended.code === 0) {
+    for (const row of kept.rows) {
+      stop = stopBefore(row[1]);
       if (stop !== undefined) break;
+      commitsTaken++;
+      linesRead += row[1];
+      taken.push(row);
     }
+    if (stop === undefined && kept.tail !== undefined) stop = stopBefore(kept.tail) ?? "lines";
   }
-  chain.keep({ rows, tail, groups: new Map() }, packsReached, stop !== undefined);
+  const combinedTail = tail ?? (stop !== undefined ? kept?.tail ?? 0 : undefined);
+  if (dir !== undefined && cachePath !== undefined && commit !== undefined) {
+    const now = new Date();
+    if (fresh !== undefined && !fresh.isFailed()) writeKeptMigrations(cachePath, { top: commit, rows: taken, tail: combinedTail });
+    if (fresh === undefined) touch(cachePath, now);
+    sweep(dir, "migrations", now.getTime());
+  }
   const lineTruncated = stop === "lines";
   const commits: CommitImportDiff[] = taken.map(([sha, , files]) => ({ sha, files: files.filter(([path]) => !isIgnored(path)).map(([path, language, created, removed, added]) => ({ file: path, language, isNew: created === 1, removed: new Set(removed), added: new Set(added) })) }));
   if (spawnFailed && commits.length === 0) {

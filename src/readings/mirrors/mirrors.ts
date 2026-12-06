@@ -33,7 +33,7 @@ import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
 import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
 import { factsCache } from "./facts-cache.ts";
-import { keptPacks, type Pack } from "./kept-log.ts";
+import { keptHistoryPacks, type HistoryPack, type HistoryRow, type PathEntry } from "./kept-log.ts";
 import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
@@ -761,9 +761,6 @@ export const HISTORY_COMMITS = 5000;
 const HISTORY_PACK_SHAPE = "history-pack-1";
 export const HISTORY_LINES = 3_000_000;
 
-type HistoryRow = [sha: string, subject: string, lines: number];
-type PathEntry = [row: number, created: 0 | 1, added: string[], removed: string[]];
-
 export interface CommitHistory {
   size: number;
   truncated: boolean;
@@ -773,19 +770,11 @@ export interface CommitHistory {
   diffsOf(path: string): readonly { ordinal: number; diff: FileDiff }[];
 }
 
-function isHistoryRow(row: unknown): row is HistoryRow {
-  return Array.isArray(row) && row.length === 3 && typeof row[0] === "string" && typeof row[1] === "string" && Number.isSafeInteger(row[2]);
-}
-
-function isPathEntry(entry: unknown): entry is PathEntry {
-  return Array.isArray(entry) && entry.length === 4 && Number.isSafeInteger(entry[0]) && (entry[1] === 0 || entry[1] === 1) && Array.isArray(entry[2]) && Array.isArray(entry[3]);
-}
-
 export async function readHistory(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<CommitHistory> {
   const specs = [...new Set([...migrationPathspecs(), "*.md"])].map((g) => `:(glob)**/${g}`);
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
   const selection = ["--no-merges", "--no-renames", "--relative", `--max-count=${bounds.commits + 1}`];
-  const chain = keptPacks(root, "history", ["-p", "--unified=0", ...selection, "--no-color", "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], () => `lines=${bounds.lines}+${storeVersion(root, HISTORY_PACK_SHAPE, ["readings/mirrors/mirrors.ts"])}`, isHistoryRow, { options: selection, shaOf: ([sha]) => sha });
+  const chain = keptHistoryPacks(root, ["-p", "--unified=0", ...selection, "--no-color", "--format=@@@%H%x09%s"], selection, rev, [...specs, ...excludes], `lines=${bounds.lines}+${storeVersion(root, HISTORY_PACK_SHAPE, ["readings/mirrors/mirrors.ts"])}`);
   const rows: HistoryRow[] = [];
   const groups = new Map<string, PathEntry[]>();
   let tail: number | undefined;
@@ -860,7 +849,7 @@ export async function readHistory(root: string, rev: string, ignored: readonly s
     ordinalsBySource[source]![row] = ordinal;
   });
   const isUsed = ordinalsBySource.map((ordinals) => ordinals.some((ordinal) => ordinal !== undefined));
-  const entriesOf = (source: number, path: string): readonly unknown[] => (source === 0 ? (groups.get(path) ?? []) : packs[source - 1]!.group(path));
+  const entriesOf = (source: number, path: string): readonly PathEntry[] => (source === 0 ? (groups.get(path) ?? []) : packs[source - 1]!.group(path));
   const rowAt = (ordinal: number): HistoryRow => {
     const [source, row] = placed[ordinal]!;
     return sources[source]![row]!;
@@ -880,8 +869,8 @@ export async function readHistory(root: string, rev: string, ignored: readonly s
       for (let source = 0; source < sources.length; source++) {
         if (!isUsed[source]) continue;
         for (const entry of entriesOf(source, path)) {
-          const ordinal = isPathEntry(entry) ? ordinalsBySource[source]![entry[0]] : undefined;
-          if (ordinal !== undefined) diffs.push({ ordinal, diff: toDiff(entry as PathEntry) });
+          const ordinal = ordinalsBySource[source]![entry[0]];
+          if (ordinal !== undefined) diffs.push({ ordinal, diff: toDiff(entry) });
         }
       }
       diffs.sort((left, right) => left.ordinal - right.ordinal);
@@ -905,7 +894,7 @@ function placedBy(order: readonly string[], sources: readonly (readonly HistoryR
   return { placed, isCutShort: false };
 }
 
-function placedRows(sources: readonly (readonly HistoryRow[])[], packs: readonly Pack<HistoryRow>[], order: readonly string[] | undefined, isFreshCut: boolean): { placed: RowAt[]; isCutShort: boolean } {
+function placedRows(sources: readonly (readonly HistoryRow[])[], packs: readonly HistoryPack[], order: readonly string[] | undefined, isFreshCut: boolean): { placed: RowAt[]; isCutShort: boolean } {
   if (order !== undefined) return placedBy(order, sources, 0);
   const placed = sources[0]!.map((_, row): RowAt => [0, row]);
   if (isFreshCut) return { placed, isCutShort: true };
@@ -1493,7 +1482,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
       const blob = blobOf.get(file)!;
       const isKept = kept !== undefined && keptFactsFiles.has(file);
       const keptFacts = isKept ? kept.factsOf(file, blob, isTest(file)) : undefined;
-      if (keptFacts !== undefined && fileMirrorFactsProblems(file, keptFacts).length === 0) {
+      if (keptFacts !== undefined) {
         factsByFile.set(file, keptFacts);
         continue;
       }
