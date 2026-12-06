@@ -1192,11 +1192,11 @@ export async function startReading(root: string, input: HookInput = {}, report?:
   // What other sessions settled and left open, which this one did not see happen, rides after the work it owns.
   const carried = carryBlock(journal, loadOrders(root), sessionOf(input), commands);
   const head = escalationBlock(root) + pluginRefusalBlock(root) + specBlock(root) + (await boundaryBlock(root, loadedSpecModel(root))) + languageNoticeBlock(root) + hookLatencyOrientText(root) + (await gapBlock(root, gaps)) + mirrorBlock(root, commands) + workBlock(root, input) + carried;
-  const { attentionText, lexiconCoverage } = await import("../lexicon/work.ts");
+  const { attention, attentionText, lexiconCoverage } = await import("../lexicon/work.ts");
   const reading=report ?? await lexiconCoverage(root);
   // The ranked short list, or nothing: a total nobody can act on trains a reader to skip the line.
-  const signal=attentionText(reading, commands);
-  const coverage=signal ? `\n${signal}\n` : "";
+  const signal = attentionText(attention(reading));
+  const coverage = signal ? `\n${signal} Details: ${commands} lexicon coverage\n` : "";
   // The practices ride beside the commands that record them, after the vocabulary.
   const practices = practiceOrientText(root, commands);
   const tail = coverage + (practices === "" ? "" : `\n${practices.trimEnd()}\n`) + `\n${await copyBlock(root)}\n${await sessionBlock(root, input)}`;
