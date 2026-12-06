@@ -729,6 +729,89 @@ test("a history read after a kept pack was cut short reads in full and gives wha
   }
 });
 
+test("a pull that lands on a merge reads on from the merge's first parent and gives what a full read gives, with the merged commits dated between the main line's, a window that cuts through them, and git set to show signatures", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-merge-"));
+  let clock = 1_700_000_000;
+  const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: `@${clock} +0000`, GIT_COMMITTER_DATE: `@${clock} +0000` } });
+  const callers = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+  const tracked = ["src/lifecycle/work-meter.ts", ...callers];
+  const commitAll = (message: string): void => {
+    git("add", "-A");
+    git("commit", "-q", "-S", "-m", message);
+  };
+  const note = (path: string, text: string): void => {
+    clock += 60;
+    write(root, path, `${existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : ""}- ${text}\n`);
+    commitAll(text);
+  };
+  const migrate = (caller: string): void => {
+    clock += 60;
+    write(root, caller, `import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("${caller}");\n`);
+    commitAll(`migrate ${caller}`);
+  };
+  const pull = (branch: string): void => {
+    clock += 60;
+    git("checkout", "-q", "main");
+    git("merge", "-q", "-S", "--no-ff", "-m", `merge ${branch}`, branch);
+  };
+  const head = (): string => git("rev-parse", "HEAD").trim();
+  const baseAt = (name: string, sha: string): string | undefined => segmentsOf(root, name).find((segment) => segment.top === sha)?.base;
+  const readAll = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", []), window: await readCommits(root, "HEAD", [], { commits: 6, lines: 1000 }), narrow: await readCommits(root, "HEAD", [], { commits: 2, lines: 1000 }), migrations: await readMigrations(root, "HEAD", tracked) });
+  const readAndCompare = async (label: string): Promise<void> => {
+    const kept = await readAll();
+    assert.deepEqual(kept, await readWithNothingKept(root, readAll), label);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "log.showSignature", "true");
+    git("config", "gpg.format", "ssh");
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(root, ".git", "signing-key")]);
+    git("config", "user.signingkey", join(root, ".git", "signing-key"));
+    write(root, "src/lifecycle/work-meter.ts", 'import { spawnSync as raw } from "node:child_process";\nexport const spawnSync = raw;\n');
+    for (const caller of callers) write(root, caller, `import { spawnSync } from "node:child_process";\nexport const run = () => spawnSync("${caller}");\n`);
+    write(root, "NOTES.md", "- start\n");
+    commitAll("spawn everywhere");
+    for (let step = 0; step < 4; step++) note("NOTES.md", `main ${step}`);
+    await readAll();
+    git("checkout", "-q", "-b", "topic", "HEAD~3");
+    note("TOPIC.md", "topic 0");
+    clock += 60;
+    write(root, "BIG.md", Array.from({ length: 100000 }, (_, line) => `- line ${line}`).join("\n"));
+    commitAll("a commit past the window's line bound");
+    git("checkout", "-q", "main");
+    migrate("src/a.ts");
+    git("checkout", "-q", "topic");
+    migrate("src/b.ts");
+    git("checkout", "-q", "main");
+    note("NOTES.md", "main 4");
+    git("checkout", "-q", "topic");
+    note("TOPIC.md", "topic 1");
+    git("checkout", "-q", "main");
+    await readAll();
+    const firstParent = head();
+    pull("topic");
+    await readAndCompare("a merge whose branch interleaves with the main line");
+    assert.equal(baseAt("history", head()), firstParent, "a merge reads history on from its first parent");
+    assert.equal(baseAt("migrations", head()), firstParent, "a merge reads migrations on from its first parent");
+    git("checkout", "-q", "-b", "other", "HEAD~2");
+    migrate("src/c.ts");
+    git("checkout", "-q", "main");
+    note("NOTES.md", "main 5");
+    git("checkout", "-q", "other");
+    note("OTHER.md", "other 0");
+    git("checkout", "-q", "main");
+    await readAll();
+    pull("other");
+    await readAndCompare("a second merge");
+    const merge = head();
+    note("NOTES.md", "after the merges");
+    await readAndCompare("a move past two merges");
+    assert.equal(baseAt("history", head()), merge, "a move past a merge reads on from the merge");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("kept history segments live in the repository's git folder, shared by its worktrees, and every reading after a rebase, an amend, a merge, a new worktree or many moves gives what a full read gives", async () => {
   const { root, git } = notesRepo("coherence-kept-shared-", 3);
   const worktree = `${root}-worktree`;
@@ -763,7 +846,7 @@ test("kept history segments live in the repository's git folder, shared by its w
     git("checkout", "-q", "main");
     git("merge", "-q", "--no-ff", "-m", "merge topic", "topic");
     await readAndCompare(root, "a merge");
-    assert.equal(baseAt(head()), "root", "a merge commit reads in full");
+    assert.equal(baseAt(head()), git("rev-parse", "HEAD^1").trim(), "a merge reads on from its first parent");
     const merge = head();
     git("commit", "-q", "--allow-empty", "-m", "after the merge");
     await readAndCompare(root, "a move past a merge");

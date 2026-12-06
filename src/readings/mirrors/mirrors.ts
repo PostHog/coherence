@@ -784,13 +784,14 @@ function isPathEntry(entry: unknown): entry is PathEntry {
 export async function readHistory(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<CommitHistory> {
   const specs = [...new Set([...migrationPathspecs(), "*.md"])].map((g) => `:(glob)**/${g}`);
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const chain = keptPacks(root, "history", ["-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], () => `lines=${bounds.lines}+${storeVersion(root, HISTORY_PACK_SHAPE, ["readings/mirrors/mirrors.ts"])}`, isHistoryRow);
+  const selection = ["--no-merges", "--no-renames", "--relative", `--max-count=${bounds.commits + 1}`];
+  const chain = keptPacks(root, "history", ["-p", "--unified=0", ...selection, "--no-color", "--format=@@@%H%x09%s"], rev, [...specs, ...excludes], () => `lines=${bounds.lines}+${storeVersion(root, HISTORY_PACK_SHAPE, ["readings/mirrors/mirrors.ts"])}`, isHistoryRow, { options: selection, shaOf: ([sha]) => sha });
   const rows: HistoryRow[] = [];
   const groups = new Map<string, PathEntry[]>();
   let tail: number | undefined;
-  let commitsTaken = 0;
-  let linesRead = 0;
-  const isPastBounds = (): boolean => commitsTaken >= bounds.commits || linesRead >= bounds.lines;
+  let freshCommits = 0;
+  let freshLines = 0;
+  const isPastBounds = (): boolean => freshCommits >= bounds.commits || freshLines >= bounds.lines;
   if (chain.fresh !== undefined) {
     let row: HistoryRow | undefined;
     let entry: PathEntry | undefined;
@@ -803,7 +804,7 @@ export async function readHistory(root: string, rev: string, ignored: readonly s
         const [sha, subject] = line.slice(3).split("\t");
         row = [sha!, subject ?? "", 0];
         rows.push(row);
-        commitsTaken++;
+        freshCommits++;
         entry = undefined;
         continue;
       }
@@ -823,11 +824,11 @@ export async function readHistory(root: string, rev: string, ignored: readonly s
         continue;
       }
       if (line.startsWith("+++") || line.startsWith("---") || (!line.startsWith("+") && !line.startsWith("-"))) continue;
-      linesRead++;
+      freshLines++;
       row[2]++;
       if (row[2] > bounds.lines) {
         rows.pop();
-        commitsTaken--;
+        freshCommits--;
         for (const list of groups.values()) if (list[list.length - 1]?.[0] === rows.length) list.pop();
         tail = row[2];
         break;
@@ -837,35 +838,32 @@ export async function readHistory(root: string, rev: string, ignored: readonly s
   }
   const { error: spawnErr, code: exitCode } = chain.fresh?.ended() ?? { code: 0 };
   const isFreshCut = tail !== undefined;
-  const isFreshFailed = spawnErr !== undefined || exitCode !== 0;
-  const visible: { pack: Pack<HistoryRow>; offset: number; count: number }[] = [];
-  let isCut = isFreshCut;
-  let packsReached = 0;
-  if (!isFreshCut && !isFreshFailed) {
-    for (const pack of chain.packs) {
-      packsReached++;
-      let count = 0;
-      for (const [, , lines] of pack.rows) {
-        if (isPastBounds() || lines > bounds.lines) break;
-        commitsTaken++;
-        linesRead += lines;
-        count++;
-      }
-      visible.push({ pack, offset: commitsTaken - count, count });
-      if (count < pack.rows.length || pack.tail !== undefined) {
-        isCut = true;
-        break;
-      }
-    }
+  const isFreshFailed = spawnErr !== undefined || (!isFreshCut && exitCode !== 0);
+  const packs = isFreshFailed || (isFreshCut && chain.order === undefined) ? [] : chain.packs;
+  const sources: (readonly HistoryRow[])[] = [rows, ...packs.map((pack) => pack.rows)];
+  const { placed, isCutShort } = isFreshFailed ? { placed: rows.map((_, row): RowAt => [0, row]), isCutShort: isFreshCut } : placedRows(sources, packs, chain.order, isFreshCut);
+  let commitsTaken = 0;
+  let linesRead = 0;
+  for (const [source, row] of placed) {
+    const lines = sources[source]![row]![2];
+    if (commitsTaken >= bounds.commits || linesRead >= bounds.lines || lines > bounds.lines) break;
+    commitsTaken++;
+    linesRead += lines;
   }
-  chain.keep({ rows, tail, groups }, packsReached, isCut);
+  const isCut = isCutShort || commitsTaken < placed.length;
+  chain.keep({ rows, tail, order: chain.order, groups }, packs.length, isCut);
   if (!isCut && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && rows.length === 0))) {
     throw new MirrorUnable(`git log failed at ${rev}: ${spawnErr?.message ?? `exit ${exitCode}`}`);
   }
+  const ordinalsBySource = sources.map((source) => new Array<number | undefined>(source.length));
+  placed.slice(0, commitsTaken).forEach(([source, row], ordinal) => {
+    ordinalsBySource[source]![row] = ordinal;
+  });
+  const isUsed = ordinalsBySource.map((ordinals) => ordinals.some((ordinal) => ordinal !== undefined));
+  const entriesOf = (source: number, path: string): readonly unknown[] => (source === 0 ? (groups.get(path) ?? []) : packs[source - 1]!.group(path));
   const rowAt = (ordinal: number): HistoryRow => {
-    if (ordinal < rows.length) return rows[ordinal]!;
-    const at = visible.find(({ offset, count }) => ordinal >= offset && ordinal < offset + count)!;
-    return at.pack.rows[ordinal - at.offset]!;
+    const [source, row] = placed[ordinal]!;
+    return sources[source]![row]!;
   };
   const toDiff = ([, created, added, removed]: PathEntry): FileDiff => ({ added, removed, created: created === 1 });
   const diffsByPath = new Map<string, { ordinal: number; diff: FileDiff }[]>();
@@ -874,18 +872,52 @@ export async function readHistory(root: string, rev: string, ignored: readonly s
     truncated: isCut,
     shaOf: (ordinal) => rowAt(ordinal)[0],
     subjectOf: (ordinal) => rowAt(ordinal)[1],
-    paths: () => [...new Set([...groups.keys(), ...visible.flatMap(({ pack }) => pack.groupNames())])],
+    paths: () => [...new Set([...groups.keys(), ...packs.filter((_, index) => isUsed[index + 1]).flatMap((pack) => pack.groupNames())])],
     diffsOf(path) {
       const known = diffsByPath.get(path);
       if (known !== undefined) return known;
-      const diffs = (groups.get(path) ?? []).map((entry) => ({ ordinal: entry[0], diff: toDiff(entry) }));
-      for (const { pack, offset, count } of visible) {
-        for (const entry of pack.group(path)) if (isPathEntry(entry) && entry[0] < count) diffs.push({ ordinal: offset + entry[0], diff: toDiff(entry) });
+      const diffs: { ordinal: number; diff: FileDiff }[] = [];
+      for (let source = 0; source < sources.length; source++) {
+        if (!isUsed[source]) continue;
+        for (const entry of entriesOf(source, path)) {
+          const ordinal = isPathEntry(entry) ? ordinalsBySource[source]![entry[0]] : undefined;
+          if (ordinal !== undefined) diffs.push({ ordinal, diff: toDiff(entry as PathEntry) });
+        }
       }
+      diffs.sort((left, right) => left.ordinal - right.ordinal);
       diffsByPath.set(path, diffs);
       return diffs;
     },
   };
+}
+
+type RowAt = [source: number, row: number];
+
+function placedBy(order: readonly string[], sources: readonly (readonly HistoryRow[])[], from: number): { placed: RowAt[]; isCutShort: boolean } {
+  const rowBySha = new Map<string, RowAt>();
+  for (let source = from; source < sources.length; source++) sources[source]!.forEach(([sha], row) => rowBySha.set(sha, [source, row]));
+  const placed: RowAt[] = [];
+  for (const sha of order) {
+    const found = rowBySha.get(sha);
+    if (found === undefined) return { placed, isCutShort: true };
+    placed.push(found);
+  }
+  return { placed, isCutShort: false };
+}
+
+function placedRows(sources: readonly (readonly HistoryRow[])[], packs: readonly Pack<HistoryRow>[], order: readonly string[] | undefined, isFreshCut: boolean): { placed: RowAt[]; isCutShort: boolean } {
+  if (order !== undefined) return placedBy(order, sources, 0);
+  const placed = sources[0]!.map((_, row): RowAt => [0, row]);
+  if (isFreshCut) return { placed, isCutShort: true };
+  for (const [index, pack] of packs.entries()) {
+    if (pack.order !== undefined) {
+      const below = placedBy(pack.order, sources, index + 1);
+      return { placed: [...placed, ...below.placed], isCutShort: below.isCutShort };
+    }
+    placed.push(...pack.rows.map((_, row): RowAt => [index + 1, row]));
+    if (pack.tail !== undefined) return { placed, isCutShort: true };
+  }
+  return { placed, isCutShort: false };
 }
 
 export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds?: { commits: number; lines: number }): Promise<{ commits: Commit[]; truncated: boolean }> {
