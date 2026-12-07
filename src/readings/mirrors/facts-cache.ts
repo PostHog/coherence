@@ -7,6 +7,7 @@ import { mirrorsRuleFiles } from "../../plugins/languages.ts";
 import { storeVersion } from "../../records/index.ts";
 import { sharedDir, sweep, touch } from "./kept-log.ts";
 import type { FileMirrorFacts } from "./plugin-types.ts";
+import { MIRRORS_DIR } from "./recorded.ts";
 
 const FACTS_SHAPE = "mirror-facts-4";
 const FACTS = "facts";
@@ -118,6 +119,14 @@ function writeSegment(dir: string, prefix: string, lines: readonly string[]): st
   }
 }
 
+function removeOldFactsFile(root: string): void {
+  try {
+    rmSync(join(root, MIRRORS_DIR, "facts.json"), { force: true });
+  } catch {
+    return;
+  }
+}
+
 export function factsCache(root: string, wanted: readonly FactsKey[]): FactsCache {
   const dir = sharedDir(root);
   const version = `${storeVersion(root, FACTS_SHAPE, mirrorsRuleFiles(root))}+typescript@${compilerVersion()}`;
@@ -139,6 +148,7 @@ export function factsCache(root: string, wanted: readonly FactsKey[]): FactsCach
       fresh.set(key, `${key}\t${JSON.stringify(facts)}`);
     },
     save() {
+      removeOldFactsFile(root);
       if (dir === undefined) return;
       const supplying = new Set([...used.values()].map((entry) => entry.segment));
       const now = new Date();

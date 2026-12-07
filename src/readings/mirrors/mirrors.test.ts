@@ -975,8 +975,9 @@ test("each code file's extracted facts are kept once in the repository's git fol
     assert.deepEqual(kept, withoutTimings(await readWithNothingKept(at, () => readMirrors(at, { history: false }))), label);
   };
   try {
+    write(root, join(MIRRORS_DIR, "facts.json"), "{}");
     await readAndCompare(root, "first reading");
-    assert.equal(existsSync(join(root, MIRRORS_DIR, "facts.json")), false, "no facts kept under the checkout");
+    assert.equal(existsSync(join(root, MIRRORS_DIR, "facts.json")), false, "no facts kept under the checkout, and 1.18.0's facts file is removed");
     assert.deepEqual(factsKeptIn(root).map(([file]) => file).sort(), Object.keys(files).sort(), "each code file's facts are kept in the shared folder");
 
     git("worktree", "add", "-q", "--detach", worktree, "HEAD");
