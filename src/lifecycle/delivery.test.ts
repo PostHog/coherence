@@ -32,7 +32,7 @@ test("status says what each event delivers: orient at the starts, the peer feed 
     assert.match(start, new RegExp(`size now: ${(await startContext(dir, {})).length.toLocaleString("en-US")} of 9,500 characters`), "the size is the injection's own");
     assert.match(list[3]!.carries.join("\n"), /a practice whose trigger the tool use about to run fires[\s\S]*never blocks the tool/);
     assert.match(list[4]!.carries.join("\n"), /never whole records[\s\S]*revelation at the edit/);
-    assert.match(list[5]!.carries.join("\n"), /never refuses/);
+    assert.match(list[5]!.carries.join("\n"), /the read trace snapshotted for calibrate; no economy line \(economyLine is off\)[\s\S]*never refuses/);
     assert.match(list[6]!.carries.join("\n"), /refuses the stop \(exit 2\)/);
 
     // Nothing installed: every event says it delivers nothing.
