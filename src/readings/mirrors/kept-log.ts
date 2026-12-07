@@ -206,7 +206,55 @@ export function gitLog(root: string, args: readonly string[], input?: string): L
   return { lines: lines(), ended: () => (error === undefined ? { code } : { error, code }), isFailed: () => error !== undefined || (hasLogEnded && code !== 0) };
 }
 
-function readPack(path: string): HistoryPack | undefined {
+function blockAt(path: string, position: number, length: number): Buffer | undefined {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(path, "r");
+    const block = Buffer.allocUnsafe(length);
+    return readSync(descriptor, block, 0, length, position) === length ? block : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
+
+export const diffPathOf = (diffLine: string): string => diffLine.slice(diffLine.lastIndexOf(" b/") + 3);
+
+function groupsFromGit(root: string, options: readonly string[], paths: readonly string[], rows: readonly HistoryRow[]): Map<string, PathEntry[]> {
+  const rowBySha = new Map(rows.map(([sha], row) => [sha, row]));
+  const log = execFileSync("git", ["log", ...options, "--no-walk=unsorted", "--stdin", "--", ...paths], { cwd: root, input: `${[...rowBySha.keys()].join("\n")}\n`, encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY, stdio: ["pipe", "pipe", "ignore"] });
+  const groups = new Map<string, PathEntry[]>();
+  let row: number | undefined;
+  let entry: PathEntry | undefined;
+  for (const line of log.split("\n")) {
+    if (line.startsWith("@@@")) {
+      row = rowBySha.get(line.slice(3).split("\t")[0]!);
+      entry = undefined;
+      continue;
+    }
+    if (row === undefined) continue;
+    if (line.startsWith("diff --git ")) {
+      const path = diffPathOf(line);
+      entry = [row, 0, [], []];
+      const list = groups.get(path) ?? [];
+      if (list[list.length - 1]?.[0] === row) list.pop();
+      list.push(entry);
+      groups.set(path, list);
+      continue;
+    }
+    if (entry === undefined) continue;
+    if (line.startsWith("new file mode")) {
+      entry[1] = 1;
+      continue;
+    }
+    if (line.startsWith("+++") || line.startsWith("---") || (!line.startsWith("+") && !line.startsWith("-"))) continue;
+    (line.startsWith("+") ? entry[2] : entry[3]).push(line.slice(1));
+  }
+  return groups;
+}
+
+function readPack(path: string, readFromGit: (rows: readonly HistoryRow[]) => Map<string, PathEntry[]>): HistoryPack | undefined {
   let descriptor: number | undefined;
   try {
     touch(path, new Date());
@@ -225,11 +273,8 @@ function readPack(path: string): HistoryPack | undefined {
     const blocksOffset = INDEX_LENGTH_BYTES + indexLength;
     const expectedBlocksLength = index.groups.reduce((end, [, offset, length]) => (offset === end ? end + length : Number.NaN), 0);
     if (fstatSync(descriptor).size !== blocksOffset + expectedBlocksLength) return undefined;
-    for (const [, offset, length, checksum] of index.groups) {
-      const checkBuffer = Buffer.allocUnsafe(length);
-      if (readSync(descriptor, checkBuffer, 0, length, blocksOffset + offset) !== length || crc32(checkBuffer) !== checksum) return undefined;
-    }
-    const groups = new Map<string, [number, number]>(index.groups.map(([name, offset, length]) => [name, [offset, length]]));
+    const groups = new Map<string, [number, number, number]>(index.groups.map(([name, offset, length, checksum]) => [name, [offset, length, checksum]]));
+    let readInstead: Map<string, PathEntry[]> | undefined;
     return {
       rows: index.rows,
       tail: index.tail === null ? undefined : index.tail,
@@ -238,19 +283,13 @@ function readPack(path: string): HistoryPack | undefined {
       group(name) {
         const span = groups.get(name);
         if (span === undefined) return [];
-        const [offset, length] = span;
-        let blockDescriptor: number | undefined;
-        try {
-          blockDescriptor = openSync(path, "r");
-          const block = Buffer.allocUnsafe(length);
-          if (readSync(blockDescriptor, block, 0, length, blocksOffset + offset) !== length) throw new Error(`short read on ${path}`);
-          return JSON.parse(gunzipSync(block).toString("utf8")) as PathEntry[];
-        } catch (error) {
-          rmSync(path, { force: true });
-          throw error;
-        } finally {
-          if (blockDescriptor !== undefined) closeSync(blockDescriptor);
-        }
+        const [offset, length, checksum] = span;
+        if (readInstead !== undefined) return readInstead.get(name) ?? [];
+        const block = blockAt(path, blocksOffset + offset, length);
+        if (block !== undefined && crc32(block) === checksum) return JSON.parse(gunzipSync(block).toString("utf8")) as PathEntry[];
+        rmSync(path, { force: true });
+        readInstead = readFromGit(index.rows);
+        return readInstead.get(name) ?? [];
       },
     };
   } catch {
@@ -287,8 +326,8 @@ function walkOrder(root: string, options: readonly string[], commit: string, pat
     .map((line) => line.slice(3));
 }
 
-function adoptedReading(root: string, dir: string, commit: string, paths: readonly string[], chain: readonly Segment[], isLinear: boolean, walkOptions: readonly string[]): { adopted: readonly Segment[]; packs: HistoryPack[]; order: string[] | undefined } {
-  const opened = chain.map((segment) => readPack(join(dir, segment.file)));
+function adoptedReading(root: string, dir: string, commit: string, paths: readonly string[], chain: readonly Segment[], isLinear: boolean, options: readonly string[], walkOptions: readonly string[]): { adopted: readonly Segment[]; packs: HistoryPack[]; order: string[] | undefined } {
+  const opened = chain.map((segment) => readPack(join(dir, segment.file), (rows) => groupsFromGit(root, options, paths, rows)));
   if (chain.length === 0 || !opened.every((pack) => pack !== undefined)) return { adopted: [], packs: [], order: undefined };
   if (isLinear) return { adopted: chain, packs: opened as HistoryPack[], order: undefined };
   const order = walkOrder(root, walkOptions, commit, paths);
@@ -308,7 +347,7 @@ export function keptHistoryPacks(root: string, options: readonly string[], walkO
   const fullKey = JSON.stringify({ options, paths, key, writer: storeVersion(root, PACK_SHAPE, ["readings/mirrors/kept-log.ts"]), logShape: logShapeOf(root) });
   const keyHash = createHash("sha256").update(fullKey).digest("hex").slice(0, 16);
   const { chain, isLinear } = adoptableChain(root, commit, segmentsByTop(dir, segmentPattern("history", keyHash)));
-  const { adopted, packs, order } = adoptedReading(root, dir, commit, paths, chain, isLinear, walkOptions);
+  const { adopted, packs, order } = adoptedReading(root, dir, commit, paths, chain, isLinear, options, walkOptions);
   const adoptedTop = adopted[0]?.top;
   const rangeLog = (): LogRead | undefined => (adoptedTop === commit ? undefined : gitLog(root, [...options, "--end-of-options", adoptedTop === undefined ? commit : `${adoptedTop}..${commit}`, "--", ...paths]));
   const fresh = order !== undefined ? uncoveredLog(root, options, paths, order, packs) : rangeLog();
