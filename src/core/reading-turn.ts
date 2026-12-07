@@ -1,10 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { Worker } from "node:worker_threads";
 
-const TURN_STALE_MS = 5 * 60 * 1000;
+const TURN_STALE_MS = 60_000;
+const HEARTBEAT_MS = 2000;
+const LONGEST_HOLD_MS = 30 * 60 * 1000;
 const RECLAIM_STALE_MS = 10_000;
 const registeredCleanup = new Set<string>();
+const beating = new Set<string>();
 
 interface TurnMark {
   token?: unknown;
@@ -92,6 +96,35 @@ function tryAcquireReclaim(reclaimPath: string): boolean {
   }
 }
 
+const BEAT_IN_WORKER = `
+const { readFileSync, utimesSync } = process.getBuiltinModule("node:fs");
+const { workerData: { path, token, beatMs, longestHoldMs } } = process.getBuiltinModule("node:worker_threads");
+const takenAt = Date.now();
+function isStillHeld() {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")).token === token;
+  } catch (error) {
+    return error.code !== "ENOENT";
+  }
+}
+const beat = setInterval(() => {
+  if (Date.now() - takenAt >= longestHoldMs || !isStillHeld()) return clearInterval(beat);
+  try {
+    const now = new Date();
+    utimesSync(path, now, now);
+  } catch {}
+}, beatMs);
+`;
+
+function beatWhileHeld(path: string): void {
+  if (beating.has(path)) return;
+  beating.add(path);
+  const worker = new Worker(BEAT_IN_WORKER, { eval: true, workerData: { path, token: ownToken, beatMs: HEARTBEAT_MS, longestHoldMs: LONGEST_HOLD_MS } });
+  worker.unref();
+  worker.on("error", () => undefined);
+  worker.once("exit", () => beating.delete(path));
+}
+
 function releaseTurn(path: string): void {
   if (isHeldBySelf(path)) rmSync(path, { force: true });
 }
@@ -117,6 +150,7 @@ export function takeReadingTurn(path: string): boolean {
       }
     }
     if (!acquired) return false;
+    beatWhileHeld(path);
     if (!registeredCleanup.has(path)) {
       registeredCleanup.add(path);
       process.once("exit", () => releaseTurn(path));
