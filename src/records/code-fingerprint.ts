@@ -225,7 +225,7 @@ export function codeIdentity(cacheDir: string, entries: readonly string[]): stri
   const name = [...entries].sort().join("+");
   const known = held.get(name);
   if (known !== undefined) return known;
-  const path = join(cacheDir, `code-${createHash("sha1").update(name).digest("hex").slice(0, 12)}.json`);
+  const path = join(cacheDir, `code-${createHash("sha1").update(`${CODE_DIR}\0${name}`).digest("hex").slice(0, 12)}.json`);
   try {
     const kept = JSON.parse(readFileSync(path, "utf8")) as { files?: unknown; key?: unknown; fingerprint?: unknown };
     if (Array.isArray(kept.files) && typeof kept.fingerprint === "string" && kept.key === statKey(kept.files as string[])) {

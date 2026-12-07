@@ -868,8 +868,17 @@ test("the session's stop starts one background reading of the tree it leaves whe
     execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "adopt"], { cwd: project });
     await runHook("SubagentStop", { agent_id: "gap-leave-sub", hook_event_name: "SubagentStop", cwd: project }, project, { refresh });
     assert.equal(started.length, 0, "a subagent stops while its session still edits: no refresh");
-    await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh });
-    assert.deepEqual(started, [structureFingerprint(project)], "the stop starts one reading, of the tree it leaves, even with nothing uncommitted");
+    let mirrorStarts = 0;
+    const mirrorsAlwaysDue = (): boolean => (mirrorStarts += 1) > 0;
+    await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh, mirrors: mirrorsAlwaysDue });
+    assert.equal(started.length, 0, "a stop that starts a mirror reading starts no Structure reading to contend with it for the one reading turn");
+    await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh, mirrors: mirrorsAlwaysDue });
+    assert.deepEqual(started, [structureFingerprint(project)], "the next stop, with both due, starts the Structure reading of the tree it leaves, even with nothing uncommitted");
+    assert.equal(mirrorStarts, 1, "and not the mirror reading, so a mirror reading due at every stop never starves it");
+    const structureDeclines = async (): Promise<false> => false;
+    await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh: structureDeclines, mirrors: mirrorsAlwaysDue });
+    await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh: structureDeclines, mirrors: mirrorsAlwaysDue });
+    assert.equal(mirrorStarts, 3, "a stop whose Structure reading starts nothing, its slot declining, starts the mirror reading instead");
   } finally {
     remove();
   }

@@ -15,7 +15,8 @@
  * a hook that loads this module loads neither.
  */
 
-import { spawn, writeAtomically } from "../../core/index.ts";
+import { execFileSync, spawn, writeAtomically } from "../../core/index.ts";
+import { rulesDigest } from "./rules-digest.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EffectMotif, Finding, Group, MigrationArrow, MirrorReading, Restatement, StackedMigration } from "./model.ts";
@@ -253,6 +254,26 @@ function alive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+function headCommit(root: string): string | undefined {
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export function mirrorsDue(root: string): boolean {
+  const head = headCommit(root);
+  if (head === undefined) return false;
+  const scope = lastMirrorsScope(root);
+  return !(lastMirrors(root)?.commit === head && scope?.commit === head && scope.rules === rulesDigest(root));
+}
+
+export function startMirrorRefresh(root: string, command: readonly string[], now: () => number = Date.now): boolean {
+  if (!mirrorsDue(root)) return false;
+  return refreshMirrorsInBackground(root, command, now);
 }
 
 /** The refresh under way, when one is alive and young enough to still count. */

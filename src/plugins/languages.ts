@@ -439,13 +439,20 @@ function providers(): { language: string; plugin: LoadedPlugin }[] {
 
 const fileRules = new Map<string, { pattern: RegExp; except: RegExp | undefined }>();
 
-function fileRule(language: string): { pattern: RegExp; except: RegExp | undefined } {
+function fileRuleSource(language: string): [files: { pattern: string; except?: string } | undefined, extensions: readonly string[]] {
   // A file rule is one rule, never merged field by field: a swap that names its files either way (a pattern, or a list of
   // extensions) owns them whole, so a swap that adds .svelte by extensions is never left reading the bundled pattern alone.
   const swap = swapsNow().get(language);
   const owner = swap !== undefined && (swap.manifest.files !== undefined || swap.manifest.extensions !== undefined) ? swap : baseProvider(language);
-  const files = owner?.manifest.files;
-  const extensions = owner?.manifest.extensions ?? [];
+  return [owner?.manifest.files, owner?.manifest.extensions ?? []];
+}
+
+export function languageFileRules(): string {
+  return JSON.stringify(providers().map(({ language }) => [language, ...fileRuleSource(language)]));
+}
+
+function fileRule(language: string): { pattern: RegExp; except: RegExp | undefined } {
+  const [files, extensions] = fileRuleSource(language);
   const key = JSON.stringify([files, extensions]);
   let rule = fileRules.get(key);
   if (rule === undefined) {
@@ -644,6 +651,12 @@ export function syntaxOf<S extends SyntaxSlot>(language: string, slot: S): Synta
       return slot === "interfaces" ? (statedFacts(extender, wrapped) as SyntaxTables[S]) : wrapped;
     }, provided),
   );
+}
+
+export function isBundledSlot(language: string, slot: SyntaxSlot): boolean {
+  if (fills(swapsNow().get(language), slot)) return false;
+  if (extendersOf(language).some((plugin) => fills(plugin, slot))) return false;
+  return fills(bundledProvider(language), slot);
 }
 
 /** Whether a plugin fills a slot: its manifest names an export for it. */

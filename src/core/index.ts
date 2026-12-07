@@ -167,4 +167,5 @@ export { userCacheDir, userConfigDir, type HomeSources } from "./user-dir.ts";
 export { CLI_BESIDE, PACKAGE_ROOT, cliArgs, isCoherenceItself } from "./own-cli.ts";
 export { real, within, realpathOr } from "./path-identity.ts";
 export { writeAtomically, type AtomicWriteOptions } from "./atomic-write.ts";
+export { takeReadingTurn } from "./reading-turn.ts";
 export { markRefreshDeferred, markUnderWay, readRefreshMark, refreshInBackgroundSlot, releaseRefresh, type RefreshMark, type RefreshSlot } from "./background-refresh.ts";

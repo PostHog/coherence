@@ -7,7 +7,7 @@
  */
 
 import { join } from "node:path";
-import { markRefreshDeferred, markUnderWay, readRefreshMark, refreshInBackgroundSlot, type RefreshMark, type RefreshSlot } from "../core/index.ts";
+import { markRefreshDeferred, markUnderWay, readRefreshMark, refreshInBackgroundSlot, releaseRefresh, type RefreshMark, type RefreshSlot } from "../core/index.ts";
 
 export type { RefreshMark, RefreshSlot };
 
@@ -22,8 +22,10 @@ function refreshPath(root: string): string {
   return join(root, STRUCTURE_DIR, "refresh.json");
 }
 
-// The question ends the command line, as refreshInBackground spawns it: a test runner whose name pattern merely spells it is no structure query.
-const STRUCTURE_QUERY = /(?:^|\s)query\s+structure(?:\s+--warm-only)?\s*$/;
+export const STRUCTURE_REFRESH_ARGS = ["query", "structure", "--warm-only", "--background"] as const;
+
+// The question and the flags STRUCTURE_REFRESH_ARGS gives it end the command line: a test runner whose name pattern merely spells it is no structure query.
+const STRUCTURE_QUERY = /(?:^|\s)query\s+structure(?:\s+--warm-only)?(?:\s+--background)?\s*$/;
 
 /** Keep the structure refresh's slot, marked as having found a server it needed missing while these warm servers were recorded. */
 export function structureRefreshFoundNoServer(root: string, pid: number, servers: readonly number[]): void {
@@ -44,6 +46,10 @@ export function structureRefreshSlot(root: string, recorded: () => readonly numb
       return recorded().some((pid) => !seen.includes(pid));
     },
   };
+}
+
+export function releaseStructureRefresh(root: string, pid: number): void {
+  releaseRefresh(pid, refreshPath(root));
 }
 
 /** The refresh under way, when one is alive and young enough to still count; undefined otherwise. */

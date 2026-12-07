@@ -1,7 +1,7 @@
 /**
  * query mirrors: the mirror reading on request.
  *
- *   query mirrors [--all] [--limit <n>] [--rev <rev>] [--no-history] [--json | --proposals | --restatements | --paradigms] [--base <rev>] [--refresh]
+ *   query mirrors [--all] [--limit <n>] [--rev <rev>] [--no-history] [--json | --proposals | --restatements | --paradigms] [--base <rev>] [--refresh [--background]]
  *
  * By default the groups the threshold policy surfaces, at HEAD; --all every
  * group; --json the whole reading with the alarms and the proposals;
@@ -15,17 +15,18 @@
  * default options (history read, loose pairs left out) is kept for the hooks
  * (recorded.ts). --refresh is what a hook starts in the background: it reads
  * and keeps only when the kept reading is of another commit, and prints
- * nothing. --base reads that revision too, under the same rules, and says what
+ * nothing, with --background only while it holds the repository's one reading turn. --base reads that revision too, under the same rules, and says what
  * the code removed apart from what the rules changed (from the base's counts
  * kept under earlier rules) and each restatement born since.
  */
 
-import { execFileSync } from "../../core/index.ts";
+import { takeReadingTurn } from "../../core/index.ts";
+import { readingTurnPath } from "../../adapters/project-config.ts";
 import type { Io } from "../../core/index.ts";
-import { MirrorUnable, readMirrors, rulesDigest, type MirrorReading } from "./mirrors.ts";
+import { MirrorUnable, readMirrors, type MirrorReading } from "./mirrors.ts";
 import { keptDeclines, recordAdviceIndex, tuningAt, tuningProposals, tuningText } from "./advice.ts";
 import { alarmsOf, baseComparisonText, compareWithBase, MIRRORS_USAGE, paradigmsText, proposalsOf, readingText, restatementCounts, restatementsText, surfaced } from "./policy.ts";
-import { earlierCounts, lastMirrors, lastMirrorsScope, recordCounts, recordMirrors } from "./recorded.ts";
+import { earlierCounts, mirrorsDue, recordCounts, recordMirrors } from "./recorded.ts";
 
 interface Parsed {
   all: boolean;
@@ -35,15 +36,20 @@ interface Parsed {
   paradigms: boolean;
   history: boolean;
   refresh: boolean;
+  background: boolean;
   base: string | undefined;
   rev: string | undefined;
   limit: number | undefined;
 }
 
 function parse(argv: readonly string[]): Parsed | string {
-  const parsed: Parsed = { all: false, json: false, proposals: false, restatements: false, paradigms: false, history: true, refresh: false, base: undefined, rev: undefined, limit: undefined };
+  const parsed: Parsed = { all: false, json: false, proposals: false, restatements: false, paradigms: false, history: true, refresh: false, background: false, base: undefined, rev: undefined, limit: undefined };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
+    if (arg === "--background") {
+      parsed.background = true;
+      continue;
+    }
     if (arg === "--all") parsed.all = true;
     else if (arg === "--json") parsed.json = true;
     else if (arg === "--proposals") parsed.proposals = true;
@@ -67,14 +73,6 @@ function parse(argv: readonly string[]): Parsed | string {
   return parsed;
 }
 
-function headCommit(root: string): string | undefined {
-  try {
-    return execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return undefined;
-  }
-}
-
 export async function mirrorsCommand(root: string, argv: readonly string[], io: Pick<Io, "out" | "err">, stdin?: NodeJS.ReadableStream): Promise<number> {
   if (argv[0] === "advice") {
     const { mirrorsAdviceCommand } = await import("./advice-cli.ts");
@@ -86,9 +84,8 @@ export async function mirrorsCommand(root: string, argv: readonly string[], io: 
     return 64;
   }
   if (parsed.refresh) {
-    const head = headCommit(root);
-    const scope = lastMirrorsScope(root);
-    if (head === undefined || (lastMirrors(root)?.commit === head && scope?.commit === head && scope.rules === rulesDigest(root))) return 0;
+    if (!mirrorsDue(root)) return 0;
+    if (parsed.background && !takeReadingTurn(readingTurnPath(root))) return 0;
   }
   // Only HEAD with the default options is what orient may stand on.
   const keep = parsed.rev === undefined && parsed.history && !parsed.all;

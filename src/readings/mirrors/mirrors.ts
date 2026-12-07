@@ -16,24 +16,24 @@
  * a detached process takes a new one).
  */
 
-import { execFileSync, spawn } from "../../core/index.ts";
-import { createInterface } from "node:readline";
-import { createHash } from "node:crypto";
+import { execFileSync } from "../../core/index.ts";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { basename, dirname, extname, join, posix } from "node:path";
 import { declaredLanguageOf, type DeclaredLanguage } from "../../adapters/declared-config.ts";
 import { isTestPath } from "../../adapters/adapter.ts";
 import { underIgnored } from "../../adapters/project-files.ts";
-import { DEFAULT_TEST_FOLDERS, readEnforcementConfig } from "../../records/index.ts";
+import { DEFAULT_TEST_FOLDERS, readEnforcementConfig, storeVersion } from "../../records/index.ts";
 import { invokePlugin } from "../../plugins/invoke.ts";
-import { activeLanguages, forProject, languageOfFile, mirrorsExtenderPlugins, mirrorsRuleFiles, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
+import { rulesDigest } from "./rules-digest.ts";
+import { activeLanguages, forProject, isBundledSlot, languageOfFile, mirrorsExtenderPlugins, mirrorsSwapPlugin, syntaxOf } from "../../plugins/languages.ts";
 import { MANIFEST, type LoadedPlugin } from "../../plugins/plugin.ts";
 import { parseSpec } from "../../spec/grammar.ts";
 import { regexWords } from "./predicates.ts";
 import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
 import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
+import { factsCache } from "./facts-cache.ts";
+import { diffPathOf, keptHistoryPacks, type HistoryPack, type HistoryRow, type PathEntry } from "./kept-log.ts";
 import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
@@ -108,43 +108,6 @@ interface Context {
   extractorsByFile: ReadonlyMap<string, MirrorExtractor>;
   /** Distinct active language extractors used during this reading. */
   activeExtractors: readonly MirrorExtractor[];
-}
-
-const CORE_RULE_MODULES = ["mirrors", "restatements", "predicates", "rarity", "migrations", "motifs", "model", "advice", "import-scan"] as const;
-
-/**
- * The rules a mirror reading applies for `root`, as a digest of the core
- * modules plus every active language plugin's Mirrors extractor/advice modules
- * and active Mirrors provider/extender modules: changing an extractor or
- * swapping a provider changes the digest so `--base` compares like with like
- * and `--refresh` re-runs.
- */
-export function rulesDigest(root?: string, options?: { register?: boolean }): string {
-  if (root !== undefined && options?.register !== false) {
-    try {
-      readEnforcementConfig(root);
-    } catch {
-      // Unreadable config falls back to bundled defaults.
-    }
-  }
-  const here = fileURLToPath(import.meta.url);
-  const hash = createHash("sha256");
-  for (const name of CORE_RULE_MODULES) {
-    try {
-      hash.update(readFileSync(join(dirname(here), `${name}${extname(here)}`)));
-    } catch {
-      hash.update(name);
-    }
-  }
-  for (const file of mirrorsRuleFiles(root)) {
-    hash.update("\0");
-    try {
-      hash.update(readFileSync(file));
-    } catch {
-      hash.update(file);
-    }
-  }
-  return hash.digest("hex").slice(0, 12);
 }
 
 /** The default (bundled) Mirrors rules digest. */
@@ -795,67 +758,162 @@ interface Commit {
 }
 
 export const HISTORY_COMMITS = 5000;
+const HISTORY_PACK_SHAPE = "history-pack-1";
 export const HISTORY_LINES = 3_000_000;
 
-export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<{ commits: Commit[]; truncated: boolean }> {
+export interface CommitHistory {
+  size: number;
+  truncated: boolean;
+  shaOf(ordinal: number): string;
+  subjectOf(ordinal: number): string;
+  paths(): string[];
+  diffsOf(path: string): readonly { ordinal: number; diff: FileDiff }[];
+}
+
+export async function readHistory(root: string, rev: string, ignored: readonly string[], bounds: { commits: number; lines: number } = { commits: HISTORY_COMMITS, lines: HISTORY_LINES }): Promise<CommitHistory> {
   const specs = [...new Set([...migrationPathspecs(), "*.md"])].map((g) => `:(glob)**/${g}`);
   const excludes = ignored.flatMap((f) => (f.includes("/") ? [`:(exclude)${f}`] : [`:(exclude,glob)**/${f}`, `:(exclude,glob)**/${f}/**`]));
-  const child = spawn("git", ["log", "-p", "--unified=0", "--no-merges", "--no-renames", "--relative", "--no-color", `--max-count=${bounds.commits + 1}`, "--format=@@@%H%x09%s", rev, "--", ...specs, ...excludes], { cwd: root, stdio: ["ignore", "pipe", "ignore"] });
-  let spawnErr: Error | undefined;
-  let exitCode: number | null = null;
-  const closed = new Promise<void>((resolve) => {
-    child.on("error", (err) => {
-      spawnErr = err;
-      resolve();
-    });
-    child.on("close", (code) => {
-      exitCode = code;
-      resolve();
-    });
-  });
-  const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity });
-  const commits: Commit[] = [];
-  let commit: Commit | undefined;
-  let file: FileDiff | undefined;
-  let read = 0;
-  let commitRead = 0;
-  let truncated = false;
-  for await (const line of lines) {
-    if (line.startsWith("@@@")) {
-      if (commits.length >= bounds.commits || read >= bounds.lines) {
-        truncated = true;
+  const selection = ["--no-merges", "--no-renames", "--relative", `--max-count=${bounds.commits + 1}`];
+  const chain = keptHistoryPacks(root, ["-p", "--unified=0", ...selection, "--no-color", "--format=@@@%H%x09%s"], selection, rev, [...specs, ...excludes], `lines=${bounds.lines}+${storeVersion(root, HISTORY_PACK_SHAPE, ["readings/mirrors/mirrors.ts"])}`);
+  const rows: HistoryRow[] = [];
+  const groups = new Map<string, PathEntry[]>();
+  let tail: number | undefined;
+  let freshCommits = 0;
+  let freshLines = 0;
+  const isPastBounds = (): boolean => freshCommits >= bounds.commits || freshLines >= bounds.lines;
+  if (chain.fresh !== undefined) {
+    let row: HistoryRow | undefined;
+    let entry: PathEntry | undefined;
+    for await (const line of chain.fresh.lines) {
+      if (line.startsWith("@@@")) {
+        if (isPastBounds()) {
+          tail = 0;
+          break;
+        }
+        const [sha, subject] = line.slice(3).split("\t");
+        row = [sha!, subject ?? "", 0];
+        rows.push(row);
+        freshCommits++;
+        entry = undefined;
+        continue;
+      }
+      if (row === undefined) continue;
+      if (line.startsWith("diff --git ")) {
+        const path = diffPathOf(line);
+        entry = [rows.length - 1, 0, [], []];
+        const list = groups.get(path) ?? [];
+        if (list[list.length - 1]?.[0] === entry[0]) list.pop();
+        list.push(entry);
+        groups.set(path, list);
+        continue;
+      }
+      if (entry === undefined) continue;
+      if (line.startsWith("new file mode")) {
+        entry[1] = 1;
+        continue;
+      }
+      if (line.startsWith("+++") || line.startsWith("---") || (!line.startsWith("+") && !line.startsWith("-"))) continue;
+      freshLines++;
+      row[2]++;
+      if (row[2] > bounds.lines) {
+        rows.pop();
+        freshCommits--;
+        for (const list of groups.values()) if (list[list.length - 1]?.[0] === rows.length) list.pop();
+        tail = row[2];
         break;
       }
-      const [sha, subject] = line.slice(3).split("\t");
-      commit = { sha: sha!, subject: subject ?? "", files: new Map() };
-      commits.push(commit);
-      commitRead = 0;
-      file = undefined;
-    } else if (line.startsWith("diff --git ") && commit !== undefined) {
-      file = { added: [], removed: [], created: false };
-      commit.files.set(line.slice(line.lastIndexOf(" b/") + 3), file);
-    } else if (file === undefined) continue;
-    else if (line.startsWith("new file mode")) file.created = true;
-    else if (line.startsWith("+++") || line.startsWith("---")) continue;
-    else if (line.startsWith("+") || line.startsWith("-")) {
-      read++;
-      commitRead++;
-      if (commitRead > bounds.lines) {
-        commits.pop();
-        truncated = true;
-        break;
-      }
-      if (line.startsWith("+")) file.added.push(line.slice(1));
-      else file.removed.push(line.slice(1));
+      (line.startsWith("+") ? entry[2] : entry[3]).push(line.slice(1));
     }
   }
-  lines.close();
-  if (truncated) child.kill();
-  await closed;
-  if (!truncated && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && commits.length === 0))) {
+  const { error: spawnErr, code: exitCode } = chain.fresh?.ended() ?? { code: 0 };
+  const isFreshCut = tail !== undefined;
+  const isFreshFailed = spawnErr !== undefined || (!isFreshCut && exitCode !== 0);
+  const packs = isFreshFailed || (isFreshCut && chain.order === undefined) ? [] : chain.packs;
+  const sources: (readonly HistoryRow[])[] = [rows, ...packs.map((pack) => pack.rows)];
+  const { placed, isCutShort } = isFreshFailed ? { placed: rows.map((_, row): RowAt => [0, row]), isCutShort: isFreshCut } : placedRows(sources, packs, chain.order, isFreshCut);
+  let commitsTaken = 0;
+  let linesRead = 0;
+  for (const [source, row] of placed) {
+    const lines = sources[source]![row]![2];
+    if (commitsTaken >= bounds.commits || linesRead >= bounds.lines || lines > bounds.lines) break;
+    commitsTaken++;
+    linesRead += lines;
+  }
+  const isCut = isCutShort || commitsTaken < placed.length;
+  chain.keep({ rows, tail, order: chain.order, groups }, packs.length, isCut);
+  if (!isCut && (spawnErr !== undefined || (exitCode !== null && exitCode !== 0 && rows.length === 0))) {
     throw new MirrorUnable(`git log failed at ${rev}: ${spawnErr?.message ?? `exit ${exitCode}`}`);
   }
-  return { commits, truncated };
+  const ordinalsBySource = sources.map((source) => new Array<number | undefined>(source.length));
+  placed.slice(0, commitsTaken).forEach(([source, row], ordinal) => {
+    ordinalsBySource[source]![row] = ordinal;
+  });
+  const isUsed = ordinalsBySource.map((ordinals) => ordinals.some((ordinal) => ordinal !== undefined));
+  const entriesOf = (source: number, path: string): readonly PathEntry[] => (source === 0 ? (groups.get(path) ?? []) : packs[source - 1]!.group(path));
+  const rowAt = (ordinal: number): HistoryRow => {
+    const [source, row] = placed[ordinal]!;
+    return sources[source]![row]!;
+  };
+  const toDiff = ([, created, added, removed]: PathEntry): FileDiff => ({ added, removed, created: created === 1 });
+  const diffsByPath = new Map<string, { ordinal: number; diff: FileDiff }[]>();
+  return {
+    size: commitsTaken,
+    truncated: isCut,
+    shaOf: (ordinal) => rowAt(ordinal)[0],
+    subjectOf: (ordinal) => rowAt(ordinal)[1],
+    paths: () => [...new Set([...groups.keys(), ...packs.filter((_, index) => isUsed[index + 1]).flatMap((pack) => pack.groupNames())])],
+    diffsOf(path) {
+      const known = diffsByPath.get(path);
+      if (known !== undefined) return known;
+      const diffs: { ordinal: number; diff: FileDiff }[] = [];
+      for (let source = 0; source < sources.length; source++) {
+        if (!isUsed[source]) continue;
+        for (const entry of entriesOf(source, path)) {
+          const ordinal = ordinalsBySource[source]![entry[0]];
+          if (ordinal !== undefined) diffs.push({ ordinal, diff: toDiff(entry) });
+        }
+      }
+      diffs.sort((left, right) => left.ordinal - right.ordinal);
+      diffsByPath.set(path, diffs);
+      return diffs;
+    },
+  };
+}
+
+type RowAt = [source: number, row: number];
+
+function placedBy(order: readonly string[], sources: readonly (readonly HistoryRow[])[], from: number): { placed: RowAt[]; isCutShort: boolean } {
+  const rowBySha = new Map<string, RowAt>();
+  for (let source = from; source < sources.length; source++) sources[source]!.forEach(([sha], row) => rowBySha.set(sha, [source, row]));
+  const placed: RowAt[] = [];
+  for (const sha of order) {
+    const found = rowBySha.get(sha);
+    if (found === undefined) return { placed, isCutShort: true };
+    placed.push(found);
+  }
+  return { placed, isCutShort: false };
+}
+
+function placedRows(sources: readonly (readonly HistoryRow[])[], packs: readonly HistoryPack[], order: readonly string[] | undefined, isFreshCut: boolean): { placed: RowAt[]; isCutShort: boolean } {
+  if (order !== undefined) return placedBy(order, sources, 0);
+  const placed = sources[0]!.map((_, row): RowAt => [0, row]);
+  if (isFreshCut) return { placed, isCutShort: true };
+  for (const [index, pack] of packs.entries()) {
+    if (pack.order !== undefined) {
+      const below = placedBy(pack.order, sources, index + 1);
+      return { placed: [...placed, ...below.placed], isCutShort: below.isCutShort };
+    }
+    placed.push(...pack.rows.map((_, row): RowAt => [index + 1, row]));
+    if (pack.tail !== undefined) return { placed, isCutShort: true };
+  }
+  return { placed, isCutShort: false };
+}
+
+export async function readCommits(root: string, rev: string, ignored: readonly string[], bounds?: { commits: number; lines: number }): Promise<{ commits: Commit[]; truncated: boolean }> {
+  const history = await readHistory(root, rev, ignored, bounds);
+  const commits: Commit[] = Array.from({ length: history.size }, (_, ordinal) => ({ sha: history.shaOf(ordinal), subject: history.subjectOf(ordinal), files: new Map() }));
+  for (const path of history.paths()) for (const { ordinal, diff } of history.diffsOf(path)) commits[ordinal]!.files.set(path, diff);
+  return { commits, truncated: history.truncated };
 }
 
 const STORY_OR_MOCK = /\.(?:stories|mocks?)\.[^./]+$/i;
@@ -1158,17 +1216,12 @@ function derivedClasses(root: string, rev: string, paths: readonly string[], tex
   return { derived, packages };
 }
 
-function standingBy(commits: readonly Commit[]): (needles: readonly string[], files: readonly string[]) => number {
-  const ordered = [...commits].reverse();
-  const index = new Map(ordered.map((c, i) => [c.sha, i]));
+function standingBy(commits: CommitHistory): (needles: readonly string[], files: readonly string[]) => number {
   return (needles, files) => {
     const want = Math.min(2, needles.length);
     if (want === 0) return 4;
     const names = (l: string): boolean => needles.filter((n) => l.includes(n)).length >= want;
-    const touches = files.map((f) => ordered.filter((c) => {
-      const d = c.files.get(f);
-      return d !== undefined && (d.added.some(names) || d.removed.some(names));
-    }).map((c) => index.get(c.sha)!));
+    const touches = files.map((f) => commits.diffsOf(f).filter(({ diff }) => diff.added.some(names) || diff.removed.some(names)).map(({ ordinal }) => commits.size - 1 - ordinal).reverse());
     if (touches.some((t) => t.length === 0)) return 4;
     const born = Math.max(...touches.map((t) => t[0]!));
     const later = touches.map((t) => new Set(t.filter((i) => i > born)));
@@ -1178,8 +1231,17 @@ function standingBy(commits: readonly Commit[]): (needles: readonly string[], fi
   };
 }
 
-function history(findings: Working[], commits: readonly Commit[], u: Universes): void {
-  const bySha = new Map(commits.map((c) => [c.sha, c]));
+function history(findings: Working[], commits: CommitHistory, u: Universes): void {
+  const ordinalBySha = new Map(Array.from({ length: commits.size }, (_, ordinal) => [commits.shaOf(ordinal), ordinal]));
+  const touchingByFile = new Map<string, Set<number>>();
+  const ordinalsTouching = (file: string): Set<number> => {
+    let ordinals = touchingByFile.get(file);
+    if (ordinals === undefined) {
+      ordinals = new Set(commits.diffsOf(file).map(({ ordinal }) => ordinal));
+      touchingByFile.set(file, ordinals);
+    }
+    return ordinals;
+  };
   const mentionCache = new Map<string, RegExp>();
   const mention = (member: string, quoted: boolean): RegExp => {
     const key = `${quoted}:${member}`;
@@ -1192,38 +1254,31 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     return re;
   };
 
+  const shasOf = (ordinals: Iterable<number>): string[] => [...ordinals].sort((x, y) => x - y).map((ordinal) => commits.shaOf(ordinal));
   const growth = (s: NameSet, member: string): string[] => {
-    const out: string[] = [];
-    for (const c of commits) {
-      if (s.form === "folder") {
-        if (c.files.get(`${s.file}/${member}`)?.created === true) out.push(c.sha);
-      } else if (s.form === "closure") {
-        const files = u.closureFiles.get(s.id);
-        const target = files?.get(member);
-        if (files === undefined || target === undefined) continue;
-        const within = new Set(files.values());
-        for (const [path, d] of c.files) {
-          if (!within.has(path) || path === target) continue;
-          if (d.added.some((l) => /^\s*(import|export|from|use)\b/.test(l) && !/^\s*(import|export)\s+type\b/.test(l) && (l.includes(`/${basename(target)}"`) || l.includes(basename(target, extname(target)))))) {
-            out.push(c.sha);
-            break;
-          }
+    if (s.form === "folder") return shasOf(commits.diffsOf(`${s.file}/${member}`).filter(({ diff }) => diff.created).map(({ ordinal }) => ordinal));
+    if (s.form === "closure") {
+      const files = u.closureFiles.get(s.id);
+      const target = files?.get(member);
+      if (files === undefined || target === undefined) return [];
+      const importing = new Set<number>();
+      for (const path of new Set(files.values())) {
+        if (path === target) continue;
+        for (const { ordinal, diff } of commits.diffsOf(path)) {
+          if (diff.added.some((l) => /^\s*(import|export|from|use)\b/.test(l) && !/^\s*(import|export)\s+type\b/.test(l) && (l.includes(`/${basename(target)}"`) || l.includes(basename(target, extname(target)))))) importing.add(ordinal);
         }
-      } else {
-        const d = c.files.get(s.file);
-        if (d === undefined) continue;
-        const quoted = !["doc-alternation", "doc-table", "prose", "exports", "alternation"].includes(s.form);
-        const re = mention(member, quoted);
-        if (d.added.some((l) => re.test(l)) && !d.removed.some((l) => re.test(l))) out.push(c.sha);
       }
+      return shasOf(importing);
     }
-    return out;
+    const quoted = !["doc-alternation", "doc-table", "prose", "exports", "alternation"].includes(s.form);
+    const re = mention(member, quoted);
+    return shasOf(commits.diffsOf(s.file).filter(({ diff }) => diff.added.some((l) => re.test(l)) && !diff.removed.some((l) => re.test(l))).map(({ ordinal }) => ordinal));
   };
 
   const touches = (s: NameSet, sha: string): boolean => {
-    const c = bySha.get(sha);
-    if (c === undefined) return false;
-    return DERIVED.has(s.form) || c.files.has(s.file);
+    const ordinal = ordinalBySha.get(sha);
+    if (ordinal === undefined) return false;
+    return DERIVED.has(s.form) || ordinalsTouching(s.file).has(ordinal);
   };
 
   const cache = new Map<string, string[]>();
@@ -1260,7 +1315,7 @@ function history(findings: Working[], commits: readonly Commit[], u: Universes):
     for (const [side, only, s, other] of [["b", f.onlyB, f.b, f.a], ["a", f.onlyA, f.a, f.b]] as const) {
       for (const m of only) {
         for (const sha of grown(s, m, view(s, m))) {
-          if (!touches(other, sha)) h.missed.push({ commit: sha.slice(0, 7), subject: bySha.get(sha)!.subject.slice(0, 70), member: m, side });
+          if (!touches(other, sha)) h.missed.push({ commit: sha.slice(0, 7), subject: commits.subjectOf(ordinalBySha.get(sha)!).slice(0, 70), member: m, side });
         }
       }
     }
@@ -1356,11 +1411,14 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     const exclusions = exclusionsOf(config);
     const isIgnored = (p: string): boolean => underIgnored(p, ignored);
     const paths: string[] = [];
+    const blobOf = new Map<string, string>();
     for (const entry of git(root, ["ls-tree", "-r", "-z", commit]).toString("utf8").split("\0")) {
       const tab = entry.indexOf("\t");
       if (tab < 0) continue;
       const path = entry.slice(tab + 1);
-      if (!isIgnored(path)) paths.push(path);
+      if (isIgnored(path)) continue;
+      paths.push(path);
+      blobOf.set(path, entry.slice(0, tab).split(" ")[2]!);
     }
 
     const isTest = (file: string): boolean => FIXTURE.test(file) || isTestPath(file, testFolders);
@@ -1368,6 +1426,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
 
     const codeFiles = new Set<string>();
     const extractorsByFile = new Map<string, MirrorExtractor>();
+    const keptFactsFiles = new Set<string>();
     const activeExtractorSet = new Set<MirrorExtractor>();
     const unread: Record<string, number> = {};
 
@@ -1380,6 +1439,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
           codeFiles.add(p);
           extractorsByFile.set(p, extractor);
           activeExtractorSet.add(extractor);
+          if (isBundledSlot(lang, "mirrors")) keptFactsFiles.add(p);
         } else {
           unread[extname(p)] = (unread[extname(p)] ?? 0) + 1;
         }
@@ -1414,12 +1474,26 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
       activeExtractors,
     };
 
+    const kept = keptFactsFiles.size === 0 ? undefined : factsCache(root, [...texts.keys()].filter((file) => keptFactsFiles.has(file)).map((file) => ({ file, blob: blobOf.get(file)!, isTest: isTest(file) })));
+    const factsByFile = new Map<string, FileMirrorFacts>();
     for (const [file, text] of texts) {
       const extractor = extractorsByFile.get(file);
-      if (extractor !== undefined) {
-        const facts = await extractor.extract({ root, file, text, isTest: isTest(file) });
-        mergeFileFacts(ctx, file, facts);
-      } else if (basename(file) === MANIFEST) readManifest(ctx, file, text);
+      if (extractor === undefined) continue;
+      const blob = blobOf.get(file)!;
+      const isKept = kept !== undefined && keptFactsFiles.has(file);
+      const keptFacts = isKept ? kept.factsOf(file, blob, isTest(file)) : undefined;
+      if (keptFacts !== undefined) {
+        factsByFile.set(file, keptFacts);
+        continue;
+      }
+      const facts = await extractor.extract({ root, file, text, isTest: isTest(file) });
+      if (isKept) kept.keep(file, blob, isTest(file), facts);
+      factsByFile.set(file, facts);
+    }
+    for (const [file, text] of texts) {
+      const facts = factsByFile.get(file);
+      if (facts !== undefined) mergeFileFacts(ctx, file, facts);
+      else if (basename(file) === MANIFEST) readManifest(ctx, file, text);
       else readDoc(ctx, file, text);
     }
     phase("candidates");
@@ -1445,7 +1519,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     phase("universes");
     const { findings, find } = match(ctx, u, options.all === true);
     phase("matching");
-    const commits = options.history === false ? undefined : (await readCommits(root, commit, [...ignored])).commits;
+    const commits = options.history === false ? undefined : await readHistory(root, commit, [...ignored]);
     if (commits !== undefined) {
       history(findings, commits, u);
       phase("history");
@@ -1544,6 +1618,7 @@ export async function readMirrorsCore(root: string, options: MirrorOptions = {})
     const precedent = testNamed[0]?.test;
     const advice = adviceIndexOf({ commit, ctx, testFolders, derived, packages, platform, rarity, ...(precedent === undefined ? {} : { precedent }), paths, texts, migrations: adviceMigrationsOf(annotatedMigrations), restatements });
     phase("advice");
+    kept?.save();
     return { advice, rev, commit, ms: Math.round(performance.now() - t0), phases, sets: ctx.sets.length, read: codeFiles.size, unread, groups, restatements, held, testNamed, ...(unnamed.length === 0 ? {} : { unnamed }), excluded, declared: differ, rules: rulesDigest(root, { register: false }), migrations: annotatedMigrations, ...(stackedMigrations.length === 0 ? {} : { stackedMigrations }), ...(mig.note === undefined ? {} : { migrationsNote: mig.note }), motifs };
   });
 }
@@ -1589,3 +1664,4 @@ export async function readMirrors(root: string, options: MirrorOptions = {}): Pr
     return provider.read(root, options);
   });
 }
+export { rulesDigest } from "./rules-digest.ts";

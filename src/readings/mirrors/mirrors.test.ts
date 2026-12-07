@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { readingTurnPath } from "../../adapters/project-config.ts";
+import { forProject } from "../../plugins/languages.ts";
+import { readEnforcementConfig } from "../../records/index.ts";
 import { mirrorsCommand } from "./cli.ts";
-import { readCommits, readMirrors } from "./mirrors.ts";
+import { readMigrations } from "./migrations.ts";
+import { readCommits, readHistory, readMirrors, type CommitHistory } from "./mirrors.ts";
 import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model.ts";
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
 import { Counts, Rarity } from "./rarity.ts";
@@ -29,6 +34,45 @@ function write(root: string, path: string, text: string): void {
 
 function gitIn(root: string): (...args: string[]) => string {
   return (...args) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8" });
+}
+
+const sharedSegmentsOf = (root: string): string => join(resolve(root, gitIn(root)("rev-parse", "--git-common-dir").trim()), "coherence", "mirrors");
+
+function forgetKept(root: string): void {
+  rmSync(join(root, MIRRORS_DIR), { recursive: true, force: true });
+  rmSync(sharedSegmentsOf(root), { recursive: true, force: true });
+}
+
+function segmentsOf(root: string, name: string): { file: string; top: string; base: string }[] {
+  const dir = sharedSegmentsOf(root);
+  const files = existsSync(dir) ? readdirSync(dir) : [];
+  return files.flatMap((file) => {
+    const match = new RegExp(`^${name}\\.[0-9a-f]{16}\\.([0-9a-f]{40})\\.([0-9a-f]{40}|root)\\.pack$`).exec(file);
+    return match === null ? [] : [{ file, top: match[1]!, base: match[2]! }];
+  });
+}
+
+const factsSegmentsOf = (root: string): string[] => (existsSync(sharedSegmentsOf(root)) ? readdirSync(sharedSegmentsOf(root)).filter((file) => /^facts\.[0-9a-f]{16}\.[0-9a-f]{16}\.jsonl$/.test(file)) : []);
+
+function factsKeptIn(root: string): [string, string, boolean][] {
+  return factsSegmentsOf(root).flatMap((file) =>
+    readFileSync(join(sharedSegmentsOf(root), file), "utf8")
+      .split("\n")
+      .filter((line) => line.includes("\t"))
+      .map((line) => JSON.parse(line.slice(0, line.indexOf("\t"))) as [string, string, boolean]),
+  );
+}
+
+async function readWithNothingKept<T>(root: string, read: () => Promise<T>): Promise<T> {
+  const dir = sharedSegmentsOf(root);
+  const aside = `${dir}.aside`;
+  if (existsSync(dir)) renameSync(dir, aside);
+  try {
+    return await read();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    if (existsSync(aside)) renameSync(aside, dir);
+  }
 }
 
 /**
@@ -494,4 +538,497 @@ test("the history is read as a stream within bounds: newest first, stopping at a
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the history read after HEAD moves reads only the commits since the kept reading and gives what a full read gives", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-history-"));
+  try {
+    const git = gitIn(root);
+    git("init", "-q", "-b", "main");
+    const callers = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+    const tracked = ["src/lifecycle/work-meter.ts", ...callers];
+    write(root, "src/lifecycle/work-meter.ts", 'import { spawnSync as raw } from "node:child_process";\nexport const spawnSync = raw;\n');
+    for (const caller of callers) write(root, caller, `import { spawnSync } from "node:child_process";\nexport const run = () => spawnSync("${caller}");\n`);
+    write(root, "NOTES.md", "- start\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "spawn everywhere");
+    const migrate = (caller: string): void => {
+      write(root, caller, `import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("${caller}");\n`);
+      write(root, "NOTES.md", `${readFileSync(join(root, "NOTES.md"), "utf8")}- ${caller}\n`);
+      git("add", "-A");
+      git("commit", "-q", "-m", `migrate ${caller}`);
+    };
+    const head = (): string => git("rev-parse", "HEAD").trim();
+    const baseAtHead = (name: string): string | undefined => segmentsOf(root, name).find((segment) => segment.top === head())?.base;
+    const withoutTimings = ({ ms: _ms, phases: _phases, ...reading }: MirrorReading): unknown => ({ ...reading, advice: reading.advice === undefined ? undefined : { ...reading.advice, at: "" } });
+    const readBoth = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", ["node_modules", ".coherence"]), migrations: await readMigrations(root, "HEAD", tracked), reading: withoutTimings(await readMirrors(root)) });
+    const readFull = async (): Promise<unknown> => {
+      forgetKept(root);
+      return readBoth();
+    };
+
+    migrate("src/a.ts");
+    migrate("src/b.ts");
+    await readBoth();
+    migrate("src/c.ts");
+    migrate("src/d.ts");
+    const incremental = (await readBoth()) as { migrations: { arrows: unknown[] } };
+    assert.equal(baseAtHead("history"), git("rev-parse", "HEAD~2").trim(), "the history read joined the kept lines below the new ones");
+    assert.ok(readdirSync(sharedSegmentsOf(root)).some((file) => /^migrations\.[0-9a-f]{16}\.json\.gz$/.test(file)), "the migration read kept its single-file cache");
+    assert.ok(incremental.migrations.arrows.length > 0, "the fixture mines a migration");
+    const ignoringA = { isIgnored: (file: string): boolean => file === "src/a.ts" };
+    const keptIgnoringA = await readMigrations(root, "HEAD", tracked, ignoringA);
+    const keptBlobs = (): string[] => factsKeptIn(root).map(([file, blob]) => `${file} ${blob}`);
+    const headBlobs = tracked.map((file) => `${file} ${git("rev-parse", `HEAD:${file}`).trim()}`);
+    assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "each code file's facts are kept under its current blob");
+    await readMirrors(root, { rev: "HEAD~3", history: false });
+    assert.deepEqual(headBlobs.filter((pair) => !keptBlobs().includes(pair)), [], "a reading at another commit keeps the facts of HEAD's files");
+    const keptHistory = await readHistory(root, "HEAD", ["node_modules", ".coherence"]);
+    const diffsByFile = (file: string, commits: readonly { sha: string; files: ReadonlyMap<string, unknown> }[]): unknown[] => commits.flatMap((commit) => (commit.files.has(file) ? [{ sha: commit.sha, diff: commit.files.get(file) }] : []));
+    const perFile = (history: Awaited<ReturnType<typeof readHistory>>): unknown[] => ["NOTES.md", ...tracked].map((file) => history.diffsOf(file).map(({ ordinal, diff }) => ({ sha: history.shaOf(ordinal), diff })));
+    const keptPerFile = perFile(keptHistory);
+    assert.deepEqual(incremental, await readFull());
+    forgetKept(root);
+    assert.deepEqual(keptIgnoringA, await readMigrations(root, "HEAD", tracked, ignoringA), "a kept migration read applies the ignore rule it is given");
+    const fullCommits = (await readCommits(root, "HEAD", ["node_modules", ".coherence"])).commits;
+    assert.deepEqual(keptPerFile, ["NOTES.md", ...tracked].map((file) => diffsByFile(file, fullCommits)), "the kept history gives each file's diffs as a full read does");
+
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function notesRepo(prefix: string, commits: number): { root: string; git: (...args: string[]) => string } {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const git = gitIn(root);
+  git("init", "-q", "-b", "main");
+  for (let commitIndex = 0; commitIndex < commits; commitIndex++) {
+    write(root, "NOTES.md", `${existsSync(join(root, "NOTES.md")) ? readFileSync(join(root, "NOTES.md"), "utf8") : ""}- note ${commitIndex}\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", `note ${commitIndex}`);
+  }
+  return { root, git };
+}
+
+test("a history read after HEAD moves reads in full when the attributes that shape git diffs change", async () => {
+  const { root, git } = notesRepo("coherence-kept-attributes-", 3);
+  try {
+    await readCommits(root, "HEAD", []);
+    write(root, ".gitattributes", "*.md -diff\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "md is binary");
+    const afterAttributes = await readCommits(root, "HEAD", []);
+    forgetKept(root);
+    assert.deepEqual(afterAttributes, await readCommits(root, "HEAD", []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a kept pack whose queried blocks are damaged after the reading opened it is read from git instead, so the reading gives what a reading with nothing kept gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-damaged-", 3);
+  const diffsByPath = (history: CommitHistory): unknown => history.paths().map((path) => [path, history.diffsOf(path).map(({ ordinal, diff }) => [history.shaOf(ordinal), diff])]);
+  try {
+    write(root, "café.md", "- a note git prints quoted\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "a note with a quoted name");
+    await readCommits(root, "HEAD", []);
+    write(root, "NOTES.md", `${readFileSync(join(root, "NOTES.md"), "utf8")}- note after the pack\n`);
+    git("commit", "-q", "-am", "note after the pack");
+    const [segment] = segmentsOf(root, "history");
+    const history = await readHistory(root, "HEAD", []);
+    const path = join(sharedSegmentsOf(root), segment!.file);
+    const bytes = readFileSync(path);
+    for (let at = 4 + bytes.readUInt32BE(0); at < bytes.length; at++) bytes[at] = bytes[at]! ^ 0xff;
+    writeFileSync(path, bytes);
+    assert.deepEqual(diffsByPath(history), diffsByPath(await readWithNothingKept(root, () => readHistory(root, "HEAD", []))));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a history read in a shallow clone reads in full once the clone is deepened", async () => {
+  const { root: origin } = notesRepo("coherence-kept-origin-", 8);
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-shallow-"));
+  try {
+    execFileSync("git", ["clone", "-q", "--depth", "3", `file://${origin}`, root]);
+    await readCommits(root, "HEAD", []);
+    gitIn(root)("fetch", "-q", "--unshallow");
+    const afterDeepen = await readCommits(root, "HEAD", []);
+    forgetKept(root);
+    assert.deepEqual(afterDeepen, await readCommits(root, "HEAD", []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(origin, { recursive: true, force: true });
+  }
+});
+
+test("a history read whose git dies from a signal keeps nothing", async () => {
+  const { root } = notesRepo("coherence-kept-killed-", 6);
+  const shim = mkdtempSync(join(tmpdir(), "coherence-kept-shim-"));
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const path = process.env.PATH;
+  try {
+    write(shim, "git", `#!/bin/sh\nif [ "$1" = log ]; then "${realGit}" "$@" | head -n 5; kill -9 $$; fi\nexec "${realGit}" "$@"\n`);
+    chmodSync(join(shim, "git"), 0o755);
+    process.env.PATH = `${shim}:${path}`;
+    await readCommits(root, "HEAD", []);
+    process.env.PATH = path;
+    const afterKill = await readCommits(root, "HEAD", []);
+    forgetKept(root);
+    assert.deepEqual(afterKill, await readCommits(root, "HEAD", []));
+  } finally {
+    process.env.PATH = path;
+    rmSync(root, { recursive: true, force: true });
+    rmSync(shim, { recursive: true, force: true });
+  }
+});
+
+test("a kept migration read reads in full when a project plugin changes which files a language takes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-file-rule-"));
+  try {
+    const git = gitIn(root);
+    git("init", "-q", "-b", "main");
+    const callers = ["src/a.ts", "src/b.ts", "src/c.ts"];
+    const tracked = ["src/lifecycle/work-meter.ts", ...callers];
+    write(root, ".gitignore", ".coherence\nplugins\ncoherence.config.json\n");
+    write(root, "src/lifecycle/work-meter.ts", 'import { spawnSync as raw } from "node:child_process";\nexport const spawnSync = raw;\n');
+    for (const caller of callers) write(root, caller, `import { spawnSync } from "node:child_process";\nexport const run = () => spawnSync("${caller}");\n`);
+    git("add", "-A");
+    git("commit", "-q", "-m", "spawn everywhere");
+    for (const caller of callers) {
+      write(root, caller, `import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("${caller}");\n`);
+      git("add", "-A");
+      git("commit", "-q", "-m", `migrate ${caller}`);
+    }
+    write(root, "coherence.config.json", JSON.stringify({ language: "typescript" }));
+    readEnforcementConfig(root);
+    await forProject(root, () => readMigrations(root, "HEAD", tracked));
+    write(root, "coherence.config.json", JSON.stringify({ language: "typescript", plugins: { svelte: "./plugins/svelte" } }));
+    write(root, "plugins/svelte/plugin.json", JSON.stringify({ name: "svelte", version: "0.1.0", pluginApi: 1, provides: { language: "typescript" }, module: "./index.ts", extensions: [".svelte"] }));
+    write(root, "plugins/svelte/index.ts", 'export default { adapter: ({ language }) => ({ language, ladder: { top: "reference-choked", because: "x", rungs: [] }, ready: async () => ({ ok: true }), resolve: async () => ({ ok: false, reason: "x" }), references: async () => [], visibility: async () => ({ enforced: false, visible: true, evidence: "x" }), testFilter: (v) => v, refute: async () => ({ seen: false, staged: [], account: "x" }), forget: async () => {}, close: async () => {} }) };\n');
+    readEnforcementConfig(root);
+    const kept = await forProject(root, () => readMigrations(root, "HEAD", tracked));
+    forgetKept(root);
+    assert.deepEqual(kept, await forProject(root, () => readMigrations(root, "HEAD", tracked)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a history read after a kept pack was cut short reads in full and gives what a full read gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-torn-", 4);
+  try {
+    await readCommits(root, "HEAD", []);
+    const [segment] = segmentsOf(root, "history");
+    const packPath = join(sharedSegmentsOf(root), segment!.file);
+    writeFileSync(packPath, readFileSync(packPath).subarray(0, -3));
+    git("commit", "-q", "--allow-empty", "-m", "move HEAD");
+    const afterTear = await readCommits(root, "HEAD", []);
+    assert.deepEqual(afterTear, await readWithNothingKept(root, () => readCommits(root, "HEAD", [])));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a pull that lands on a merge reads on from the merge's first parent and gives what a full read gives, with the merged commits dated between the main line's, a window that cuts through them, and git set to show signatures", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-merge-"));
+  let clock = 1_700_000_000;
+  const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: `@${clock} +0000`, GIT_COMMITTER_DATE: `@${clock} +0000` } });
+  const callers = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+  const tracked = ["src/lifecycle/work-meter.ts", ...callers];
+  const commitAll = (message: string, isSigned = false): void => {
+    git("add", "-A");
+    git("commit", "-q", ...(isSigned ? ["-S"] : []), "-m", message);
+  };
+  const note = (path: string, text: string, isSigned = false): void => {
+    clock += 60;
+    write(root, path, `${existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : ""}- ${text}\n`);
+    commitAll(text, isSigned);
+  };
+  const migrate = (caller: string): void => {
+    clock += 60;
+    write(root, caller, `import { spawnSync } from "./lifecycle/work-meter.ts";\nexport const run = () => spawnSync("${caller}");\n`);
+    commitAll(`migrate ${caller}`);
+  };
+  const pull = (branch: string): void => {
+    clock += 60;
+    git("checkout", "-q", "main");
+    git("merge", "-q", "-S", "--no-ff", "-m", `merge ${branch}`, branch);
+  };
+  const head = (): string => git("rev-parse", "HEAD").trim();
+  const baseAt = (name: string, sha: string): string | undefined => segmentsOf(root, name).find((segment) => segment.top === sha)?.base;
+  const readAll = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", []), window: await readCommits(root, "HEAD", [], { commits: 6, lines: 1000 }), narrow: await readCommits(root, "HEAD", [], { commits: 2, lines: 1000 }), migrations: await readMigrations(root, "HEAD", tracked) });
+  const readAndCompare = async (label: string): Promise<void> => {
+    const kept = await readAll();
+    assert.deepEqual(kept, await readWithNothingKept(root, readAll), label);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "log.showSignature", "true");
+    git("config", "gpg.format", "ssh");
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", join(root, ".git", "signing-key")]);
+    git("config", "user.signingkey", join(root, ".git", "signing-key"));
+    write(root, "src/lifecycle/work-meter.ts", 'import { spawnSync as raw } from "node:child_process";\nexport const spawnSync = raw;\n');
+    for (const caller of callers) write(root, caller, `import { spawnSync } from "node:child_process";\nexport const run = () => spawnSync("${caller}");\n`);
+    write(root, "NOTES.md", "- start\n");
+    commitAll("spawn everywhere");
+    for (let step = 0; step < 4; step++) note("NOTES.md", `main ${step}`);
+    await readAll();
+    git("checkout", "-q", "-b", "topic", "HEAD~3");
+    note("TOPIC.md", "topic 0");
+    git("checkout", "-q", "main");
+    migrate("src/a.ts");
+    git("checkout", "-q", "topic");
+    migrate("src/b.ts");
+    git("checkout", "-q", "main");
+    note("NOTES.md", "main 4");
+    git("checkout", "-q", "topic");
+    note("TOPIC.md", "topic 1", true);
+    git("checkout", "-q", "main");
+    await readAll();
+    const firstParent = head();
+    pull("topic");
+    await readAndCompare("a merge whose branch interleaves with the main line");
+    assert.equal(baseAt("history", head()), firstParent, "a merge reads history on from its first parent");
+    assert.ok(readdirSync(sharedSegmentsOf(root)).some((file) => /^migrations\.[0-9a-f]{16}\.json\.gz$/.test(file)), "a merge keeps its single-file migrations cache");
+    git("checkout", "-q", "-b", "other", "HEAD~2");
+    migrate("src/c.ts");
+    git("checkout", "-q", "main");
+    note("NOTES.md", "main 5");
+    git("checkout", "-q", "other");
+    note("OTHER.md", "other 0");
+    git("checkout", "-q", "main");
+    await readAll();
+    pull("other");
+    await readAndCompare("a second merge");
+    const merge = head();
+    note("NOTES.md", "after the merges");
+    await readAndCompare("a move past two merges");
+    assert.equal(baseAt("history", head()), merge, "a move past a merge reads on from the merge");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a pull of a merge whose branch holds a commit past the window's line bound gives what a full read gives, the read cut short at the bound", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coherence-kept-merge-cut-"));
+  let clock = 1_700_000_000;
+  const git = (...args: string[]): string => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: `@${clock} +0000`, GIT_COMMITTER_DATE: `@${clock} +0000` } });
+  const commitWith = (path: string, text: string, message: string): void => {
+    clock += 60;
+    write(root, path, text);
+    git("add", "-A");
+    git("commit", "-q", "-m", message);
+  };
+  const readAll = async (): Promise<unknown> => ({ history: await readCommits(root, "HEAD", []), window: await readCommits(root, "HEAD", [], { commits: 6, lines: 1000 }) });
+  try {
+    git("init", "-q", "-b", "main");
+    commitWith("NOTES.md", "- start\n", "start");
+    commitWith("NOTES.md", "- start\n- main 0\n", "main 0");
+    git("checkout", "-q", "-b", "topic");
+    commitWith("BIG.md", Array.from({ length: 100000 }, (_, line) => `- line ${line}`).join("\n"), "a commit past the window's line bound");
+    git("checkout", "-q", "main");
+    commitWith("NOTES.md", "- start\n- main 0\n- main 1\n", "main 1");
+    await readAll();
+    clock += 60;
+    git("merge", "-q", "--no-ff", "-m", "merge topic", "topic");
+    const kept = await readAll();
+    assert.deepEqual(kept, await readWithNothingKept(root, readAll));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("kept history segments live in the repository's git folder, shared by its worktrees, and every reading after a rebase, an amend, a merge or a new worktree gives what a full read gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-shared-", 3);
+  const worktree = `${root}-worktree`;
+  try {
+    const head = (): string => git("rev-parse", "HEAD").trim();
+    const baseAt = (sha: string): string | undefined => segmentsOf(root, "history").find((segment) => segment.top === sha)?.base;
+    const readAndCompare = async (at: string, label: string): Promise<void> => {
+      const kept = await readCommits(at, "HEAD", []);
+      assert.deepEqual(kept, await readWithNothingKept(at, () => readCommits(at, "HEAD", [])), label);
+    };
+    await readAndCompare(root, "first read");
+    const firstTop = head();
+    assert.equal(baseAt(firstTop), "root");
+    assert.equal(existsSync(join(root, MIRRORS_DIR, "history.json")), false, "no history kept under the checkout");
+
+    git("commit", "-q", "--allow-empty", "-m", "four");
+    await readAndCompare(root, "a move");
+    git("commit", "-q", "--amend", "--allow-empty", "-m", "four, amended");
+    await readAndCompare(root, "an amend");
+    assert.equal(baseAt(head()), firstTop, "an amend reads on from the kept commit below it");
+
+    git("checkout", "-q", "-b", "topic", "HEAD~1");
+    write(root, "TOPIC.md", "topic\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "topic");
+    await readAndCompare(root, "a branch");
+    const amendedMain = git("rev-parse", "main").trim();
+    git("rebase", "-q", "main");
+    await readAndCompare(root, "a rebase");
+    assert.equal(baseAt(head()), amendedMain, "a rebase reads on from the kept commit it now sits on");
+
+    git("checkout", "-q", "main");
+    git("merge", "-q", "--no-ff", "-m", "merge topic", "topic");
+    await readAndCompare(root, "a merge");
+    assert.equal(baseAt(head()), git("rev-parse", "HEAD^1").trim(), "a merge reads on from its first parent");
+    const merge = head();
+    git("commit", "-q", "--allow-empty", "-m", "after the merge");
+    await readAndCompare(root, "a move past a merge");
+    assert.equal(baseAt(head()), merge, "a move past a merge reads on from the merge");
+
+    git("worktree", "add", "-q", "--detach", worktree, "HEAD");
+    const keptBefore = segmentsOf(root, "history").length;
+    await readAndCompare(worktree, "a new worktree");
+    assert.equal(segmentsOf(root, "history").length, keptBefore, "a new worktree at a kept commit reads nothing new");
+
+  } finally {
+    rmSync(worktree, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("each of many moves reads only its own commit until the chain of kept history segments is full, then reads in full, so a reading opens at most 32 segments and gives what a full read gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-moves-", 3);
+  try {
+    const head = (): string => git("rev-parse", "HEAD").trim();
+    const baseAt = (sha: string): string | undefined => segmentsOf(root, "history").find((segment) => segment.top === sha)?.base;
+    await readCommits(root, "HEAD", []);
+    for (let move = 0; move < 40; move++) {
+      const previous = head();
+      git("commit", "-q", "--allow-empty", "-m", `move ${move}`);
+      await readCommits(root, "HEAD", []);
+      assert.ok([previous, "root"].includes(baseAt(head())!), `move ${move} reads only its own commit, or in full once the chain is full`);
+    }
+    assert.deepEqual(await readCommits(root, "HEAD", []), await readWithNothingKept(root, () => readCommits(root, "HEAD", [])), "the 41st move");
+    let hops = 0;
+    for (let top: string | undefined = head(); top !== undefined && top !== "root"; top = baseAt(top)) hops++;
+    assert.ok(hops <= 32, `a reading opens at most 32 segments, not ${hops}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("two Coherence installs reading one checkout each keep their own code identity, so a new worktree reads on from its install's segments", async () => {
+  const { root, git } = notesRepo("coherence-kept-installs-", 3);
+  const otherInstall = mkdtempSync(join(tmpdir(), "coherence-other-install-"));
+  const worktree = `${root}-worktree`;
+  const ownInstall = resolve(SRC, "..");
+  try {
+    for (const folder of ["src", "plugins"]) execFileSync("cp", ["-r", join(ownInstall, folder), join(otherInstall, folder)]);
+    execFileSync("cp", [join(ownInstall, "package.json"), join(otherInstall, "package.json")]);
+    execFileSync("ln", ["-s", join(ownInstall, "node_modules"), join(otherInstall, "node_modules")]);
+    write(otherInstall, "src/readings/mirrors/kept-log.ts", `${readFileSync(join(otherInstall, "src/readings/mirrors/kept-log.ts"), "utf8")}export const OTHER_RELEASE = true;\n`);
+    const readWith = (install: string, at: string): void => {
+      execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", `const { readCommits } = await import(${JSON.stringify(join(install, "src/readings/mirrors/mirrors.ts"))}); await readCommits(${JSON.stringify(at)}, "HEAD", []);`]);
+    };
+    readWith(otherInstall, root);
+    readWith(ownInstall, root);
+    const keptBefore = segmentsOf(root, "history").length;
+    git("worktree", "add", "-q", "--detach", worktree, "HEAD");
+    readWith(ownInstall, worktree);
+    assert.equal(segmentsOf(root, "history").length, keptBefore, "the new worktree reads on from its install's own segment");
+  } finally {
+    if (existsSync(worktree)) git("worktree", "remove", "--force", worktree);
+    rmSync(root, { recursive: true, force: true });
+    rmSync(otherInstall, { recursive: true, force: true });
+  }
+});
+
+test("a history read removes kept segments nobody read for three days and unfinished writes an hour old", async () => {
+  const { root, git } = notesRepo("coherence-kept-aged-", 3);
+  try {
+    await readCommits(root, "HEAD", []);
+    const [used] = segmentsOf(root, "history");
+    const dir = sharedSegmentsOf(root);
+    const longAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
+    write(dir, `history.${"0".repeat(16)}.${"1".repeat(40)}.root.pack`, "unused");
+    utimesSync(join(dir, `history.${"0".repeat(16)}.${"1".repeat(40)}.root.pack`), longAgo, longAgo);
+    write(dir, "history.unfinished.tmp", "half written");
+    utimesSync(join(dir, "history.unfinished.tmp"), new Date(Date.now() - 2 * 60 * 60 * 1000), new Date(Date.now() - 2 * 60 * 60 * 1000));
+    write(dir, `history.${"0".repeat(16)}.${"2".repeat(40)}.root.pack`, "used lately elsewhere");
+    utimesSync(join(dir, used!.file), longAgo, longAgo);
+    git("commit", "-q", "--allow-empty", "-m", "move HEAD");
+    await readCommits(root, "HEAD", []);
+    const left = readdirSync(dir).filter((file) => file.startsWith("history."));
+    assert.ok(left.includes(used!.file), "a segment the reading used is kept");
+    assert.ok(left.includes(`history.${"0".repeat(16)}.${"2".repeat(40)}.root.pack`), "a segment used lately is kept");
+    assert.equal(left.includes(`history.${"0".repeat(16)}.${"1".repeat(40)}.root.pack`), false);
+    assert.equal(left.includes("history.unfinished.tmp"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("each code file's extracted facts are kept once in the repository's git folder: a new worktree extracts none, a segment is kept while readings use it and removed only by one that read it, many moves leave few segments to read without losing rows other worktrees read, and every reading gives what a reading with nothing kept gives", async () => {
+  const files: Record<string, string> = {};
+  for (let index = 0; index < 12; index++) files[`src/part${index}.ts`] = `export const PART_${index} = ["alpha", "beta", "gamma", "delta"];\nexport const LABEL_${index} = "part ${index}";\n`;
+  const root = repositoryOf(files);
+  const worktree = `${root}-worktree`;
+  const git = gitIn(root);
+  const withoutTimings = ({ ms: _ms, phases: _phases, ...reading }: MirrorReading): unknown => ({ ...reading, advice: reading.advice === undefined ? undefined : { ...reading.advice, at: "" } });
+  const readAndCompare = async (at: string, label: string): Promise<void> => {
+    const kept = withoutTimings(await readMirrors(at, { history: false }));
+    assert.deepEqual(kept, withoutTimings(await readWithNothingKept(at, () => readMirrors(at, { history: false }))), label);
+  };
+  try {
+    write(root, join(MIRRORS_DIR, "facts.json"), "{}");
+    await readAndCompare(root, "first reading");
+    assert.equal(existsSync(join(root, MIRRORS_DIR, "facts.json")), false, "no facts kept under the checkout, and 1.18.0's facts file is removed");
+    assert.deepEqual(factsKeptIn(root).map(([file]) => file).sort(), Object.keys(files).sort(), "each code file's facts are kept in the shared folder");
+
+    git("worktree", "add", "-q", "--detach", worktree, "HEAD");
+    const keptBefore = factsSegmentsOf(root);
+    await readAndCompare(worktree, "a new worktree");
+    assert.deepEqual(factsSegmentsOf(root), keptBefore, "a new worktree at a kept commit extracts nothing");
+
+    const [segment] = keptBefore;
+    const [kept] = factsSegmentsOf(root);
+    const longAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
+    utimesSync(join(sharedSegmentsOf(root), kept!), longAgo, longAgo);
+    await readMirrors(root, { history: false });
+    assert.deepEqual(factsSegmentsOf(root), keptBefore, "a segment a reading used is kept, however long it sat unused before");
+    const otherWorktrees = join(sharedSegmentsOf(root), segment!.replace(/\.[0-9a-f]{16}\.jsonl$/, ".1111111111111111.jsonl"));
+    writeFileSync(otherWorktrees, `${JSON.stringify(["src/elsewhere.ts", "0".repeat(40), false])}\t{}\n`);
+    appendFileSync(join(sharedSegmentsOf(root), kept!), `${JSON.stringify(["src/sibling.ts", "2".repeat(40), false])}\t{}\n`);
+
+    for (let move = 0; move < 16; move++) {
+      write(root, `src/part${move % 8}.ts`, `export const PART_${move % 8} = ["alpha", "beta", "gamma", "move${move}"];\n`);
+      git("commit", "-qam", `move ${move}`);
+      await readMirrors(root, { history: false });
+    }
+    const lastReadingAt = Date.now();
+    await readMirrors(root, { history: false });
+    const readLast = factsSegmentsOf(root).filter((file) => statSync(join(sharedSegmentsOf(root), file)).mtimeMs >= lastReadingAt);
+    assert.ok(readLast.length <= 8, `a reading after many moves reads few facts segments (${readLast.length})`);
+    assert.ok(factsSegmentsOf(root).length <= 8, `many moves leave few facts segments to scan (${factsSegmentsOf(root).length})`);
+    assert.ok(existsSync(otherWorktrees), "a reading never removes a segment it did not read");
+    assert.ok(factsKeptIn(root).some(([file]) => file === "src/sibling.ts"), "a reading that merges segments keeps the rows other worktrees read from them");
+    await readAndCompare(root, "after many moves");
+  } finally {
+    if (existsSync(worktree)) git("worktree", "remove", "--force", worktree);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a background mirror refresh reads only while it holds its repository's one reading turn, and leaves the commit to a later hook otherwise", async () => {
+  const { root, second } = driftedRepository();
+  const io = { out: () => {}, err: () => {} };
+  const turn = readingTurnPath(root);
+  const otherReading = spawn(process.execPath, ["--input-type=module", "-e", `import { takeReadingTurn } from ${JSON.stringify(new URL("../../core/reading-turn.ts", import.meta.url).href)}; console.log(takeReadingTurn(${JSON.stringify(turn)})); setTimeout(() => {}, 30_000);`], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    const [said] = (await once(otherReading.stdout!, "data")) as [Buffer];
+    assert.equal(said.toString().trim(), "true");
+    assert.equal(await mirrorsCommand(root, ["--refresh", "--background"], io), 0);
+    assert.equal(lastMirrors(root), undefined, "a turn another reading holds leaves the commit unread");
+  } finally {
+    otherReading.kill();
+  }
+  await once(otherReading, "exit");
+  assert.equal(await mirrorsCommand(root, ["--refresh", "--background"], io), 0);
+  assert.equal(lastMirrors(root)?.commit, second, "a turn whose holder was stopped is taken");
+  rmSync(root, { recursive: true, force: true });
 });
