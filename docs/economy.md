@@ -48,10 +48,17 @@ PostToolUse of a reading tool naming a file under the root, appended to
 `.coherence/traces/<session>.jsonl`. At Stop a snapshot line records the
 patch (the working tree against HEAD, plus untracked), the files read, and
 the closure predicted for the patch. The stop starts it detached
-(`economy --snapshot <session>`) and never waits, so its Economy line
-reports the newest snapshot already recorded and a session's last stop
-only records one. A snapshot's `at` is when the detached run finishes, 5–9 s
-or more after the stop, so calibrate does not count a defect recorded in
+(`economy --snapshot <session>`) and never waits, and a session's last stop
+only records one. The stop says nothing about the snapshot unless the
+project's `coherence.config.json` sets `"economyLine": true`
+([config.md](config.md#the-project)). Then each stop adds an Economy line
+over the newest snapshot already recorded: the files the prediction names
+beside the ones the session wrote, and which of those it never read. The
+line is off by default because it comes after the agent has stopped, when
+the agent can no longer read those files. A subagent's line counts only the
+subagent's own reads. Calibrate reads the snapshot, not the line, so the
+setting changes nothing it reports. A snapshot's `at` is when the detached
+run finishes, 5–9 s or more after the stop, so calibrate does not count a defect recorded in
 that window against it. A snapshot that fails is not retried for the same
 patch: its mark keeps the fingerprint either way, as the structure refresh's
 does, and the next edit or read starts a new one. Traces are not committed: per session and larger than the journal, while the labels

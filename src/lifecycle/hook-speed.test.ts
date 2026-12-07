@@ -11,7 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { patchFingerprint, recordWriteTrace, sessionPatch, snapshotInBackground, snapshotSession, snapshotSlot, traceFile, type Snapshot } from "../economy/trace.ts";
+import { lastSnapshot, patchFingerprint, recordWriteTrace, sessionPatch, snapshotInBackground, snapshotSession, snapshotSlot, traceFile, type Snapshot } from "../economy/trace.ts";
 import { WARM_UP, economyStopText, editContext, runHook, specBlock } from "./hook.ts";
 import { pendingCandidates } from "../lexicon/work.ts";
 import { TypeScriptAdapter } from "../../plugins/typescript/typescript.ts";
@@ -52,16 +52,37 @@ test("a stop predicts for the session's own writes: never another session's or a
   }
 });
 
-test("regulate names the files the prediction found beyond what the session wrote, and which of them it never read", () => {
+test("regulate says no economy line unless the config asks for one, and records the snapshot either way; asked, it names the files the prediction found beyond what the session wrote, and which of them it never read", async () => {
   const snapshot = (predicted: string[], read: string[]): Snapshot => ({ kind: "snapshot", at: "2026-10-06T00:00:00.000Z", session: "s1", commit: null, changed: ["src/a.ts"], read, predicted, tokens: 0, instrument: { language: "typescript", server: "warm" } });
   const text = economyStopText(snapshot(["src/a.ts", "src/b.ts", "src/c.ts", "src/A.spec.md"], ["src/b.ts"]));
   assert.match(text, /^Economy: this session wrote 1 file; the prediction names 3 other files that rely on them or that they rely on, and the session read 1 of them\. Not read: src\/c\.ts, src\/A\.spec\.md\.$/);
   assert.equal(economyStopText(snapshot(["src/a.ts"], [])), "", "nothing beyond the session's own files says nothing");
   assert.equal(economyStopText(undefined), "");
+  const root = repo({ "coherence.config.json": JSON.stringify({ name: "p" }), "src/A.spec.md": "# A\n\nAn a.\n", "src/a.ts": "export const a = 1;\n" });
+  try {
+    writeFileSync(join(root, "src/a.ts"), "export const a = 2;\n");
+    recordWriteTrace(root, "s1", ["src/a.ts"]);
+    recordWriteTrace(root, "a1", ["src/a.ts"]);
+    const door = ((_root, take) => take(undefined, undefined, "no server in this test")) as typeof withWarmAdapter;
+    const subagent = await runHook("SubagentStop", { cwd: root, session_id: "s1", agent_id: "a1", agent_type: "worker", hook_event_name: "SubagentStop" }, root, { door });
+    assert.doesNotMatch(subagent.stdout, /Economy/, "a subagent stop says no economy line by default");
+    const stop = await runHook("Stop", { cwd: root, session_id: "s1" }, root, { door });
+    assert.doesNotMatch(stop.stdout, /Economy/, "nor does a stop");
+    for (const session of ["a1", "s1"]) {
+      const recorded = lastSnapshot(root, session);
+      assert.deepEqual(recorded?.changed, ["src/a.ts"], `${session}'s snapshot, which calibrate reads, is recorded all the same`);
+      assert.ok(recorded?.predicted.includes("src/A.spec.md"), "with the prediction the line would have named");
+    }
+    writeFileSync(join(root, "coherence.config.json"), JSON.stringify({ name: "p", economyLine: true }));
+    const asked = await runHook("Stop", { cwd: root, session_id: "s1" }, root, { door });
+    assert.match(asked.stdout, /Economy: this session wrote 1 file; the prediction names 1 other file that rely on them or that they rely on, and the session read 0 of them\. Not read: src\/A\.spec\.md\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a stop starts the snapshot detached, with a fingerprint that moves only with the patch, and reports the newest one already recorded", async () => {
-  const root = repo({ "src/a.ts": "export const a = 1;\n", "src/b.ts": "export const b = 1;\n" });
+  const root = repo({ "coherence.config.json": JSON.stringify({ economyLine: true }), "src/a.ts": "export const a = 1;\n", "src/b.ts": "export const b = 1;\n" });
   try {
     writeFileSync(join(root, "src/a.ts"), "export const a = 2;\n");
     recordWriteTrace(root, "s1", ["src/a.ts"]);

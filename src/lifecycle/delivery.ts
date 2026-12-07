@@ -16,7 +16,7 @@ import { loadJournal } from "../journal/store.ts";
 import { openEscalations } from "../journal/read.ts";
 import { loadOrders } from "../journal/work.ts";
 import { loadSpecModel } from "../spec/model.ts";
-import { CONTEXT_BUDGET, HOOK_EVENTS, changedFiles, gapReading, startReading, type GapReading, type HookEvent } from "./hook.ts";
+import { CONTEXT_BUDGET, HOOK_EVENTS, changedFiles, economyLineAsked, gapReading, startReading, type GapReading, type HookEvent } from "./hook.ts";
 import { gapBaselined, readGapBaseline } from "../readings/scope/gaps.ts";
 import { busiestFolder, undeclaredNow } from "../structure/index.ts";
 import type { HostStatus } from "./install.ts";
@@ -134,7 +134,7 @@ export async function deliveries(root: string): Promise<Delivery[]> {
     ? `the lexicon check over the changed files (${changed.files.length} now)`
     : `the lexicon check over the changed files (not known now: ${changed.failure})`;
   const debt = "error" in spec ? specLine : `spec: ${plural(spec.problems, "problem")}, ${plural(spec.defects, "structural defect")}, ${plural(spec.open, "open requirement")}`;
-  const regulate = [changedLine, debt, "the reminder that an active work order is closed with work close", "the terms this session made recur without a definition, in one line with the declare-or-alias command", "the spec gaps this session touched, advisory", "the first-ranked undeclared entrance in the files it changed, advisory, one line", "practices that fired this session with no enactment since, advisory", "the read trace snapshotted for calibrate"];
+  const regulate = [changedLine, debt, "the reminder that an active work order is closed with work close", "the terms this session made recur without a definition, in one line with the declare-or-alias command", "the spec gaps this session touched, advisory", "the first-ranked undeclared entrance in the files it changed, advisory, one line", "practices that fired this session with no enactment since, advisory", economyLineAsked(root) ? "the read trace snapshotted for calibrate, and the economy line over the newest snapshot, advisory (economyLine is on)" : "the read trace snapshotted for calibrate; no economy line (economyLine is off)"];
 
   const carries: Record<HookEvent, string[]> = {
     SessionStart: orient,
