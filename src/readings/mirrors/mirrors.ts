@@ -33,7 +33,7 @@ import { Counts, Rarity, RARITY_MIN } from "./rarity.ts";
 import { ADVICE_VERSION, adviceForProvider, isMigrationPath, mostlyFacts, pathEntry, tuningOf, type AdviceBoundaries, type AdviceIndex, type AdviceUniverse } from "./advice.ts";
 import { adviceSyntaxForFile, migrationPathspecs } from "./import-scan.ts";
 import { factsCache } from "./facts-cache.ts";
-import { keptHistoryPacks, type HistoryPack, type HistoryRow, type PathEntry } from "./kept-log.ts";
+import { diffPathOf, keptHistoryPacks, type HistoryPack, type HistoryRow, type PathEntry } from "./kept-log.ts";
 import { adviceMigrationsOf, annotateMigrationProgress, detectStackedMigrations, readMigrations } from "./migrations.ts";
 import { effectMotifsOf, type FunctionEffects } from "./motifs.ts";
 import { ownerOf, restatementsOf, type DeclaredPair, type EqualsChainSite, type Exclusions, type ImportFact, type ParserSite, type Shape, type ValueSite } from "./restatements.ts";
@@ -799,7 +799,7 @@ export async function readHistory(root: string, rev: string, ignored: readonly s
       }
       if (row === undefined) continue;
       if (line.startsWith("diff --git ")) {
-        const path = line.slice(line.lastIndexOf(" b/") + 3);
+        const path = diffPathOf(line);
         entry = [rows.length - 1, 0, [], []];
         const list = groups.get(path) ?? [];
         if (list[list.length - 1]?.[0] === entry[0]) list.pop();

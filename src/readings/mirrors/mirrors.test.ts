@@ -12,7 +12,7 @@ import { forProject } from "../../plugins/languages.ts";
 import { readEnforcementConfig } from "../../records/index.ts";
 import { mirrorsCommand } from "./cli.ts";
 import { readMigrations } from "./migrations.ts";
-import { readCommits, readHistory, readMirrors } from "./mirrors.ts";
+import { readCommits, readHistory, readMirrors, type CommitHistory } from "./mirrors.ts";
 import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model.ts";
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
 import { Counts, Rarity } from "./rarity.ts";
@@ -620,6 +620,28 @@ test("a history read after HEAD moves reads in full when the attributes that sha
     const afterAttributes = await readCommits(root, "HEAD", []);
     forgetKept(root);
     assert.deepEqual(afterAttributes, await readCommits(root, "HEAD", []));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a kept pack whose queried blocks are damaged after the reading opened it is read from git instead, so the reading gives what a reading with nothing kept gives", async () => {
+  const { root, git } = notesRepo("coherence-kept-damaged-", 3);
+  const diffsByPath = (history: CommitHistory): unknown => history.paths().map((path) => [path, history.diffsOf(path).map(({ ordinal, diff }) => [history.shaOf(ordinal), diff])]);
+  try {
+    write(root, "café.md", "- a note git prints quoted\n");
+    git("add", "-A");
+    git("commit", "-q", "-m", "a note with a quoted name");
+    await readCommits(root, "HEAD", []);
+    write(root, "NOTES.md", `${readFileSync(join(root, "NOTES.md"), "utf8")}- note after the pack\n`);
+    git("commit", "-q", "-am", "note after the pack");
+    const [segment] = segmentsOf(root, "history");
+    const history = await readHistory(root, "HEAD", []);
+    const path = join(sharedSegmentsOf(root), segment!.file);
+    const bytes = readFileSync(path);
+    for (let at = 4 + bytes.readUInt32BE(0); at < bytes.length; at++) bytes[at] = bytes[at]! ^ 0xff;
+    writeFileSync(path, bytes);
+    assert.deepEqual(diffsByPath(history), diffsByPath(await readWithNothingKept(root, () => readHistory(root, "HEAD", []))));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
