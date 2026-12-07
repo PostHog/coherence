@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const TURN_STALE_MS = 5 * 60 * 1000;
@@ -7,9 +7,23 @@ const RECLAIM_STALE_MS = 10_000;
 const registeredCleanup = new Set<string>();
 
 interface TurnMark {
+  token?: unknown;
   pid?: unknown;
+  pidSpace?: unknown;
   staleAfterMs?: unknown;
 }
+
+function pidSpaceOfSelf(): string | undefined {
+  try {
+    return readlinkSync("/proc/self/ns/pid");
+  } catch {
+    return undefined;
+  }
+}
+
+const ownPidSpace = pidSpaceOfSelf();
+const canJudgeByPid = ownPidSpace !== undefined || process.platform !== "linux";
+const ownToken = randomBytes(8).toString("hex");
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -30,7 +44,7 @@ function readMark(path: string): TurnMark | undefined {
 }
 
 function isHeldBySelf(path: string): boolean {
-  return readMark(path)?.pid === process.pid;
+  return readMark(path)?.token === ownToken;
 }
 
 function isLockStale(path: string): boolean {
@@ -43,6 +57,7 @@ function isLockStale(path: string): boolean {
   const mark = readMark(path);
   const staleLimitMs = typeof mark?.staleAfterMs === "number" && Number.isFinite(mark.staleAfterMs) && mark.staleAfterMs > 0 ? mark.staleAfterMs : TURN_STALE_MS;
   if (ageMs >= staleLimitMs) return true;
+  if (!canJudgeByPid || mark?.pidSpace !== ownPidSpace) return false;
   if (mark === undefined || typeof mark.pid !== "number" || !Number.isInteger(mark.pid) || mark.pid <= 0) return false;
   return !isProcessAlive(mark.pid);
 }
@@ -86,7 +101,7 @@ export function takeReadingTurn(path: string): boolean {
   const tempPath = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(tempPath, JSON.stringify({ pid: process.pid, staleAfterMs: TURN_STALE_MS }));
+    writeFileSync(tempPath, JSON.stringify({ token: ownToken, pid: process.pid, pidSpace: ownPidSpace, staleAfterMs: TURN_STALE_MS }));
     let acquired = tryLinkLock(tempPath, path);
     if (!acquired && isLockStale(path)) {
       const reclaimPath = `${path}.reclaim`;
