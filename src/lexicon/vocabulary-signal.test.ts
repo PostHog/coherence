@@ -8,8 +8,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { attention, attentionText, lexiconCoverage, type Coverage } from "./lexicon-coverage.ts";
-import { runHook } from "../lifecycle/hook.ts";
+import { attention, attentionText, coverageText, lexiconCoverage, type Coverage } from "./lexicon-coverage.ts";
+import { cliName, runHook } from "../lifecycle/hook.ts";
 import { stopWarmServers } from "../enforcement/server-fixture.ts";
 import { lexiconWorkCommand } from "./lexicon-cli.ts";
 import { FUNCTION_WORDS, STOPLIST } from "./stoplist.ts";
@@ -217,6 +217,19 @@ function injected(stdout: string): string {
   return parsed.hookSpecificOutput?.additionalContext ?? parsed.systemMessage ?? "";
 }
 
+test("the vocabulary summary marks omitted findings and components", () => {
+  const terms = ["amber", "beryl", "copper", "diamond", "emerald", "flint"];
+  const undefinedTerms = terms.map((term) => ({ term, prose: 2, components: 2, first: "", fingerprint: "" }));
+  const senses = terms.slice(0, 4).flatMap((term) =>
+    ["books", "sales", "stock"].map((component) => ({ term, component, reason: "two meanings", state: "defined", evidence: "" })),
+  );
+  const summary = attentionText({ undefinedTerms, senses });
+  assert.match(summary, /Top 5 recurring terms without a definition: amber, beryl, copper, diamond, emerald\./);
+  assert.match(summary, /amber in books, sales and elsewhere \(two meanings\)/);
+  assert.match(summary, /copper in books, sales and elsewhere \(two meanings\); more in the report/);
+  assert.doesNotMatch(summary, /flint|diamond in/);
+});
+
 test("no hook injection carries a total: orient names the ranked terms or says nothing", async () => {
   const root = project();
   try {
@@ -226,11 +239,22 @@ test("no hook injection carries a total: orient names the ranked terms or says n
     const input = { session_id: "orient-test", cwd: root };
     const quiet = await runHook("SessionStart", input, root);
     assert.ok(!carriesTotal(injected(quiet.stdout)), injected(quiet.stdout));
-    assert.doesNotMatch(injected(quiet.stdout), /lack(?:s)? a definition|Sense at risk/, "nothing owed, nothing said");
+    assert.doesNotMatch(injected(quiet.stdout), /lack(?:s)? a definition|Sense at risk|lexicon coverage/, "nothing owed, nothing said");
     for (const c of COMPONENTS) writeFileSync(join(root, c, "notes.md"), "The `premium` is new.\nEvery `premium` is billed.\nA `premium` is refunded.\n");
+    writeFileSync(join(root, "sales/risk.md"), "The exposure is counted in USD.\nIt is not the hazard.\n");
     const start = await runHook("SessionStart", input, root);
     const context = injected(start.stdout);
-    assert.match(context, /A recurring term lacks a definition: premium\./);
+    const details = `Details: ${await cliName(root)} lexicon coverage`;
+    const child = await runHook("SubagentStart", { ...input, agent_id: "child" }, root);
+    for (const output of [context, injected(child.stdout)]) {
+      assert.match(output, /A recurring term lacks a definition: premium\./);
+      assert.match(output, /Sense at risk: exposure in sales \(beside "hazard",/);
+      assert.equal(output.split(details).length - 1, 1, output);
+      assert.doesNotMatch(output, /lexicon propose declare/);
+    }
+    const report = coverageText(await lexiconCoverage(root));
+    assert.match(report, /coherence lexicon propose declare <term> --definition "<text>" --because "<why>"/);
+    assert.match(report, /coherence lexicon review <term>/);
     assert.ok(!carriesTotal(context), context);
     start.commit?.();
     writeFileSync(join(root, "books/charges.md"), "The `surcharge` is new.\nEach `surcharge` is billed.\nA `surcharge` is refunded.\n");
@@ -239,7 +263,7 @@ test("no hook injection carries a total: orient names the ranked terms or says n
     const stop = await runHook("Stop", input, root);
     assert.ok(!carriesTotal(injected(stop.stdout)), injected(stop.stdout));
     assert.match(injected(stop.stdout), /this session left "surcharge" recurring without a definition/);
-    assert.ok(!carriesTotal(attentionText(await lexiconCoverage(root))), "the shared signal never counts");
+    assert.ok(!carriesTotal(attentionText(attention(await lexiconCoverage(root)))), "the shared signal never counts");
   } finally {
     // The stop reaches the instrument through a warm server, which outlives the test unless it is stopped.
     await stopWarmServers(root);

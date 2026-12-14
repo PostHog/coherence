@@ -1212,16 +1212,15 @@ function listed(names: string[]): string {
  * is owed. Never a total: a number nobody can act on trains a reader to skip
  * the line.
  */
-export function attentionText(report: Coverage, cli = "coherence", limit = 5): string {
-  const { undefinedTerms, senses } = attention(report);
+export function attentionText({ undefinedTerms, senses }: Attention, limit = 5): string {
   const lines: string[] = [];
   if (undefinedTerms.length > 0) {
     const shown = undefinedTerms.slice(0, limit).map((t) => t.term);
-    const head =
+    lines.push(
       undefinedTerms.length <= limit
         ? `${undefinedTerms.length === 1 ? "A recurring term lacks" : `${undefinedTerms.length} recurring terms lack`} a definition: ${listed(shown)}.`
-        : `Recurring terms that lack a definition, most recurring first: ${shown.join(", ")}; the rest: ${cli} lexicon coverage.`;
-    lines.push(`${head} Declare each (${cli} lexicon propose declare <term> --definition "<text>" --because "<why>") or map it as an alias of an existing concept.`);
+        : `Top ${shown.length} recurring terms without a definition: ${shown.join(", ")}.`,
+    );
   }
   if (senses.length > 0) {
     // One entry per term: the same risk in five components is one thing to check, named once.
@@ -1232,7 +1231,7 @@ export function attentionText(report: Coverage, cli = "coherence", limit = 5): s
       byTerm.set(s.term, entry);
     }
     const shown = [...byTerm].slice(0, 3).map(([term, e]) => `${term} in ${e.components.slice(0, 2).join(", ")}${e.components.length > 2 ? " and elsewhere" : ""} (${e.reason})`);
-    lines.push(`Sense at risk: ${shown.join("; ")}${byTerm.size > 3 ? `; the rest: ${cli} lexicon coverage` : ""}. Check each use against the definition: ${cli} lexicon review <term>.`);
+    lines.push(`Sense at risk: ${shown.join("; ")}${byTerm.size > shown.length ? "; more in the report" : ""}.`);
   }
   return lines.join("\n");
 }
@@ -1277,15 +1276,17 @@ export function coverageText(
       ...report.population.limits,
     ].join("\n");
   }
-  const { undefinedTerms, senses } = attention(report);
-  const lead = attentionText(report, "coherence", 5);
+  const findings = attention(report);
+  const { undefinedTerms, senses } = findings;
+  const lead = attentionText(findings);
   return [
     ...(report.population.paths ? [readLine(report), ""] : []),
     lead === "" ? "No recurring term lacks a definition, and no use's sense is at risk." : lead,
     ...(undefinedTerms.length
       ? ["", "Recurring terms without a definition (prose lines, components, first prose use):",
           ...undefinedTerms.slice(0, 40).map((t) => `  ${t.term}: ${t.prose} prose lines, ${t.components} components; ${t.first}`),
-          ...(undefinedTerms.length > 40 ? ["  More in --json."] : [])]
+          ...(undefinedTerms.length > 40 ? ["  More in --json."] : []),
+          'Declare each (coherence lexicon propose declare <term> --definition "<text>" --because "<why>") or map it as an alias of an existing concept.']
       : []),
     ...(senses.length
       ? ["", "Senses at risk (term in component: why; evidence key for lexicon review):",
@@ -1293,7 +1294,7 @@ export function coverageText(
           ...(senses.length > 40 ? ["  More in --json."] : [])]
       : []),
     "",
-    "Every observed term, use and population fact: lexicon coverage --json; one term whole: lexicon review <term>.",
+    "Every observed term, use and population fact: coherence lexicon coverage --json; one term whole: coherence lexicon review <term>.",
     ...report.population.limits,
   ].join("\n");
 }
