@@ -150,15 +150,38 @@ function segmentsOf(text: string, open: number): { segments: string[]; end: numb
   return undefined;
 }
 
+const simpleEscapes: Readonly<Record<string, string>> = {
+  "0": "\0", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v",
+};
+
+/** The value of a JS string body, or undefined for a malformed escape. */
+function decodeStringBody(body: string): string | undefined {
+  const escapes = /\\(u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|\r\n|[\s\S])/g;
+  let invalid = false;
+  const value = body.replace(escapes, (match: string, escape: string, braced: string | undefined, unicode: string | undefined, hex: string | undefined, offset: number) => {
+    const digits = braced ?? unicode ?? hex;
+    if (digits !== undefined) {
+      const code = Number.parseInt(digits, 16);
+      if (code <= 0x10ffff) return String.fromCodePoint(code);
+    } else if (/^[\r\n\u2028\u2029]/.test(escape)) {
+      return "";
+    } else if (!/^[1-9ux]$/.test(escape) && !(escape === "0" && /\d/.test(body[offset + match.length] ?? ""))) {
+      return simpleEscapes[escape] ?? escape;
+    }
+    invalid = true;
+    return match;
+  });
+  return invalid ? undefined : value;
+}
+
 /** A segment that is one string literal (a template without a substitution counts), less any `as` assertion: its value. */
 function stringValue(segment: string): string | undefined {
   const bare = segment.replace(/\s+as\s+[\w$.<>[\], ]+$/, "").trim();
-  const quoted = /^(["'`])([\s\S]*)\1$/.exec(bare);
+  const quoted = /^(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1$/.exec(bare);
   if (quoted === null) return undefined;
   const body = quoted[2]!;
   if (quoted[1] === "`" && body.includes("${")) return undefined;
-  if (new RegExp(`(?<!\\\\)${quoted[1] === "`" ? "`" : quoted[1]}`).test(body)) return undefined;
-  return body.replace(/\\(.)/g, "$1");
+  return decodeStringBody(body);
 }
 
 function arrayMember(segment: string): string | undefined {
@@ -174,9 +197,9 @@ function arrayMember(segment: string): string | undefined {
 
 function objectKey(segment: string): string | undefined {
   if (segment.startsWith("...") || segment.startsWith("[")) return undefined;
-  const key = /^(?:(["'])((?:\\.|(?!\1)[^\\])*)\1|([A-Za-z_$][\w$]*)|(\d+))\s*(?::|\(|$)/.exec(segment);
+  const key = /^(?:(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1|([A-Za-z_$][\w$]*)|(\d+))\s*(?::|\(|$)/.exec(segment);
   if (key === null) return undefined;
-  return key[2] !== undefined ? key[2].replace(/\\(.)/g, "$1") : (key[3] ?? key[4]);
+  return key[2] !== undefined ? decodeStringBody(key[2]) : (key[3] ?? key[4]);
 }
 
 /**
