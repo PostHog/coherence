@@ -175,12 +175,9 @@ export const INSTRUCTION = [
  * and the check fails only on findings newer than the adoption baseline.
  */
 export const ADOPTER_INSTRUCTION = [
-  "Coherence's names describe the tool and restrict none of this project's",
-  "words: in its code, prose, specs, journal records and config, a word",
-  "Coherence also uses is the project's, in the project's sense. The",
-  "project's rejected names are defects: replace them. Declare a new domain noun",
-  "in the lexicon, or map it as an alias, before this session ends. The check",
-  "fails only on findings newer than the adoption baseline.",
+  "Use the project's meaning when Coherence uses the same word. Replace the project's rejected names.",
+  "Before this session ends, declare new domain nouns or map them as aliases.",
+  "Only findings outside the adoption baseline fail the check.",
 ].join(" ");
 
 /** The agent name a journal write carries when the harness names none: the main thread. */
