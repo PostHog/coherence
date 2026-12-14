@@ -105,7 +105,7 @@ test("a session at the repository top gets orient once, at its first tool use in
       result.commit?.();
       return context(result.stdout) || result.stdout;
     };
-    const ORIENT = /\nEvery journal write needs --session /;
+    const ORIENT = /\nUse this session and agent for every journal write:\n/;
     assert.doesNotMatch(await hook("SessionStart", {}), ORIENT, "the start carries one line, not orient");
     const git = countingGit();
     const elsewhere: string[] = [];
