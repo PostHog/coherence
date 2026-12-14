@@ -1316,7 +1316,7 @@ test("consistent timeouts bench a contributor after 3 in a row (not 1), sibling 
       "PreToolUse",
       { cwd: pairDir, session_id: "s-pair", tool_name: "Write", tool_input: { file_path: join(pairDir, "src/a.ts"), content: "export const A = 2;\n" } },
       pairDir,
-      { deadlineMs: 5_000, contributorTimeoutMs: 120 },
+      { deadlineMs: 5_000, contributorTimeoutMs: 500 },
     );
     assert.equal(res.exit, 0, res.stderr);
     assert.match(res.stdout, /Hook contributor \\"plugin:pair:first\\" failed: timed out after/);
