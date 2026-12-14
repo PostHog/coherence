@@ -440,6 +440,21 @@ test("a spec written in the grammar with every shape name carries no rejected na
   }
 });
 
+test("the ui kind brings the shapes of a user interface that writes state, and leaves every other kind's checklist as it was", () => {
+  const ui = applicableShapes(seed, ["ui"]).map((s) => s.shape);
+  assert.deepEqual(ui, [
+    "confirmed-save",
+    "input-retention",
+    "offline-write-outcome",
+    "stale-write-refusal",
+    "single-submission",
+    "pending-write-controls",
+    "edited-data-states",
+  ]);
+  // A ui shape carries ui alone: a requirement already declared under another kind gains no shape to declare or dismiss.
+  for (const name of ui) assert.deepEqual(seed.shapes.find((s) => s.shape === name)!.kinds, ["ui"], name);
+});
+
 test("a long refuted value parses in linear time, and three digit groups that name no day are refused", () => {
   // Reviewer A: the old pattern put a lazy group on each side of the arrow and a third before the date,
   // so a long value with no closing date backtracked quadratically: 156 KB took 16 s, on every hook event.

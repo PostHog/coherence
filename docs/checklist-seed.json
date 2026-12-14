@@ -1,7 +1,7 @@
 {
   "version": 2,
   "purpose": "Seed for the decomposition checklist: known invariant shapes an agent must declare or dismiss when a requirement of the matching kind is declared. Prose only; no ids, links, or assessments. Each shape carries kinds, the tags a requirement names to see only the shapes that apply. A shape whose sentence joins separate checks carries refute: the breaks a refutation stages, each alone.",
-  "source": "the reference implementation's inventory of invariant shapes, 36 entries, extracted 2026-09-17",
+  "source": "the reference implementation's inventory of invariant shapes, 36 entries, extracted 2026-09-17; the seven ui shapes were added after it",
   "shapes": [
     {
       "shape": "scoped-reads",
@@ -377,6 +377,76 @@
       "applies_when": "Submitting or queuing work can precede its actual effect.",
       "excludes": "Permanent no-resurrection, deletion of undeclared copies and exact predicate support where the observer uses a conservative superset.",
       "refute": "marking work complete without the observer's confirmation, and on a confirmation of a different outcome, each alone."
+    },
+    {
+      "shape": "confirmed-save",
+      "kinds": [
+        "ui"
+      ],
+      "sentence": "The interface shows an edit as saved only after the server confirms the write; until then it reads as pending, and a refusal replaces it with the failure.",
+      "applies_when": "An interface applies an edit locally or optimistically before the server write returns.",
+      "excludes": "Durability beyond the server's own acknowledgment, edits made by other clients and the visual design of the pending state.",
+      "refute": "showing saved before the confirmation arrives, and keeping saved shown after the server refuses the write, each alone; the refused write must be valid in the interface, so only the server's answer differs."
+    },
+    {
+      "shape": "input-retention",
+      "kinds": [
+        "ui"
+      ],
+      "sentence": "A failed write leaves the user's input in place with a way to retry, rather than discarding it or silently reverting to the last saved value.",
+      "applies_when": "A form or editor submits user-entered content that the server can refuse or never receive.",
+      "excludes": "Input kept across a reload or a closed tab unless a local draft store is declared, and the wording of validation messages.",
+      "refute": "a failed write that clears the input, and one that reverts to the saved value without saying so, each alone; the input must be valid and the failure come from the server, so only the failure handling differs."
+    },
+    {
+      "shape": "offline-write-outcome",
+      "kinds": [
+        "ui"
+      ],
+      "sentence": "A write attempted while disconnected receives the declared outcome, held and sent on reconnection or refused with a visible error, and is never silently dropped.",
+      "applies_when": "An interface can submit while the network or the server is unreachable.",
+      "excludes": "Conflicts met by a held write once sent, which stale-write refusal covers, and connectivity detection beyond the client's own signal.",
+      "refute": "a write lost while disconnected with no error shown, and a held write never sent after reconnection, each alone."
+    },
+    {
+      "shape": "stale-write-refusal",
+      "kinds": [
+        "ui"
+      ],
+      "sentence": "A write carries the version it edited and the server refuses it when a newer version has landed, so the interface shows a conflict instead of overwriting the newer value.",
+      "applies_when": "Several users, tabs or devices can edit the same record.",
+      "excludes": "Merging of concurrent edits, live presence, and records the declared policy makes last-write-wins.",
+      "refute": "a write based on an older version accepted over a newer one, and a refused write shown as saved instead of as a conflict, each alone; the stale write must be valid in every other respect, so only the version check can refuse it."
+    },
+    {
+      "shape": "single-submission",
+      "kinds": [
+        "ui"
+      ],
+      "sentence": "Repeated clicks, resubmissions or automatic retries of one user action produce at most one server effect, through an idempotency key or a guard the server honors.",
+      "applies_when": "A submit can fire again before the first write returns, or the client retries after a timeout.",
+      "excludes": "Repeats the user starts as a new action, and suppression beyond the declared horizon of the idempotency key.",
+      "refute": "two submits of one action producing two effects, and a client retry after a lost reply producing a second effect, each alone; a disabled button does not stop the retry, so it cannot stand for the server guard."
+    },
+    {
+      "shape": "pending-write-controls",
+      "kinds": [
+        "ui"
+      ],
+      "sentence": "Controls that write are read-only while a write of the same subject is pending or the user lacks permission for it, and the server still refuses the write the user may not make.",
+      "applies_when": "An interface exposes edit controls whose write can be in flight or forbidden to the current user.",
+      "excludes": "Hidden or disabled controls as an access boundary, which the server's own authorization covers, and permission changed mid-session unless it is read again.",
+      "refute": "a control left enabled while its write is pending, a control left enabled for a user without permission, and the server accepting that user's write, each alone."
+    },
+    {
+      "shape": "edited-data-states",
+      "kinds": [
+        "ui"
+      ],
+      "sentence": "The interface tells loading, empty and failed reads of the data it edits apart, and offers no edit over data that failed or has not finished loading.",
+      "applies_when": "An editing interface reads its subject from the server before showing it.",
+      "excludes": "Read latency, partial or streamed results, and cached data the declared freshness policy accepts.",
+      "refute": "a failed read shown as empty, a read still loading shown as empty, and an edit offered over data that failed to load, each alone."
     }
   ],
   "kinds": {
@@ -391,6 +461,7 @@
     "deploy": "a process, shutdown, or readiness surface",
     "identity": "how a thing is identified or its identity kept",
     "encoding": "a transformation, normalization, or serialization",
-    "revision": "versioned or published history"
+    "revision": "versioned or published history",
+    "ui": "a user interface entrance that writes state"
   }
 }

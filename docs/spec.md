@@ -511,7 +511,8 @@ cannot go green with a spec problem.
 ## The checklist rule
 
 `kinds` names what the requirement protects (read, credential, storage,
-message, output, state, queue, budget, deploy, identity, encoding, revision;
+message, output, state, queue, budget, deploy, identity, encoding, revision,
+ui;
 or `none` for an examined empty set). Each shape in `docs/checklist-seed.json`
 carries its kinds; the shapes whose kinds intersect are applicable, and each
 needs one line: `<shape> declared as <invariant name>` (the bullet itself may
