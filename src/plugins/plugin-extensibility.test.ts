@@ -1263,12 +1263,13 @@ test("consistent timeouts bench a contributor after 3 in a row (not 1), sibling 
     const r5 = await call();
     assert.match(r5.stdout, /timed out 3 times in a row — benched on tool hooks for the rest of this session/, "3rd consecutive timeout must bench on tool hooks for the session");
 
-    // Call #6: benched on tool hooks -> skips immediately without timing out or waiting 120 ms.
+    // Call #6: benched on tool hooks -> skips immediately without timing out or waiting 500 ms.
     const t0 = Date.now();
     const r6 = await call();
     const benchElapsed = Date.now() - t0;
     assert.doesNotMatch(r6.stdout, /timed out/, "benched contributor must not run again on tool hooks in the same session");
-    assert.ok(benchElapsed < 100, `benched contributor must skip promptly (took ${benchElapsed}ms)`);
+    assert.doesNotMatch(r6.stdout, /FLAKY_OK/, "benched contributor must not execute on tool hooks in the same session");
+    assert.ok(benchElapsed < 450, `benched contributor must skip promptly without hitting 500ms timeout (took ${benchElapsed}ms)`);
 
     // SubagentStop is NEVER silently benched: an enforcing contributor still runs and refuses at SubagentStop!
     const stopRes = await runHook(
