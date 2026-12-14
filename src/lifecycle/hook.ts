@@ -105,7 +105,7 @@ import {
 } from "./plugin-hooks.ts";
 import { activeWorkerPlugins, callPluginWorker, runWorkerCommitSync } from "./plugin-runner.ts";
 import { coreLanguageOfExtension, LANGUAGES } from "../adapters/language-files.ts";
-import { readConfigFile } from "../adapters/project-config.ts";
+import { effectiveConfig, readConfigFile } from "../adapters/project-config.ts";
 import { keepProjectFiles } from "../adapters/project-files.ts";
 import { returnFeed, leaveReturn, markChildStart, openFeed, peerFeed } from "../journal/feed.ts";
 import { namedLine, openEscalations } from "../journal/read.ts";
@@ -1940,7 +1940,7 @@ const practiceStopContributor: HookContributor = {
   },
 };
 
-/** Captures the read/write trace snapshot and emits advisory economy lines at `Stop` / `SubagentStop`. */
+/** Captures the read/write trace snapshot at `Stop` / `SubagentStop`, and says the economy line only when the config asks for it. */
 const economyContributor: HookContributor = {
   id: "economy",
   events: STOP_EVENT_LIST,
@@ -1948,11 +1948,25 @@ const economyContributor: HookContributor = {
     const patch = ctx.session ? sessionPatch(ctx.root, ctx.session) : [];
     const fingerprint = ctx.session ? patchFingerprint(ctx.root, patch, filesRead(ctx.root, ctx.session).length) : undefined;
     if (ctx.session && fingerprint !== undefined) await snapshotAtStop(ctx.root, ctx.session, patch, fingerprint, ctx.options);
-    const snapshot = ctx.session ? lastSnapshot(ctx.root, ctx.session) : undefined;
-    const economyText = economyStopText(snapshot, fingerprint);
+    if (!ctx.session || !economyLineAsked(ctx.root)) return;
+    const economyText = economyStopText(lastSnapshot(ctx.root, ctx.session), fingerprint);
     return economyText === "" ? undefined : { advisory: economyText };
   },
 };
+
+/**
+ * Whether the project's config asks regulate for the economy line
+ * (`"economyLine": true`). Off otherwise: the line arrives after the agent
+ * stopped, so it cannot read the files it names, and calibrate reads the
+ * same snapshot whether or not the line is said.
+ */
+export function economyLineAsked(root: string): boolean {
+  try {
+    return effectiveConfig(root)?.record["economyLine"] === true;
+  } catch {
+    return false;
+  }
+}
 
 /** Advisory hook latency budget line at `Stop` / `SubagentStop`. */
 const latencyContributor: HookContributor = {
