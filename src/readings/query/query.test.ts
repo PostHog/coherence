@@ -4,7 +4,9 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -12,6 +14,9 @@ import { connectAdapter, serve } from "../../enforcement/server.ts";
 import { predictClosure } from "../../economy/closure.ts";
 import { economyFor } from "../../economy/cli.ts";
 import type { Io } from "../../core/index.ts";
+import { readingTurnPath } from "../../adapters/project-config.ts";
+import { structureRefreshSlot } from "../../structure/refresh.ts";
+import type { InterfaceReading } from "../../structure/types.ts";
 import { COHERENCE_LEXICON, type Coverage } from "../../lexicon/index.ts";
 import { buildScopePage } from "../scope/build.ts";
 import { makeFixture, type Fixture } from "../scope/check-fixture.ts";
@@ -272,4 +277,71 @@ test("a reading through a warm server measures the language server's process tre
     await serving.stop();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a Structure refresh a hook starts in the background reads the interfaces and answers nothing", async () => {
+  let read = 0;
+  const reading = async (): Promise<InterfaceReading> => {
+    read++;
+    return { kind: "read", language: "typescript", declarations: 0, symbols: [], entrances: [], unowned: { files: 0, lines: 0 } };
+  };
+  const said: string[] = [];
+  const io: Io = { cwd: fixture.root, out: (line) => void said.push(line), err: (line) => void said.push(line) };
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 1);
+  assert.deepEqual(said, []);
+});
+
+async function readingHolding(turn: string): Promise<ReturnType<typeof spawn>> {
+  const holder = spawn(process.execPath, ["--input-type=module", "-e", `import { takeReadingTurn } from ${JSON.stringify(new URL("../../core/reading-turn.ts", import.meta.url).href)}; console.log(takeReadingTurn(${JSON.stringify(turn)})); setTimeout(() => {}, 30_000);`], { stdio: ["ignore", "pipe", "ignore"] });
+  const [said] = (await once(holder.stdout!, "data")) as [Buffer];
+  assert.equal(said.toString().trim(), "true");
+  return holder;
+}
+
+test("a background Structure reading reads only while it holds its repository's one reading turn, and otherwise frees its slot for a later hook", async () => {
+  const repository = mkdtempSync(join(tmpdir(), "coherence-turn-"));
+  const sibling = `${repository}-sibling`;
+  const git = (...args: string[]): void => void execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: repository, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "start");
+  git("worktree", "add", "-q", "--detach", sibling);
+  let read = 0;
+  const reading = async (): Promise<InterfaceReading> => {
+    read++;
+    return { kind: "read", language: "typescript", declarations: 0, symbols: [], entrances: [], unowned: { files: 0, lines: 0 } };
+  };
+  const io: Io = { cwd: sibling, out: () => {}, err: () => {} };
+  const slot = structureRefreshSlot(sibling, () => []).path;
+  const turn = readingTurnPath(repository);
+  const otherReading = await readingHolding(turn);
+  try {
+    mkdirSync(dirname(slot), { recursive: true });
+    writeFileSync(slot, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), fingerprint: "f" }));
+    assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+    assert.equal(read, 0, "a turn another worktree's reading holds leaves this one unread");
+    assert.equal(existsSync(slot), false, "and frees the slot, so a later hook starts the same tree again");
+  } finally {
+    otherReading.kill("SIGKILL");
+  }
+  await once(otherReading, "exit");
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 1, "a turn whose holder was killed is taken");
+  rmSync(turn, { force: true });
+  writeFileSync(turn, JSON.stringify({ shape: 2, holder: "a later release", staleAfterMs: 60_000 }));
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 1, "an unrecognized future turn format is respected until its staleAfterMs runs out");
+  const laterReleaseGone = new Date(Date.now() - 2 * 60_000);
+  utimesSync(turn, laterReleaseGone, laterReleaseGone);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 2, "and reclaimed once its staleAfterMs expires");
+  rmSync(turn, { force: true });
+  writeFileSync(turn, JSON.stringify({ pid: process.ppid, staleAfterMs: 5 * 60 * 1000 }));
+  const staleAt = new Date(Date.now() - 6 * 60 * 1000);
+  utimesSync(turn, staleAt, staleAt);
+  assert.equal(await queryCommand(["structure", "--warm-only", "--background"], io, { ...QUERY_DEPENDENCIES, interfaces: reading }), 0);
+  assert.equal(read, 3, "a stale turn past 5 minutes is reclaimed even when its pid is alive");
+  assert.equal((JSON.parse(readFileSync(turn, "utf8")) as { pid: number }).pid, process.pid);
+  rmSync(sibling, { recursive: true, force: true });
+  rmSync(repository, { recursive: true, force: true });
 });

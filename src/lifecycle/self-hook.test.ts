@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { STRUCTURE_DIR } from "../structure/refresh.ts";
+import { MIRRORS_DIR } from "../readings/mirrors/recorded.ts";
 import { isFreshDist, isModuleLoadError, runSelfHook, type OutputStream } from "./self-hook.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -456,6 +458,24 @@ test("startParsers is lazy: parse-free verbs and Read hooks load zero web-tree-s
   }
 });
 
+function backgroundReadingsAlive(project: string): number[] {
+  return [join(project, MIRRORS_DIR, "refresh.json"), join(project, STRUCTURE_DIR, "refresh.json")].flatMap((markPath) => {
+    if (!existsSync(markPath)) return [];
+    const { pid } = JSON.parse(readFileSync(markPath, "utf8")) as { pid: number };
+    try {
+      process.kill(pid, 0);
+      return [pid];
+    } catch {
+      return [];
+    }
+  });
+}
+
+async function untilBackgroundReadingsEnd(project: string, timeoutMs = 30_000): Promise<void> {
+  const giveUpAt = Date.now() + timeoutMs;
+  while (backgroundReadingsAlive(project).length > 0 && Date.now() < giveUpAt) await new Promise((wake) => setTimeout(wake, 50));
+}
+
 test("each parser-using verb and hook event (including Stop and SubagentStop) starts parsers lazily in its own cold process with zero not-started misses", async () => {
   const project = mkdtempSync(join(tmpdir(), "coherence-lazy-cold-proj-"));
   const scratch = mkdtempSync(join(tmpdir(), "coherence-lazy-cold-runner-"));
@@ -584,6 +604,7 @@ test("each parser-using verb and hook event (including Stop and SubagentStop) st
     for (const r of settled) if (r.status === "rejected") throw r.reason;
     await runCold(specPostCase);
   } finally {
+    await untilBackgroundReadingsEnd(project);
     rmSync(project, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -716,6 +737,7 @@ test("cold-cache hook events (SessionStart, PreToolUse code write, PostToolUse c
       expectOut: "Boundary \\(layer\\):",
     });
   } finally {
+    for (const coldProject of projects) await untilBackgroundReadingsEnd(coldProject);
     for (const p of projects) rmSync(p, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
   }
