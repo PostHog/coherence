@@ -103,3 +103,13 @@ export function locateServer(pkg: string, bin: string, root: string, coherenceFr
   looked.push(`${bin} on PATH: none`);
   return { found: false, looked };
 }
+
+/** How a message at `root` names the installed Coherence: on Windows npx cannot find the coherence.exe Bun writes, and bunx can. */
+export function installedCommand(root: string): string {
+  for (const folder of createRequire(projectFrom(root)).resolve.paths("coherence") ?? []) {
+    const shim = join(folder, ".bin", "coherence");
+    if (existsSync(shim) || existsSync(`${shim}.cmd`)) break;
+    if (existsSync(`${shim}.exe`)) return "bunx --no-install coherence";
+  }
+  return "npx --no -- coherence";
+}

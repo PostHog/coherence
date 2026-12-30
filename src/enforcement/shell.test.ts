@@ -8,12 +8,12 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { readEnforcementConfig } from "../records/index.ts";
-import { runTotalityBatch } from "./totality.ts";
+import { runTotalityBatch, runTotalityOracle } from "./totality.ts";
 
 const made: string[] = [];
 after(() => {
@@ -36,4 +36,15 @@ test("a string test command that exits before its runner says it ran under /bin/
   writeFileSync(join(root, "coherence.config.json"), JSON.stringify({ language: "python", testFilterForm: "pytest", test: "true {filter}", testJson: `if [ -f ./.env ]; then . ./.env; else . ./.env.template; fi; ${runner}` }));
   const fixed = (await runTotalityBatch(root, readEnforcementConfig(root), ["a forged webhook is refused"]))!.get("a forged webhook is refused")!;
   assert.doesNotMatch(fixed.reason, /\/bin\/sh/, fixed.reason);
+});
+
+test("a string test command passes quotes, % and shell syntax in a test's name as text, and runs none of it", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "coherence-shell-")));
+  made.push(root);
+  const name = 'cuts a 5" pipe & echo ran> ran & rem "a|b" at 100% of %PATH% \\';
+  writeFileSync(join(root, "probe.mjs"), `const [pattern, ...rest] = process.argv.slice(2);\nconsole.log(rest.length === 0 && new RegExp("^" + pattern + "$").test(${JSON.stringify(name)}) ? "one argument" : "split: " + JSON.stringify(process.argv.slice(2)));\n`);
+  writeFileSync(join(root, "coherence.config.json"), JSON.stringify({ language: "typescript", test: "node probe.mjs {filter}", testMatch: "one argument" }));
+  const result = await runTotalityOracle(root, readEnforcementConfig(root), name);
+  assert.ok(!existsSync(join(root, "ran")), "nothing in the name ran");
+  assert.equal(result.verdict, "pass", `${result.reason}\n${result.tail}`);
 });
